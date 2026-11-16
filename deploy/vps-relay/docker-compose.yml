@@ -14,6 +14,11 @@ services:
     environment:
       RELAY_HOST: 127.0.0.1
       RELAY_PORT: "8788"
+      RELAY_PREFER_IPV6: ${RELAY_PREFER_IPV6:-0}
+      NODE_USE_ENV_PROXY: ${RELAY_USE_ENV_PROXY:-0}
+      HTTP_PROXY: ${RELAY_HTTP_PROXY:-}
+      HTTPS_PROXY: ${RELAY_HTTP_PROXY:-}
+      NO_PROXY: localhost,127.0.0.1,::1
     read_only: true
     security_opt:
       - no-new-privileges:true

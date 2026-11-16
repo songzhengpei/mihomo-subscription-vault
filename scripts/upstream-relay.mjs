@@ -1,4 +1,5 @@
 import { lookup } from "node:dns/promises";
+import { setDefaultResultOrder } from "node:dns";
 import { createServer } from "node:http";
 import { isIP } from "node:net";
 import { pathToFileURL } from "node:url";
@@ -356,6 +357,9 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
+  if (process.env.RELAY_PREFER_IPV6 === "1") {
+    setDefaultResultOrder("ipv6first");
+  }
   const host = process.env.RELAY_HOST || DEFAULT_HOST;
   const port = boundedInteger(process.env.RELAY_PORT, DEFAULT_PORT, 1, 65_535);
   const server = createRelayServer();

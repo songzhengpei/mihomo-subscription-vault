@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   fetchRemoteSubscription,
+  createRelayServer,
   isPrivateAddress,
   resolvePublicAddresses,
   validateRemoteUrl,
@@ -11,6 +12,41 @@ const publicResolver = vi
   .mockResolvedValue([{ address: "203.0.114.10", family: 4 }]);
 
 describe("private upstream relay", () => {
+  it.each([200, 403])(
+    "fetches only the supplied subscription URL with status %s, ignoring legacy authorization settings",
+    async (status) => {
+      vi.stubEnv(
+        "RELAY_PREFLIGHTS",
+        '{"https://airport.example":"https://airport.example/enable?token=old"}',
+      );
+      const sourceUrl = "https://airport.example/sub?token=new";
+      const sourceBody =
+        status === 200 ? "proxies: []" : "manual authorization required";
+      const fetchImpl = vi
+        .fn()
+        .mockResolvedValue(new Response(sourceBody, { status }));
+      const server = createRelayServer({ fetchImpl, resolver: publicResolver });
+      await new Promise<void>((resolve) =>
+        server.listen(0, "127.0.0.1", resolve),
+      );
+      try {
+        const address = server.address() as { port: number };
+        const response = await fetch(`http://127.0.0.1:${address.port}/fetch`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url: sourceUrl }),
+        });
+        expect(response.status).toBe(status);
+        expect(await response.text()).toBe(sourceBody);
+        expect(fetchImpl).toHaveBeenCalledOnce();
+        expect(fetchImpl.mock.calls[0]?.[0].href).toBe(sourceUrl);
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it.each([
     "127.0.0.1",
     "10.0.0.1",

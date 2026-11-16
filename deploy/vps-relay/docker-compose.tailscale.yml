@@ -1,0 +1,28 @@
+# Optional private egress client. Join it to your own tailnet interactively;
+# never place an auth key or login URL in this file.
+services:
+  egress:
+    image: tailscale/tailscale:stable
+    container_name: mihomo-subscription-egress
+    restart: unless-stopped
+    network_mode: host
+    init: true
+    entrypoint: tailscaled
+    command:
+      - --state=/var/lib/tailscale/tailscaled.state
+      - --socket=/var/run/tailscale/tailscaled.sock
+      - --tun=userspace-networking
+      - --outbound-http-proxy-listen=127.0.0.1:1056
+      - --port=41642
+    volumes:
+      - ${TAILSCALE_STATE_DIR:-./tailscale-state}:/var/lib/tailscale
+    tmpfs:
+      - /var/run/tailscale:rw,nosuid,nodev,noexec,size=16m
+      - /tmp:rw,nosuid,nodev,noexec,size=32m
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
