@@ -1,5 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import * as storage from "../src/services/storage.ts";
+import {
+  getMainConfig,
+  publishMainConfig,
+} from "../src/services/main-config-storage.ts";
+import { handleManagedImm } from "../src/services/imm-main-sync.ts";
+import { handleConfig } from "../src/routes/config.ts";
+import { decode, encode } from "dns-packet";
+import { load } from "js-yaml";
 
 const browserMock = vi.hoisted(() => ({ launch: vi.fn() }));
 vi.mock("@cloudflare/puppeteer", () => ({
@@ -41,6 +49,13 @@ class MockR2Bucket {
         return new TextEncoder().encode(data).buffer;
       },
     };
+  }
+
+  async head(key: string) {
+    const content = this.store.get(key);
+    return content === undefined
+      ? null
+      : { size: new TextEncoder().encode(content).length };
   }
 
   async put(
@@ -186,6 +201,301 @@ function mockFetch(
 
 import { handleApi } from "../src/routes/api.ts";
 import { handleProvider } from "../src/routes/provider.ts";
+
+describe("imm private DNS synchronization", () => {
+  const env = { ...testEnv, PUBLIC_BASE_URL: "https://example.com" };
+  const bucket = env.SUBSCRIPTION_BUCKET;
+  const oldHost = "original.old.example.net";
+  const oldAlias = "alias.old.example.net";
+  const newHost = "original.new.example.net";
+  const newAlias = "alias.new.example.net";
+  const providerUrl = `https://example.com/provider/imm/${env.DOWNLOAD_TOKEN}`;
+  const main = `# 手搓配置注释
+airportPrivateDNS: &airportPrivateDNS [https://old-doh.example.net/dns-query#DIRECT]
+proxy-providers:
+  Flower:
+    url: https://flower.example.net/sub
+  ImmTelecom:
+    url: ${providerUrl}
+    path: ./proxy_providers/provider2.yaml
+    override:
+      additional-prefix: ''
+      override-expr:
+        - '(select(.server == "${oldHost}") | .server) = "${oldAlias}"'
+dns:
+  listen: 0.0.0.0:1053
+  proxy-server-nameserver-policy:
+    '+.old.example.net': *airportPrivateDNS
+  nameserver-policy:
+    '+.flower.example.net': [https://flower-doh.example.net/dns-query]
+    '+.old.example.net': *airportPrivateDNS
+  fake-ip-filter:
+    - '+.flower.example.net' # Flower 注释
+hosts:
+  ${oldHost}: ${oldAlias}
+rules:
+  - MATCH,DIRECT # 分流注释
+`;
+
+  function immUpstream(
+    host: string,
+    alias?: string,
+    endpoint = "new-doh.example.net",
+  ) {
+    return `proxies:
+  - name: imm 01
+    type: anytls
+    server: ${host}
+    port: 443
+    password: test
+    sni: tls.example.org
+dns:
+  nameserver: [https://${endpoint}/dns-query]
+  fake-ip-filter: ['+.site.example.net']
+${alias ? `hosts:\n  ${host}: ${alias}\n` : ""}`;
+  }
+
+  function stubImm(source: string, usable = true) {
+    const lookedUp: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL, options?: RequestInit) => {
+        if (new URL(input).hostname === "upstream.example.com")
+          return new Response(source);
+        expect(options?.redirect).toBe("error");
+        const query = decode(Buffer.from(options?.body as Uint8Array));
+        const host = query.questions![0]!.name;
+        lookedUp.push(host);
+        const dns = encode({
+          type: "response",
+          id: query.id,
+          questions: query.questions,
+          answers: [
+            {
+              name: host,
+              type: "A",
+              data: usable ? "8.8.8.8" : "198.18.0.1",
+              ttl: 30,
+            },
+          ],
+        });
+        return new Response(new Uint8Array(dns), {
+          headers: { "Content-Type": "application/dns-message" },
+        });
+      }),
+    );
+    return lookedUp;
+  }
+
+  async function updateImm(sourceUrl = "https://upstream.example.com/sub") {
+    const route = "/api/providers/imm/update";
+    return readJson(
+      (await handleApi(
+        makeRequest(route, {
+          method: "POST",
+          token: env.ADMIN_TOKEN,
+          body: { name: "ImmTelecom", sourceUrl },
+        }),
+        env,
+        route,
+      ))!,
+    );
+  }
+
+  async function saveMainProfile(yaml: string) {
+    await storage.publishProviderVersion(bucket, {
+      providerSlug: "main",
+      subscriptionId: "main-identity",
+      uid: await storage.computeProfileUid("main-identity"),
+      rawContent: yaml,
+      providerYaml: "proxies: []\n",
+      profileYaml: yaml,
+      nodeCount: 0,
+      generatorVersion: "1.0.0",
+      distribution: {
+        providerName: "Connect",
+        sourceHost: "upstream.example.com",
+      },
+    });
+  }
+
+  const profilePath = `/config/main/${env.DOWNLOAD_TOKEN}`;
+  async function mainProfile() {
+    return handleConfig(makeRequest(profilePath), env, "main");
+  }
+
+  async function managedNode(configUrl: string) {
+    const url = new URL(configUrl);
+    const digest = url.pathname.split("/")[3]!;
+    const res = await handleManagedImm(new Request(url), env, digest);
+    expect(res.status).toBe(200);
+    expect(
+      (
+        await handleManagedImm(
+          new Request(url.href.replace(env.DOWNLOAD_TOKEN, "bad")),
+          env,
+          digest,
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await handleManagedImm(
+          new Request(url, {
+            method: "HEAD",
+            headers: { "If-None-Match": res.headers.get("ETag")! },
+          }),
+          env,
+          digest,
+        )
+      ).status,
+    ).toBe(304);
+    return load(await res.text()) as {
+      proxies: { server: string; sni: string }[];
+    };
+  }
+
+  beforeEach(() => {
+    mockBucket.clear();
+    vi.unstubAllGlobals();
+  });
+
+  it("publishes explicit aliases with matching DNS and preserves the raw distribution", async () => {
+    await saveMainProfile(main);
+    const separateProfile = "rules: [MATCH,DIRECT]\n";
+    await publishMainConfig(bucket, {
+      name: "独立主配置",
+      yaml: separateProfile,
+    });
+    const lookedUp = stubImm(immUpstream(newHost, newAlias));
+    const update = await updateImm();
+    expect(update.data?.mainConfigSync).toEqual({ status: "updated" });
+    expect(lookedUp).toEqual([newAlias]);
+    const profile = await mainProfile();
+    const head = await handleConfig(
+      makeRequest(profilePath, { method: "HEAD" }),
+      env,
+      "main",
+    );
+    expect(head.headers.get("ETag")).toBe(profile.headers.get("ETag"));
+    expect(head.headers.get("Content-Length")).toBe(
+      profile.headers.get("Content-Length"),
+    );
+    expect((await getMainConfig(bucket))!.view.yaml).toBe(separateProfile);
+    const yaml = await profile.text();
+    expect(yaml).toContain("# 手搓配置注释");
+    expect(yaml).toContain("# Flower 注释");
+    expect(yaml).toContain("# 分流注释");
+    const parsed = load(yaml) as any;
+    const url = parsed["proxy-providers"].ImmTelecom.url;
+    expect(url).toMatch(/\/managed-provider\/imm\/[0-9a-f]{64}\//);
+    expect(parsed["proxy-providers"].ImmTelecom.path).toContain(
+      url.split("/")[5],
+    );
+    expect(
+      parsed["proxy-providers"].ImmTelecom.override["override-expr"],
+    ).toBeUndefined();
+    expect(parsed.dns["proxy-server-nameserver-policy"]).toEqual({
+      [newHost]: ["https://new-doh.example.net/dns-query#DIRECT"],
+      [newAlias]: ["https://new-doh.example.net/dns-query#DIRECT"],
+    });
+    expect(parsed.dns["nameserver-policy"]["+.flower.example.net"]).toEqual([
+      "https://flower-doh.example.net/dns-query",
+    ]);
+    expect(parsed.dns["fake-ip-filter"]).toEqual(
+      expect.arrayContaining([
+        newAlias,
+        "+.flower.example.net",
+        "+.site.example.net",
+      ]),
+    );
+    expect(parsed.dns.listen).toBe("0.0.0.0:1053");
+    expect((await managedNode(url)).proxies[0]).toMatchObject({
+      server: newAlias,
+      sni: "tls.example.org",
+    });
+    const rawNodes = await handleProvider(new Request(providerUrl), env, "imm");
+    expect(await rawNodes.text()).toContain(`server: ${newHost}`);
+    const rawConfig = await handleConfig(
+      makeRequest(`/config/imm/${env.DOWNLOAD_TOKEN}`),
+      env,
+      "imm",
+    );
+    expect(load(await rawConfig.text())).toMatchObject({
+      hosts: { [newHost]: newAlias },
+      proxies: [{ server: newHost }],
+    });
+    expect((await updateImm()).data?.mainConfigSync).toEqual({
+      status: "unchanged",
+    });
+
+    const laterHost = "verified.direct.example.net";
+    const directLookups = stubImm(immUpstream(laterHost));
+    expect((await updateImm()).data?.mainConfigSync).toEqual({
+      status: "updated",
+    });
+    expect(directLookups).toEqual([laterHost]);
+    const later = load(await (await mainProfile()).text()) as any;
+    expect(
+      later.dns["proxy-server-nameserver-policy"][newAlias],
+    ).toBeUndefined();
+    expect(later.hosts[newHost]).toBeUndefined();
+    expect(
+      (await managedNode(later["proxy-providers"].ImmTelecom.url)).proxies[0]
+        ?.server,
+    ).toBe(laterHost);
+    expect((await managedNode(url)).proxies[0]?.server).toBe(newAlias);
+  });
+
+  it("saves the raw subscription and new link even when the main DNS cannot be verified", async () => {
+    await saveMainProfile(main);
+    stubImm(immUpstream(newHost, newAlias));
+    expect((await updateImm()).data?.mainConfigSync).toEqual({
+      status: "updated",
+    });
+    const previous = await (await mainProfile()).text();
+    const failingHost = "unverified.direct.example.net";
+    stubImm(immUpstream(failingHost), false);
+    const newLink = "https://upstream.example.com/new-link";
+    const update = await updateImm(newLink);
+    expect(update.ok).toBe(true);
+    expect(update.data?.mainConfigSync).toMatchObject({
+      status: "failed",
+      message: expect.stringContaining("IPv4"),
+    });
+    expect(await storage.getSourceUrl(bucket, "imm")).toBe(newLink);
+    expect(await (await mainProfile()).text()).toBe(previous);
+    const rawNodes = await handleProvider(new Request(providerUrl), env, "imm");
+    expect(await rawNodes.text()).toContain(`server: ${failingHost}`);
+
+    const providerOnly = immUpstream(failingHost).split("dns:")[0]!;
+    const queries = stubImm(providerOnly);
+    const providerUpdate = await updateImm(
+      "https://upstream.example.com/provider-only",
+    );
+    expect(providerUpdate.ok).toBe(true);
+    expect(providerUpdate.data?.mainConfigSync).toMatchObject({
+      status: "failed",
+      message: expect.stringContaining("只包含节点"),
+    });
+    expect(queries).toEqual([]);
+    expect(await (await mainProfile()).text()).toBe(previous);
+    expect(await storage.getSourceUrl(bucket, "imm")).toBe(
+      "https://upstream.example.com/provider-only",
+    );
+  });
+
+  it("leaves a plain upstream profile alone when independently used as a main config", async () => {
+    const original = immUpstream(newHost, newAlias);
+    await saveMainProfile(original);
+    const queries = stubImm(original);
+    const result = await updateImm();
+    expect(result.ok).toBe(true);
+    expect(result.data?.mainConfigSync).toBeUndefined();
+    expect(queries).toEqual([]);
+    expect(await (await mainProfile()).text()).toBe(original);
+  });
+});
 
 describe("update flow", () => {
   beforeEach(() => {

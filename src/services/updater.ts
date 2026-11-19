@@ -16,6 +16,7 @@ import {
 } from "./validator.ts";
 import * as storage from "./storage.ts";
 import puppeteer from "@cloudflare/puppeteer";
+import { syncImmMainConfig, type ImmMainSyncResult } from "./imm-main-sync.ts";
 
 export const DEFAULT_UPSTREAM_USER_AGENT = "clash-verge/v2.4.5";
 
@@ -609,7 +610,11 @@ export async function updateProvider(
   env: Env,
   requestedUserAgent?: string,
   waitUntil?: (promise: Promise<unknown>) => void,
-): Promise<{ meta: ProviderMeta; isNew: boolean }> {
+): Promise<{
+  meta: ProviderMeta;
+  isNew: boolean;
+  mainConfigSync?: ImmMainSyncResult;
+}> {
   const config = getConfig(env);
   const userAgent = normalizeUpstreamUserAgent(requestedUserAgent);
   const requestId = generateRequestId();
@@ -823,5 +828,15 @@ export async function updateProvider(
     profileWebPageUrl: published.meta.distribution.profileWebPageUrl,
   };
 
-  return { meta: legacyMeta, isNew };
+  const mainConfigSync =
+    slug === "imm"
+      ? await syncImmMainConfig(env, {
+          version: published.versionId,
+          upstream: validation.fullConfig,
+          proxies: providerProxies,
+        })
+      : slug === "main"
+        ? await syncImmMainConfig(env)
+        : undefined;
+  return { meta: legacyMeta, isNew, mainConfigSync };
 }

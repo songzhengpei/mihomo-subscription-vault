@@ -389,6 +389,7 @@ export async function handleApi(
           sha256: result.meta.sha256,
           sourceHost: result.meta.sourceHost,
           updatedAt: result.meta.createdAt,
+          mainConfigSync: result.mainConfigSync,
         },
       });
     } catch (e) {

@@ -1494,7 +1494,13 @@ export function getAdminHtml(): string {
       });
 
       if (res.ok) {
-        showStatus(statusEl, true, '更新成功！节点: ' + res.data.nodeCount);
+        const sync = res.data.mainConfigSync;
+        showStatus(statusEl, sync?.status !== 'failed', '更新成功！节点: ' + res.data.nodeCount + immMainSyncMessage(sync));
+        if (sync?.status === 'failed') {
+          invalidateSecondaryViews();
+          loadProviders({ silent: true });
+          return;
+        }
         setTimeout(() => {
           closeEditModal();
           invalidateSecondaryViews();
@@ -1506,6 +1512,12 @@ export function getAdminHtml(): string {
     }
 
     // --- Quick update (from table button) ---
+
+    function immMainSyncMessage(sync) {
+      if (sync?.status === 'updated') return '，主配置已同步';
+      if (sync?.status === 'failed') return '；主配置未同步：' + sync.message;
+      return '';
+    }
 
     async function quickUpdate(slug) {
       const provider = cachedProviders.find(p => p.slug === slug) || {};
@@ -1523,7 +1535,7 @@ export function getAdminHtml(): string {
         body: JSON.stringify({ name, sourceUrl, userAgent }),
       });
       if (res.ok) {
-        showToast('更新成功' + (res.data.isNew ? '（新版本）' : '（内容未变化）'));
+        showToast('更新成功' + (res.data.isNew ? '（新版本）' : '（内容未变化）') + immMainSyncMessage(res.data.mainConfigSync));
         invalidateSecondaryViews();
         const d = res.data || {};
         upsertProviderLocal({
@@ -1632,9 +1644,10 @@ export function getAdminHtml(): string {
 
       if (res.ok) {
         const d = res.data;
-        showStatus(statusEl, true,
+        showStatus(statusEl, d.mainConfigSync?.status !== 'failed',
           '更新成功！节点: ' + d.nodeCount +
-          (d.isNew ? ' (新版本)' : ' (内容未变化)')
+          (d.isNew ? ' (新版本)' : ' (内容未变化)') +
+          immMainSyncMessage(d.mainConfigSync)
         );
         invalidateSecondaryViews();
         upsertProviderLocal({

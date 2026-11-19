@@ -1,4 +1,5 @@
 import type { Env, ProviderDistributionMetadata } from "../types.ts";
+import { readManagedMainProfile } from "../services/imm-main-sync.ts";
 import { validateSlug } from "../security/ssrf.ts";
 import { verifyDownloadAuth } from "../security/auth.ts";
 import {
@@ -243,14 +244,20 @@ export async function handleConfig(
         env.SUBSCRIPTION_BUCKET,
         slug,
       );
-
-      const etag = `"${resolved.sha256}"`;
+      const profile =
+        (slug === "main"
+          ? await readManagedMainProfile(
+              env.SUBSCRIPTION_BUCKET,
+              resolved.pointer.versionId,
+            )
+          : undefined) ?? resolved;
+      const etag = `"${profile.sha256}"`;
 
       // 5. Conditional request — AFTER full verification
       if (matchesStrongETag(request.headers.get("If-None-Match"), etag)) {
         return build304Response(
           etag,
-          resolved.contentLength,
+          profile.contentLength,
           resolved.meta.distribution,
         );
       }
@@ -260,25 +267,31 @@ export async function handleConfig(
         "Content-Type": "text/yaml; charset=utf-8",
         ETag: etag,
         "Cache-Control": "no-store",
-        "Content-Length": String(resolved.contentLength),
+        "Content-Length": String(profile.contentLength),
       };
       addDistributionHeaders(headers, resolved.meta.distribution);
 
-      return new Response(resolved.bytes, { status: 200, headers });
+      return new Response(profile.bytes, { status: 200, headers });
     } else {
       // 4b. HEAD: metadata-only verification
       const resolved = await resolveProfileMetadata(
         env.SUBSCRIPTION_BUCKET,
         slug,
       );
-
-      const etag = `"${resolved.sha256}"`;
+      const profile =
+        (slug === "main"
+          ? await readManagedMainProfile(
+              env.SUBSCRIPTION_BUCKET,
+              resolved.pointer.versionId,
+            )
+          : undefined) ?? resolved;
+      const etag = `"${profile.sha256}"`;
 
       // 5. Conditional request
       if (matchesStrongETag(request.headers.get("If-None-Match"), etag)) {
         return build304Response(
           etag,
-          resolved.contentLength,
+          profile.contentLength,
           resolved.meta.distribution,
         );
       }
@@ -288,7 +301,7 @@ export async function handleConfig(
         "Content-Type": "text/yaml; charset=utf-8",
         ETag: etag,
         "Cache-Control": "no-store",
-        "Content-Length": String(resolved.contentLength),
+        "Content-Length": String(profile.contentLength),
       };
       addDistributionHeaders(headers, resolved.meta.distribution);
 

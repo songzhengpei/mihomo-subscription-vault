@@ -9,6 +9,7 @@ import {
 } from "./security/admin-session.ts";
 import { handleSetupRoute } from "./routes/setup.ts";
 import { resolveRuntimeEnv } from "./services/instance-config.ts";
+import { handleManagedImm } from "./services/imm-main-sync.ts";
 
 export default {
   async fetch(
@@ -65,6 +66,14 @@ export default {
         // We need to verify token via the full URL
         // The token is the last segment of the path
         return handleProvider(request, env, slug);
+      }
+
+      // Immutable Provider snapshots used by the managed main config.
+      const managedImmMatch = path.match(
+        /^\/managed-provider\/imm\/([^/]+)\/([^/]+)$/,
+      );
+      if (managedImmMatch) {
+        return handleManagedImm(request, env, managedImmMatch[1]!);
       }
 
       // Config download: /config/:slug/:token (path match before method check)
