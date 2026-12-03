@@ -1,5 +1,6 @@
 import type { Env, ProviderDistributionMetadata } from "../types.ts";
 import { readManagedMainProfile } from "../services/imm-main-sync.ts";
+import { prepareMainProviderConfig } from "../services/main-provider-config.ts";
 import { validateSlug } from "../security/ssrf.ts";
 import { verifyDownloadAuth } from "../security/auth.ts";
 import {
@@ -245,12 +246,16 @@ export async function handleConfig(
         slug,
       );
       const profile =
-        (slug === "main"
-          ? await readManagedMainProfile(
-              env.SUBSCRIPTION_BUCKET,
-              resolved.pointer.versionId,
+        slug === "main"
+          ? await prepareMainProviderConfig(
+              (await readManagedMainProfile(
+                env.SUBSCRIPTION_BUCKET,
+                resolved.pointer.versionId,
+              )) ?? resolved,
+              env,
+              request.url,
             )
-          : undefined) ?? resolved;
+          : resolved;
       const etag = `"${profile.sha256}"`;
 
       // 5. Conditional request — AFTER full verification
@@ -279,12 +284,20 @@ export async function handleConfig(
         slug,
       );
       const profile =
-        (slug === "main"
-          ? await readManagedMainProfile(
-              env.SUBSCRIPTION_BUCKET,
-              resolved.pointer.versionId,
+        slug === "main"
+          ? await prepareMainProviderConfig(
+              (await readManagedMainProfile(
+                env.SUBSCRIPTION_BUCKET,
+                resolved.pointer.versionId,
+              )) ??
+                (await resolveAndVerifyProfileBytes(
+                  env.SUBSCRIPTION_BUCKET,
+                  slug,
+                )),
+              env,
+              request.url,
             )
-          : undefined) ?? resolved;
+          : resolved;
       const etag = `"${profile.sha256}"`;
 
       // 5. Conditional request

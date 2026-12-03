@@ -82,7 +82,7 @@ function generateVersionId(): string {
 }
 
 // --- SHA-256 helper ---
-async function sha256Hex(content: string): Promise<string> {
+export async function sha256Hex(content: string): Promise<string> {
   const data = new TextEncoder().encode(content);
   const hash = await crypto.subtle.digest("SHA-256", data);
   return Array.from(new Uint8Array(hash))
@@ -420,7 +420,8 @@ async function verifyAllArtifacts(
 export async function getLatest(
   bucket: R2Bucket,
   slug: string,
-): Promise<LatestJson | null> {
+  options?: { includeGeneratorVersion: boolean },
+): Promise<(LatestJson & { generatorVersion?: string }) | null> {
   const obj = await bucket.get(latestPath(slug));
   if (!obj) return null;
 
@@ -439,7 +440,8 @@ export async function getLatest(
   const pointer = parseStoredPointer(raw);
 
   if (isLegacyLatestJson(pointer)) {
-    return pointer;
+    const { versionId, sha256, updatedAt } = pointer;
+    return { versionId, sha256, updatedAt };
   }
 
   // V1 pointer — resolve via unified resolver using caller's slug as trust boundary
@@ -454,6 +456,9 @@ export async function getLatest(
     versionId: pointer.versionId,
     sha256: resolved.meta.artifacts.provider.sha256,
     updatedAt: pointer.publishedAt,
+    ...(options?.includeGeneratorVersion
+      ? { generatorVersion: resolved.meta.generatorVersion }
+      : {}),
   };
 }
 

@@ -17,6 +17,11 @@ import {
 import * as storage from "./storage.ts";
 import puppeteer from "@cloudflare/puppeteer";
 import { syncImmMainConfig, type ImmMainSyncResult } from "./imm-main-sync.ts";
+import {
+  PROVIDER_HOSTS_GENERATOR_VERSION,
+  rewritesProviderHosts,
+  rewriteProviderHosts,
+} from "./provider-hosts.ts";
 
 export const DEFAULT_UPSTREAM_USER_AGENT = "clash-verge/v2.4.5";
 
@@ -756,7 +761,12 @@ export async function updateProvider(
   // subscription exposes its airports' nodes instead of inline placeholders);
   // profile.yaml keeps the full config, native `proxy-providers` included.
   const providerProxies = materializedProxies ?? validation.proxies;
-  const providerYaml = generateProviderYaml(providerProxies);
+  const mappedProvider = rewritesProviderHosts(slug);
+  const exportedProxies = mappedProvider
+    ? rewriteProviderHosts(providerProxies, validation.fullConfig?.hosts)
+        .proxies
+    : providerProxies;
+  const providerYaml = generateProviderYaml(exportedProxies);
   const profileYaml = generateProfileYaml(
     validation.proxies,
     validation.fullConfig,
@@ -785,7 +795,9 @@ export async function updateProvider(
       providerYaml,
       profileYaml,
       nodeCount: providerProxies.length,
-      generatorVersion: "1.0.0",
+      generatorVersion: mappedProvider
+        ? PROVIDER_HOSTS_GENERATOR_VERSION
+        : "1.0.0",
       distribution: {
         providerName,
         sourceHost: extractHost(finalUrl),

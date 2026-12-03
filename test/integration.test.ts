@@ -360,17 +360,29 @@ ${alias ? `hosts:\n  ${host}: ${alias}\n` : ""}`;
     vi.unstubAllGlobals();
   });
 
-  it("publishes explicit aliases with matching DNS and preserves the raw distribution", async () => {
+  it("publishes explicit aliases with matching DNS and preserves the complete upstream profile", async () => {
     await saveMainProfile(main);
     const separateProfile = "rules: [MATCH,DIRECT]\n";
     await publishMainConfig(bucket, {
       name: "独立主配置",
       yaml: separateProfile,
     });
-    const lookedUp = stubImm(immUpstream(newHost, newAlias));
+    const customDoh = "https://new-doh.example.net:44443/dns-query";
+    const defaultDoh = "https://new-doh.example.net/dns-query";
+    const lookedUp = stubImm(
+      immUpstream(newHost, newAlias).replace(
+        `[${defaultDoh}]`,
+        `[${customDoh}, ${defaultDoh}, https://127.0.0.1:44443/dns-query]`,
+      ),
+    );
     const update = await updateImm();
     expect(update.data?.mainConfigSync).toEqual({ status: "updated" });
     expect(lookedUp).toEqual([newAlias]);
+    expect(
+      vi
+        .mocked(fetch)
+        .mock.calls.some(([input]) => String(input) === customDoh),
+    ).toBe(true);
     const profile = await mainProfile();
     const head = await handleConfig(
       makeRequest(profilePath, { method: "HEAD" }),
@@ -395,9 +407,11 @@ ${alias ? `hosts:\n  ${host}: ${alias}\n` : ""}`;
     expect(
       parsed["proxy-providers"].ImmTelecom.override["override-expr"],
     ).toBeUndefined();
+    expect(parsed.hosts[oldHost]).toBeUndefined();
+    expect(parsed.hosts[newHost]).toBeUndefined();
     expect(parsed.dns["proxy-server-nameserver-policy"]).toEqual({
-      [newHost]: ["https://new-doh.example.net/dns-query#DIRECT"],
-      [newAlias]: ["https://new-doh.example.net/dns-query#DIRECT"],
+      [newHost]: [customDoh + "#DIRECT", defaultDoh + "#DIRECT"],
+      [newAlias]: [customDoh + "#DIRECT", defaultDoh + "#DIRECT"],
     });
     expect(parsed.dns["nameserver-policy"]["+.flower.example.net"]).toEqual([
       "https://flower-doh.example.net/dns-query",
@@ -414,8 +428,42 @@ ${alias ? `hosts:\n  ${host}: ${alias}\n` : ""}`;
       server: newAlias,
       sni: "tls.example.org",
     });
+    const reads = vi.spyOn(mockBucket, "get");
     const rawNodes = await handleProvider(new Request(providerUrl), env, "imm");
-    expect(await rawNodes.text()).toContain(`server: ${newHost}`);
+    const etag = rawNodes.headers.get("etag")!;
+    expect(
+      (
+        await handleProvider(
+          new Request(providerUrl, { method: "HEAD" }),
+          env,
+          "imm",
+        )
+      ).headers.get("etag"),
+    ).toBe(etag);
+    expect(
+      (
+        await handleProvider(
+          new Request(providerUrl, { headers: { "If-None-Match": etag } }),
+          env,
+          "imm",
+        )
+      ).status,
+    ).toBe(304);
+    const keys = reads.mock.calls.map(([key]) => key);
+    reads.mockRestore();
+    expect(keys.filter((key) => key.endsWith("/profile.yaml"))).toEqual([]);
+    expect(keys.filter((key) => key.endsWith("/provider.yaml"))).toHaveLength(
+      1,
+    );
+    expect(load(await rawNodes.text())).toEqual({
+      proxies: [
+        expect.objectContaining({ server: newAlias, sni: "tls.example.org" }),
+      ],
+    });
+    const current = await storage.getLatest(bucket, "imm");
+    expect(
+      await storage.getVersionYaml(bucket, "imm", current!.versionId),
+    ).toContain(`server: ${newAlias}`);
     const rawConfig = await handleConfig(
       makeRequest(`/config/imm/${env.DOWNLOAD_TOKEN}`),
       env,
@@ -445,6 +493,114 @@ ${alias ? `hosts:\n  ${host}: ${alias}\n` : ""}`;
         ?.server,
     ).toBe(laterHost);
     expect((await managedNode(url)).proxies[0]?.server).toBe(newAlias);
+  });
+
+  it("rewrites stored Flower and imm providers and cleans the existing main profile", async () => {
+    const shell = "11612bj3-b76c.aws-agent.biz";
+    const entry = "fresh.apt-agent.com";
+    const flowerUrl = `https://example.com/provider/flower/${env.DOWNLOAD_TOKEN}`;
+    const flowerProvider = `proxies:
+  - { name: Trojan, type: trojan, server: ${shell}, port: 443, password: test }
+  - { name: Hysteria, type: hysteria2, server: ${shell}, port: 443, password: test, sni: explicit.example.net }
+  - { name: VLESS, type: vless, server: ${shell}, port: 443, uuid: 7235afe9-5f7e-4fa0-81de-f44d64d79628, tls: true }
+  - { name: TUIC, type: tuic, server: ${shell}, port: 443, token: test }
+`;
+    const flowerFull =
+      flowerProvider +
+      `hosts:
+  ${shell}: [0.0.0.0, 127.1.2.3, "::1", "::ffff:127.0.0.1", invalid, ${entry}, unused.example.net]
+`;
+    const immFull = immUpstream(oldHost, oldAlias);
+    for (const [slug, providerYaml, profileYaml, nodeCount] of [
+      ["flower", flowerProvider, flowerFull, 4],
+      ["imm", immFull.split("dns:")[0]!, immFull, 1],
+    ] as const) {
+      const subscriptionId = slug + "-stored";
+      await storage.publishProviderVersion(bucket, {
+        providerSlug: slug,
+        subscriptionId,
+        uid: await storage.computeProfileUid(subscriptionId),
+        rawContent: profileYaml,
+        profileYaml,
+        providerYaml,
+        nodeCount,
+        generatorVersion: "1.0.0",
+        distribution: {
+          providerName: slug,
+          sourceHost: "upstream.example.com",
+          subscriptionUserinfo: "total=123",
+        },
+      });
+    }
+    await saveMainProfile(
+      "defaults: &defaults { interval: 86400 }\n" +
+        main
+          .replace(
+            "    url: https://flower.example.net/sub",
+            `    <<: *defaults\n    url: ${flowerUrl}`,
+          )
+          .replace(
+            "hosts:\n",
+            `hosts:\n  ${shell}: 192.0.2.1\n  b76c5sh0-fde6.aws-agent.biz: 192.0.2.2\n  fde63gz6-1y61.aws-agent.biz: 192.0.2.3\n  unrelated.example.net: other.example.net\n`,
+          )
+          .replace(
+            "fake-ip-filter:\n",
+            "fake-ip-filter:\n    - '+.apt-agent.com'\n",
+          )
+          .replace(
+            "      override-expr:\n",
+            "      override-expr:\n        - '.udp = true'\n",
+          ),
+    );
+    const flower = await handleProvider(new Request(flowerUrl), env, "flower");
+    expect(flower.headers.get("cache-control")).toBe("no-store");
+    expect(flower.headers.get("subscription-userinfo")).toBe("total=123");
+    expect(load(await flower.text())).toEqual({
+      proxies: [
+        expect.objectContaining({ server: entry, sni: shell }),
+        expect.objectContaining({ server: entry, sni: "explicit.example.net" }),
+        expect.objectContaining({ server: entry, servername: shell }),
+        expect.objectContaining({ server: entry, sni: shell }),
+      ],
+    });
+    const head = await handleProvider(
+      new Request(flowerUrl, { method: "HEAD" }),
+      env,
+      "flower",
+    );
+    const etag = flower.headers.get("etag")!;
+    expect(head.headers.get("etag")).toBe(etag);
+    expect(
+      (
+        await handleProvider(
+          new Request(flowerUrl, { headers: { "If-None-Match": etag } }),
+          env,
+          "flower",
+        )
+      ).status,
+    ).toBe(304);
+    const imm = await handleProvider(new Request(providerUrl), env, "imm");
+    expect(load(await imm.text())).toEqual({
+      proxies: [
+        expect.objectContaining({ server: oldAlias, sni: "tls.example.org" }),
+      ],
+    });
+    const profile = await mainProfile();
+    const headMain = await handleConfig(
+      makeRequest(profilePath, { method: "HEAD" }),
+      env,
+      "main",
+    );
+    expect(headMain.headers.get("etag")).toBe(profile.headers.get("etag"));
+    const parsed = load(await profile.text()) as any;
+    expect(parsed.hosts).toEqual({
+      "unrelated.example.net": "other.example.net",
+    });
+    expect(parsed.dns["fake-ip-filter"]).toContain("+.apt-agent.com");
+    expect(parsed["proxy-providers"].Flower.interval).toBe(86400);
+    expect(
+      parsed["proxy-providers"].ImmTelecom.override["override-expr"],
+    ).toEqual([".udp = true"]);
   });
 
   it("saves the raw subscription and new link even when the main DNS cannot be verified", async () => {

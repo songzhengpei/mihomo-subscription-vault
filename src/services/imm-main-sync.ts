@@ -13,6 +13,8 @@ import {
   resolveAndVerifyProfileBytes,
 } from "./storage.ts";
 import { generateProviderYaml, parseAndValidateProvider } from "./validator.ts";
+import { rewriteProviderHosts } from "./provider-hosts.ts";
+import { removeImmServerOverrides } from "./main-provider-config.ts";
 
 const dnsAnchor = "airportPrivateDNS";
 const generated = "由 imm 订阅更新生成";
@@ -56,7 +58,7 @@ function dohServers(input: unknown): string[] {
     )
       continue;
     const url = new URL(value);
-    if (url.username || url.password || (url.port && url.port !== "443"))
+    if (url.username || url.password || (url.port && Number(url.port) < 1024))
       continue;
     if (isReservedAddress(url.hostname.replace(/\.$/, ""))) continue;
     if (!hostname(url.hostname) && !isIP(url.hostname.replace(/^\[|\]$/g, "")))
@@ -88,33 +90,23 @@ function dnsPolicyValue(policy: unknown, host: string): unknown {
 function normalizedImm(raw: Record<string, unknown>, proxies: ProxyNode[]) {
   const dns = record(raw.dns);
   const defaultDoh = dohServers(dns.nameserver);
-  const sourceHosts = new Map(
-    Object.entries(record(raw.hosts)).map(([key, value]) => [
-      hostname(key),
-      value,
-    ]),
-  );
-  const aliases = new Map<string, string>();
+  const rewritten = rewriteProviderHosts(proxies, raw.hosts);
+  const inline = Array.isArray(raw.proxies) ? (raw.proxies as ProxyNode[]) : [];
+  const source = rewriteProviderHosts(inline, raw.hosts);
+  if (rewritten.unresolved.size || source.unresolved.size) {
+    throw new ImmSyncError("上游的节点域名映射无效或存在循环");
+  }
   const targets = new Map<string, string[]>();
   const policy = new Map<string, string[]>();
-  const normalized = proxies.map((proxy) => {
-    const original = hostname(proxy.server);
-    if (!original) {
+  for (const proxy of rewritten.proxies) {
+    const target = hostname(proxy.server);
+    if (!target) {
       if (
         typeof proxy.server === "string" &&
         isIP(proxy.server.replace(/^\[|\]$/g, ""))
       )
-        return proxy;
+        continue;
       throw new ImmSyncError("上游节点包含无法识别的服务器地址");
-    }
-    let target = original;
-    const visited = new Set([original]);
-    while (sourceHosts.has(target)) {
-      const alias = hostname(sourceHosts.get(target));
-      if (!alias || visited.has(alias))
-        throw new ImmSyncError("上游的节点域名映射无效或存在循环");
-      visited.add(alias);
-      target = alias;
     }
     const overrides =
       dnsPolicyValue(dns["proxy-server-nameserver-policy"], target) ??
@@ -123,14 +115,14 @@ function normalizedImm(raw: Record<string, unknown>, proxies: ProxyNode[]) {
       overrides === undefined ? defaultDoh : dohServers(overrides);
     if (!endpoints.length)
       throw new ImmSyncError("上游缺少可用于节点解析的专用 HTTPS DNS");
-    if (target !== original) aliases.set(original, target);
-    policy.set(original, endpoints);
     policy.set(target, endpoints);
     targets.set(target, endpoints);
-    return target === original ? proxy : { ...proxy, server: target };
-  });
-  if (!normalized.length || !targets.size)
-    throw new ImmSyncError("上游完整配置缺少可验证的节点域名");
+  }
+  for (const [original, target] of [...source.aliases, ...rewritten.aliases]) {
+    const endpoints = targets.get(target);
+    if (endpoints) policy.set(original, endpoints);
+  }
+  if (!targets.size) throw new ImmSyncError("上游完整配置缺少可验证的节点域名");
 
   const filter = new Set(policy.keys());
   if (
@@ -147,7 +139,7 @@ function normalizedImm(raw: Record<string, unknown>, proxies: ProxyNode[]) {
         filter.add(entry);
     }
   }
-  return { normalized, aliases, targets, policy, filter, defaultDoh };
+  return { normalized: rewritten.proxies, targets, policy, filter, defaultDoh };
 }
 
 async function readDnsResponse(response: Response) {
@@ -401,21 +393,7 @@ export async function syncImmMainConfig(
         "手搓主配置缺少节点 DNS 策略、普通 DNS 策略或 fake-IP 排除列表",
       );
     }
-    const override = provider.get("override", true);
-    if (isMap(override) && isSeq(override.get("override-expr", true))) {
-      const expressions = override.get("override-expr", true);
-      if (isSeq(expressions)) {
-        // Remove the old hand-written server rewrites, leaving unrelated overrides intact.
-        const rewritten =
-          /^\(select\(\.server == "([^"\r\n]+)"\) \| \.server\) = "([^"\r\n]+)"$/;
-        expressions.items = expressions.items.filter((item) => {
-          if (!isScalar(item) || typeof item.value !== "string") return true;
-          const match = rewritten.exec(item.value);
-          return !match || hosts.get(match[1]) !== match[2];
-        });
-        if (!expressions.items.length) override.delete("override-expr");
-      }
-    }
+    removeImmServerOverrides(provider, hosts, () => true);
     for (const map of [policy, generalPolicy]) {
       const notes = clearGenerated(map, true);
       for (const [host, endpoints] of imm.policy) {
@@ -425,11 +403,6 @@ export async function syncImmMainConfig(
         map.comment = [map.comment, ...notes].filter(Boolean).join("\n");
     }
     clearGenerated(hosts);
-    for (const [original, alias] of imm.aliases) {
-      if (hosts.has(original) && hosts.get(original) === alias) continue;
-      if (hosts.has(original)) hosts.delete(original);
-      setGenerated(hosts, original, doc.createNode(alias));
-    }
     filter.items = filter.items.filter(
       (item) => !isScalar(item) || item.comment !== generated,
     );
