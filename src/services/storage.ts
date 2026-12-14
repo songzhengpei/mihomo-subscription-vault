@@ -1,5 +1,6 @@
 import type {
   Env,
+  FetchMode,
   LatestJson,
   ProviderMeta,
   ProviderListItem,
@@ -23,7 +24,11 @@ import type {
   NodeStats,
   InternalDependencyInfo,
 } from "../types.ts";
-import { isLegacyLatestJson, isLatestVersionPointerV1 } from "../types.ts";
+import {
+  FETCH_MODES,
+  isLegacyLatestJson,
+  isLatestVersionPointerV1,
+} from "../types.ts";
 import { validateSlug } from "../security/ssrf.ts";
 
 // --- Path helpers (centralized) ---
@@ -245,6 +250,7 @@ async function resolveV1Version(
   slug: string,
   versionId: string,
   pointer?: LatestVersionPointer,
+  existingMeta?: R2ObjectBody,
 ): Promise<ResolvedV1Version> {
   if (!validateSlug(slug)) {
     throw createError("INVALID_INPUT", `Invalid slug: ${slug}`);
@@ -278,7 +284,7 @@ async function resolveV1Version(
   }
 
   // Read meta.json
-  const metaObj = await bucket.get(keys.meta);
+  const metaObj = existingMeta ?? (await bucket.get(keys.meta));
   if (!metaObj) {
     throw createError(
       "STORED_VERSION_CORRUPTED",
@@ -420,8 +426,11 @@ async function verifyAllArtifacts(
 export async function getLatest(
   bucket: R2Bucket,
   slug: string,
-  options?: { includeGeneratorVersion: boolean },
-): Promise<(LatestJson & { generatorVersion?: string }) | null> {
+  options?: { includeGeneratorVersion: boolean; includeMeta?: boolean },
+): Promise<
+  | (LatestJson & { generatorVersion?: string; meta?: ProviderVersionMeta })
+  | null
+> {
   const obj = await bucket.get(latestPath(slug));
   if (!obj) return null;
 
@@ -456,6 +465,7 @@ export async function getLatest(
     versionId: pointer.versionId,
     sha256: resolved.meta.artifacts.provider.sha256,
     updatedAt: pointer.publishedAt,
+    ...(options?.includeMeta ? { meta: resolved.meta } : {}),
     ...(options?.includeGeneratorVersion
       ? { generatorVersion: resolved.meta.generatorVersion }
       : {}),
@@ -497,7 +507,13 @@ export async function getProviderMeta(
   const newObj = await bucket.get(newKeys.meta);
   if (newObj) {
     // V1 format — resolve and project; corrupted V1 throws, not returns null
-    const resolved = await resolveV1Version(bucket, slug, versionId);
+    const resolved = await resolveV1Version(
+      bucket,
+      slug,
+      versionId,
+      undefined,
+      newObj,
+    );
     return projectV1MetaToLegacy(resolved.meta);
   }
 
@@ -656,15 +672,19 @@ export async function listSlugs(bucket: R2Bucket): Promise<string[]> {
 
 const PROVIDER_ORDER_KEY = "vault/provider-order.json";
 
-export async function getProviderOrder(bucket: R2Bucket): Promise<string[]> {
+export async function getProviderSelection(
+  bucket: R2Bucket,
+): Promise<{ slugs: string[]; currentUid?: string }> {
   const object = await bucket.get(PROVIDER_ORDER_KEY);
-  if (!object) return [];
+  if (!object) return { slugs: [] };
   try {
     const value = (await object.json()) as {
       schemaVersion?: unknown;
       slugs?: unknown;
+      currentUid?: unknown;
     };
-    if (value.schemaVersion !== 1 || !Array.isArray(value.slugs)) return [];
+    if (value.schemaVersion !== 1 || !Array.isArray(value.slugs))
+      return { slugs: [] };
     const seen = new Set<string>();
     const slugs: string[] = [];
     for (const slug of value.slugs) {
@@ -674,21 +694,34 @@ export async function getProviderOrder(bucket: R2Bucket): Promise<string[]> {
       seen.add(slug);
       slugs.push(slug);
     }
-    return slugs;
+    return {
+      slugs,
+      currentUid:
+        typeof value.currentUid === "string" &&
+        /^R[0-9a-f]{8}$/.test(value.currentUid)
+          ? value.currentUid
+          : undefined,
+    };
   } catch {
-    return [];
+    return { slugs: [] };
   }
+}
+
+export async function getProviderOrder(bucket: R2Bucket) {
+  return (await getProviderSelection(bucket)).slugs;
 }
 
 export async function saveProviderOrder(
   bucket: R2Bucket,
   slugs: string[],
+  currentUid?: string,
 ): Promise<void> {
   await bucket.put(
     PROVIDER_ORDER_KEY,
     JSON.stringify({
       schemaVersion: 1,
       slugs,
+      currentUid: currentUid ?? (await getProviderSelection(bucket)).currentUid,
       updatedAt: new Date().toISOString(),
     }),
     { httpMetadata: { contentType: "application/json" } },
@@ -698,9 +731,10 @@ export async function saveProviderOrder(
 export async function orderProviderSlugs(
   bucket: R2Bucket,
   slugs: string[],
+  order?: string[],
 ): Promise<string[]> {
   const active = new Set(slugs);
-  const ordered = (await getProviderOrder(bucket)).filter((slug) =>
+  const ordered = (order ?? (await getProviderOrder(bucket))).filter((slug) =>
     active.has(slug),
   );
   const included = new Set(ordered);
@@ -714,10 +748,11 @@ export async function saveSourceUrl(
   slug: string,
   sourceUrl: string,
   userAgent?: string,
+  fetchMode?: FetchMode,
 ): Promise<void> {
   await bucket.put(
     `providers/${slug}/source-url.json`,
-    JSON.stringify({ url: sourceUrl, userAgent }),
+    JSON.stringify({ url: sourceUrl, userAgent, fetchMode }),
   );
 }
 
@@ -752,12 +787,19 @@ export async function getSourceUserAgent(
 export async function getProviderSourceSettings(
   bucket: R2Bucket,
   slug: string,
-): Promise<{ sourceUrl: string; userAgent: string }> {
+): Promise<{ sourceUrl: string; userAgent: string; fetchMode?: FetchMode }> {
   const obj = await bucket.get(`providers/${slug}/source-url.json`);
   if (!obj) return { sourceUrl: "", userAgent: "" };
   try {
-    const data = (await obj.json()) as { url?: unknown; userAgent?: unknown };
+    const data = (await obj.json()) as {
+      url?: unknown;
+      userAgent?: unknown;
+      fetchMode?: FetchMode;
+    };
     return {
+      ...(data.fetchMode && FETCH_MODES.includes(data.fetchMode)
+        ? { fetchMode: data.fetchMode }
+        : {}),
       sourceUrl: typeof data.url === "string" ? data.url : "",
       userAgent: typeof data.userAgent === "string" ? data.userAgent : "",
     };
@@ -787,11 +829,46 @@ export async function deleteProviderVersion(
   bucket: R2Bucket,
   slug: string,
   versionId: string,
+) {
+  if (!validateSlug(slug) || !validateVersionId(versionId))
+    throw new Error("版本或订阅标识无效");
+  if ((await referencedVersions(bucket, slug)).has(versionId))
+    throw new Error("其他配置仍引用该版本，无法删除");
+  return deleteUnreferencedVersion(bucket, slug, versionId);
+}
+
+// Retained parent versions must still be exportable after rollback. Only scan
+// when deletion is actually needed. A failed scan prevents deletion.
+async function referencedVersions(bucket: R2Bucket, slug: string) {
+  const pins = new Set<string>();
+  let cursor: string | undefined;
+  do {
+    const page = await bucket.list({ prefix: "providers/", cursor });
+    const metas = page.objects.filter((o) =>
+      /^providers\/[^/]+\/versions\/[^/]+\/meta\.json$/.test(o.key),
+    );
+    await mapWithConcurrency(metas, 4, async ({ key }) => {
+      const obj = await bucket.get(key);
+      if (!obj) return;
+      const meta = await obj.json<ProviderVersionMeta>();
+      if (!isProviderVersionMeta(meta)) throw new Error("无法确认历史版本引用");
+      for (const dep of meta.internalDependencies ?? [])
+        if (dep.slug === slug) pins.add(dep.versionId);
+    });
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  return pins;
+}
+
+async function deleteUnreferencedVersion(
+  bucket: R2Bucket,
+  slug: string,
+  versionId: string,
 ): Promise<{ deleted: number }> {
   if (!validateSlug(slug)) throw new Error("Slug 格式无效");
   if (!validateVersionId(versionId)) throw new Error("版本 ID 格式无效");
-  const latest = await getLatest(bucket, slug);
-  if (latest?.versionId === versionId) {
+  const latest = await readStoredLatestPointer(bucket, slug);
+  if (latest?.pointer.versionId === versionId) {
     throw new Error("当前使用的版本不能删除");
   }
   const keys = getVersionKeys(slug, versionId);
@@ -829,11 +906,17 @@ export async function pruneProviderVersions(
     if (keep.size >= maxVersions) break;
     keep.add(version.versionId);
   }
+  if (versions.length > keep.size)
+    for (const pin of await referencedVersions(bucket, slug)) keep.add(pin);
   const removedVersions: string[] = [];
   let deletedObjects = 0;
   for (const version of versions) {
     if (keep.has(version.versionId)) continue;
-    const result = await deleteProviderVersion(bucket, slug, version.versionId);
+    const result = await deleteUnreferencedVersion(
+      bucket,
+      slug,
+      version.versionId,
+    );
     removedVersions.push(version.versionId);
     deletedObjects += result.deleted;
   }
@@ -867,7 +950,7 @@ export async function deleteStagingEntry(
  * them in parallel is the difference between one and N sequential round trips.
  * The limit keeps a long history from opening hundreds of subrequests at once.
  */
-async function mapWithConcurrency<T, R>(
+export async function mapWithConcurrency<T, R>(
   items: readonly T[],
   limit: number,
   fn: (item: T) => Promise<R>,
@@ -1068,6 +1151,7 @@ async function readProviderListEntry(
       sourceHost: meta ? meta.sourceHost : "",
       sourceUrl: settings.sourceUrl,
       userAgent: settings.userAgent,
+      fetchMode: settings.fetchMode,
     };
   }
 
@@ -1091,6 +1175,7 @@ async function readProviderListEntry(
     sourceHost: meta.sourceHost,
     sourceUrl: settings.sourceUrl,
     userAgent: settings.userAgent,
+    fetchMode: settings.fetchMode,
   };
 }
 
@@ -1140,68 +1225,29 @@ export async function listAllProviderSlugs(
 
 // --- Staging ---
 
-export async function writeStaging(
+// Successful updates already have an immutable, verified raw artifact.
+// Keep separate raw bytes only for failed updates and legacy staging records.
+export async function recordStaging(
   bucket: R2Bucket,
   slug: string,
   requestId: string,
-  rawContent: string,
   meta: { sourceUrl: string; fetchedAt: string; contentLength: number },
-): Promise<void> {
-  const staging = {
-    slug,
-    requestId,
-    status: "fetched" as const,
-    ...meta,
-  };
-
-  await bucket.put(stagingRawPath(slug, requestId), rawContent, {
-    httpMetadata: { contentType: "text/plain; charset=utf-8" },
-  });
-
+  outcome:
+    | { status: "completed"; versionId: string }
+    | { status: "failed"; error: string; rawContent: string },
+) {
+  if (outcome.status === "failed")
+    await bucket.put(stagingRawPath(slug, requestId), outcome.rawContent, {
+      httpMetadata: { contentType: "text/plain; charset=utf-8" },
+    });
+  const result =
+    outcome.status === "failed"
+      ? { status: outcome.status, error: outcome.error }
+      : outcome;
   await bucket.put(
     stagingPath(slug, requestId),
-    JSON.stringify(staging, null, 2),
-    {
-      httpMetadata: { contentType: "application/json" },
-    },
-  );
-}
-
-export async function markStagingCompleted(
-  bucket: R2Bucket,
-  slug: string,
-  requestId: string,
-): Promise<void> {
-  const obj = await bucket.get(stagingPath(slug, requestId));
-  if (!obj) return;
-  const staging = (await obj.json()) as Record<string, unknown>;
-  staging.status = "completed";
-  await bucket.put(
-    stagingPath(slug, requestId),
-    JSON.stringify(staging, null, 2),
-    {
-      httpMetadata: { contentType: "application/json" },
-    },
-  );
-}
-
-export async function markStagingFailed(
-  bucket: R2Bucket,
-  slug: string,
-  requestId: string,
-  error: string,
-): Promise<void> {
-  const obj = await bucket.get(stagingPath(slug, requestId));
-  if (!obj) return;
-  const staging = (await obj.json()) as Record<string, unknown>;
-  staging.status = "failed";
-  staging.error = error;
-  await bucket.put(
-    stagingPath(slug, requestId),
-    JSON.stringify(staging, null, 2),
-    {
-      httpMetadata: { contentType: "application/json" },
-    },
+    JSON.stringify({ slug, requestId, ...meta, ...result }),
+    { httpMetadata: { contentType: "application/json" } },
   );
 }
 
@@ -1210,9 +1256,20 @@ export async function getStagingRaw(
   slug: string,
   requestId: string,
 ): Promise<string | null> {
-  const obj = await bucket.get(stagingRawPath(slug, requestId));
-  if (!obj) return null;
-  return obj.text();
+  const obj = await bucket.get(stagingPath(slug, requestId));
+  if (obj) {
+    const record = await obj.json<{ status: string; versionId?: string }>();
+    if (
+      record.status === "completed" &&
+      record.versionId &&
+      validateVersionId(record.versionId)
+    ) {
+      const raw = await bucket.get(getVersionKeys(slug, record.versionId).raw);
+      return raw ? raw.text() : null;
+    }
+  }
+  const legacy = await bucket.get(stagingRawPath(slug, requestId));
+  return legacy ? legacy.text() : null;
 }
 
 export async function listStaging(
@@ -1267,21 +1324,14 @@ export async function getVersionYamlForExport(
   const newKeys = getVersionKeys(slug, versionId);
   const metaObj = await bucket.get(newKeys.meta);
   if (metaObj) {
-    const resolved = await resolveV1Version(bucket, slug, versionId);
-    await verifyObject(
+    const resolved = await resolveV1Version(
       bucket,
-      resolved.meta.artifacts.provider.key,
-      resolved.meta.artifacts.provider.sha256,
-      resolved.meta.artifacts.provider.contentLength,
+      slug,
+      versionId,
+      undefined,
+      metaObj,
     );
-    const providerObj = await bucket.get(newKeys.provider);
-    if (!providerObj) {
-      throw createError(
-        "STORED_VERSION_CORRUPTED",
-        `provider.yaml missing after verification: ${newKeys.provider}`,
-      );
-    }
-    return new Uint8Array(await providerObj.arrayBuffer());
+    return readVerifiedArtifact(bucket, resolved.meta.artifacts.provider);
   }
 
   // Legacy fallback
@@ -1294,25 +1344,23 @@ export async function getVersionProfileForDownload(
   bucket: R2Bucket,
   slug: string,
   versionId: string,
+  resolvedMeta?: ProviderVersionMeta,
 ): Promise<Uint8Array | null> {
   const keys = getVersionKeys(slug, versionId);
-  const metaObj = await bucket.get(keys.meta);
-  if (!metaObj) return null;
-  const resolved = await resolveV1Version(bucket, slug, versionId);
-  await verifyObject(
-    bucket,
-    resolved.meta.artifacts.profile.key,
-    resolved.meta.artifacts.profile.sha256,
-    resolved.meta.artifacts.profile.contentLength,
-  );
-  const profileObj = await bucket.get(keys.profile);
-  if (!profileObj) {
-    throw createError(
-      "STORED_VERSION_CORRUPTED",
-      `profile.yaml missing after verification: ${keys.profile}`,
-    );
+  let meta = resolvedMeta;
+  if (!meta) {
+    const obj = await bucket.get(keys.meta);
+    if (!obj) return null;
+    meta = (await resolveV1Version(bucket, slug, versionId, undefined, obj))
+      .meta;
   }
-  return new Uint8Array(await profileObj.arrayBuffer());
+  if (
+    meta.providerSlug !== slug ||
+    meta.versionId !== versionId ||
+    meta.artifacts.profile.key !== keys.profile
+  )
+    throw createError("STORED_VERSION_CORRUPTED", "Profile identity mismatch");
+  return readVerifiedArtifact(bucket, meta.artifacts.profile);
 }
 
 export async function getVersionJsonForExport(
@@ -1324,7 +1372,13 @@ export async function getVersionJsonForExport(
   const newKeys = getVersionKeys(slug, versionId);
   const newObj = await bucket.get(newKeys.meta);
   if (newObj) {
-    const resolved = await resolveV1Version(bucket, slug, versionId);
+    const resolved = await resolveV1Version(
+      bucket,
+      slug,
+      versionId,
+      undefined,
+      newObj,
+    );
     await verifyObject(
       bucket,
       resolved.meta.artifacts.provider.key,
@@ -1507,6 +1561,7 @@ function isSameDistribution(
   return (
     a.providerName === b.providerName &&
     a.sourceHost === b.sourceHost &&
+    a.sourceType === b.sourceType &&
     a.subscriptionUserinfo === b.subscriptionUserinfo &&
     a.profileUpdateInterval === b.profileUpdateInterval &&
     a.profileWebPageUrl === b.profileWebPageUrl &&
@@ -2252,177 +2307,83 @@ export async function resolveAndVerifyCurrentProviderBundle(
     throw publicErr("CONFIG_NOT_AVAILABLE", "当前版本不支持完整配置");
   }
 
-  // V1 pointer — resolve via unified resolver
-  let resolved: ResolvedV1Version;
-  try {
-    resolved = await resolveV1Version(bucket, slug, pointer.versionId, pointer);
-  } catch (e) {
-    if (e instanceof VersionPublishError) {
-      throw publicErr("CONFIG_CORRUPTED", e.message);
-    }
-    throw e;
-  }
-
-  // Verify all 3 artifacts (raw + provider + profile)
-  try {
-    await verifyAllArtifacts(bucket, resolved.meta);
-  } catch (e) {
-    if (e instanceof VersionPublishError) {
-      throw publicErr("CONFIG_CORRUPTED", e.message);
-    }
-    throw e;
-  }
-
-  // Read all artifact bytes
-  const keys = getVersionKeys(slug, pointer.versionId);
-
-  const metaObj = await bucket.get(keys.meta);
-  if (!metaObj) {
-    throw publicErr("CONFIG_CORRUPTED", "meta.json 缺失");
-  }
-  const metaBytes = new Uint8Array(await metaObj.arrayBuffer());
-
-  const providerObj = await bucket.get(keys.provider);
-  if (!providerObj) {
-    throw publicErr("CONFIG_CORRUPTED", "provider.yaml 缺失");
-  }
-  const providerBytes = new Uint8Array(await providerObj.arrayBuffer());
-
-  const profileObj = await bucket.get(keys.profile);
-  if (!profileObj) {
-    throw publicErr("CONFIG_CORRUPTED", "profile.yaml 缺失");
-  }
-  const profileBytes = new Uint8Array(await profileObj.arrayBuffer());
-
-  return {
-    pointer,
-    meta: resolved.meta,
-    metaBytes,
-    providerBytes,
-    profileBytes,
-  };
+  return resolveProviderBundleAtVersion(bucket, slug, pointer);
 }
 
-/**
- * Resolve and verify a specific V1 Provider version (not necessarily current).
- * Used by unified export to pin a specific version across metadata + artifact reads.
- * Throws PublicProviderError on any failure.
- */
+async function readVerifiedArtifact(
+  bucket: R2Bucket,
+  artifact: ProviderVersionMeta["artifacts"]["profile"],
+) {
+  const obj = await bucket.get(artifact.key);
+  if (!obj)
+    throw createError("STORED_VERSION_CORRUPTED", "Missing version artifact");
+  const bytes = await obj.arrayBuffer();
+  if (
+    bytes.byteLength !== artifact.contentLength ||
+    (await sha256HexBytes(bytes)) !== artifact.sha256
+  )
+    throw createError(
+      "STORED_VERSION_CORRUPTED",
+      "Artifact integrity mismatch",
+    );
+  return new Uint8Array(bytes);
+}
+
+// Verify the exact bytes returned to callers, including the pinned metadata.
+async function readVersionBundle(
+  bucket: R2Bucket,
+  slug: string,
+  versionId: string,
+  pointer?: LatestVersionPointer,
+  baseline?: ResolvedV1Version,
+): Promise<ProviderBundle> {
+  try {
+    const resolved =
+      baseline ?? (await resolveV1Version(bucket, slug, versionId, pointer));
+    const { meta } = resolved;
+    const rawBytes = await readVerifiedArtifact(bucket, meta.artifacts.raw);
+    const [providerBytes, profileBytes] = await Promise.all([
+      readVerifiedArtifact(bucket, meta.artifacts.provider),
+      readVerifiedArtifact(bucket, meta.artifacts.profile),
+    ]);
+    return {
+      pointer: pointer ?? {
+        schemaVersion: 1,
+        providerSlug: slug,
+        subscriptionId: meta.subscriptionId,
+        uid: meta.uid,
+        versionId,
+        publishedAt: meta.createdAt,
+        metaKey: getVersionKeys(slug, versionId).meta,
+        metaSha256: resolved.metaSha256,
+      },
+      meta,
+      metaBytes: new TextEncoder().encode(resolved.metaText),
+      providerBytes,
+      profileBytes,
+      ...(!pointer ? { rawBytes } : {}),
+    };
+  } catch (e) {
+    if (e instanceof VersionPublishError)
+      throw publicErr("CONFIG_CORRUPTED", e.message);
+    throw e;
+  }
+}
+
 export async function resolveProviderBundleAtVersion(
   bucket: R2Bucket,
   slug: string,
   pointer: LatestVersionPointer,
 ): Promise<ProviderBundle> {
-  // Resolve and verify the specific version
-  let resolved: ResolvedV1Version;
-  try {
-    resolved = await resolveV1Version(bucket, slug, pointer.versionId, pointer);
-  } catch (e) {
-    if (e instanceof VersionPublishError) {
-      throw publicErr("CONFIG_CORRUPTED", e.message);
-    }
-    throw e;
-  }
-
-  // Verify all 3 artifacts
-  try {
-    await verifyAllArtifacts(bucket, resolved.meta);
-  } catch (e) {
-    if (e instanceof VersionPublishError) {
-      throw publicErr("CONFIG_CORRUPTED", e.message);
-    }
-    throw e;
-  }
-
-  // Read artifact bytes
-  const keys = getVersionKeys(slug, pointer.versionId);
-
-  const metaObj = await bucket.get(keys.meta);
-  if (!metaObj) throw publicErr("CONFIG_CORRUPTED", "meta.json 缺失");
-  const metaBytes = new Uint8Array(await metaObj.arrayBuffer());
-
-  const providerObj = await bucket.get(keys.provider);
-  if (!providerObj) throw publicErr("CONFIG_CORRUPTED", "provider.yaml 缺失");
-  const providerBytes = new Uint8Array(await providerObj.arrayBuffer());
-
-  const profileObj = await bucket.get(keys.profile);
-  if (!profileObj) throw publicErr("CONFIG_CORRUPTED", "profile.yaml 缺失");
-  const profileBytes = new Uint8Array(await profileObj.arrayBuffer());
-
-  return {
-    pointer,
-    meta: resolved.meta,
-    metaBytes,
-    providerBytes,
-    profileBytes,
-  };
+  return readVersionBundle(bucket, slug, pointer.versionId, pointer);
 }
 
-/**
- * Resolve a Provider bundle by slug + versionId without requiring a full pointer.
- * Used for dependency export where we only have versionId from parent meta.
- * Validates: version exists, slug/versionId match, artifacts intact.
- */
 export async function resolveProviderBundleByVersion(
   bucket: R2Bucket,
   slug: string,
   versionId: string,
 ): Promise<ProviderBundle> {
-  // Resolve version without pointer (skips pointer SHA-256 check)
-  let resolved: ResolvedV1Version;
-  try {
-    resolved = await resolveV1Version(bucket, slug, versionId, undefined);
-  } catch (e) {
-    if (e instanceof VersionPublishError) {
-      throw publicErr("CONFIG_CORRUPTED", e.message);
-    }
-    throw e;
-  }
-
-  // Verify all 3 artifacts
-  try {
-    await verifyAllArtifacts(bucket, resolved.meta);
-  } catch (e) {
-    if (e instanceof VersionPublishError) {
-      throw publicErr("CONFIG_CORRUPTED", e.message);
-    }
-    throw e;
-  }
-
-  // Read artifact bytes
-  const keys = getVersionKeys(slug, versionId);
-
-  const metaObj = await bucket.get(keys.meta);
-  if (!metaObj) throw publicErr("CONFIG_CORRUPTED", "meta.json 缺失");
-  const metaBytes = new Uint8Array(await metaObj.arrayBuffer());
-
-  const providerObj = await bucket.get(keys.provider);
-  if (!providerObj) throw publicErr("CONFIG_CORRUPTED", "provider.yaml 缺失");
-  const providerBytes = new Uint8Array(await providerObj.arrayBuffer());
-
-  const profileObj = await bucket.get(keys.profile);
-  if (!profileObj) throw publicErr("CONFIG_CORRUPTED", "profile.yaml 缺失");
-  const profileBytes = new Uint8Array(await profileObj.arrayBuffer());
-
-  // Build a synthetic pointer for the return value
-  const pointer: LatestVersionPointer = {
-    schemaVersion: 1,
-    providerSlug: slug,
-    subscriptionId: resolved.meta.subscriptionId,
-    uid: resolved.meta.uid,
-    versionId: resolved.meta.versionId,
-    publishedAt: resolved.meta.createdAt,
-    metaKey: keys.meta,
-    metaSha256: resolved.metaSha256,
-  };
-
-  return {
-    pointer,
-    meta: resolved.meta,
-    metaBytes,
-    providerBytes,
-    profileBytes,
-  };
+  return readVersionBundle(bucket, slug, versionId);
 }
 
 /**
@@ -2439,6 +2400,7 @@ export async function resolveProviderBundleMetadata(
   metaSize: number;
   providerSize: number;
   profileSize: number;
+  loadBundle: () => Promise<ProviderBundle>;
 }> {
   const latestObj = await bucket.get(latestPath(slug));
   if (!latestObj) throw publicErr("CONFIG_NOT_FOUND", "latest.json 不存在");
@@ -2482,6 +2444,9 @@ export async function resolveProviderBundleMetadata(
     metaSize,
     providerSize: resolved.meta.artifacts.provider.contentLength,
     profileSize: resolved.meta.artifacts.profile.contentLength,
+    // Use the same verified metadata bytes even if latest changes before export.
+    loadBundle: () =>
+      readVersionBundle(bucket, slug, pointer.versionId, pointer, resolved),
   };
 }
 

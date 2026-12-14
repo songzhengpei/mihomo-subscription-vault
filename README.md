@@ -8,32 +8,25 @@
 数据、Worker、R2 Bucket 和访问凭据全部位于**你自己的 Cloudflare 账号**。项目维护者
 不提供共享订阅服务，也无法访问你的订阅内容。
 
-> 推荐方式只需要 Cloudflare，不需要购买 VPS，也不需要安装 Docker。一键部署默认包含
-> Browser Rendering 回退；Docker Relay 留作少数上游仍然返回 HTTP 403 时的可选能力。
+> 默认只需 Worker 和私有 R2。需要人工授权时可从手机或电脑上传原始订阅。需要家庭出口一键更新时，一台常开的 iStoreOS 路由器或 Linux NAS 即可，不依赖 VPS、Tailscale 出口或电脑常开。
 
 ## 部署路线
 
-第一次部署先完成默认 Cloudflare 方案，再按实际错误添加可选组件：
+1. [部署 Worker](#一键部署推荐) 后先用自动模式验证。Worker 提供固定下载地址，R2 保存已发布版本。Browser Rendering 仅在自动回退或显式选择浏览器时参与。
+2. 如果机场只允许人工登录后下载，可以[上传原始文件](#手动上传与后续更新)。后续可再次上传，或改为在线更新。
+3. 如果家庭网络能下载而云端不能，可[在 iStoreOS 或 Linux 上直连](docs/private-upstream-relay.md)。家中只运行 cloudflared 和 Relay，选择「仅私有中继」。已有的 VPS 桥接方案可作为迁移期间的回切路径。
 
-1. **普通订阅**：按[一键部署](#一键部署推荐)或[手动部署](#手动部署)建立 Worker + R2，添加订阅并下载验证。
-2. **云端请求持续 403，但 VPS 能下载**：增加[私有 VPS Relay](docs/private-upstream-relay.md)，通过自己的 Tunnel + VPC 绑定到 Worker。
-3. **VPS 也被拦截，但家庭网络能下载**：在 Relay 上增加[家庭 Tailscale 出口](docs/private-upstream-relay.md#家庭出口可选)，使用常开的路由器或 NAS。
+三条路径可以在同一实例内按订阅混用。电脑上的 Tailscale 只在需要远程管理家庭设备时使用。机场登录、验证码和授权窗口仍由用户在官网处理。
 
-第三种方案运行时需要 VPS 和家庭出口在线，**不依赖个人电脑开机**。家庭出口只改变
-Relay 的下载路径，不改变 VPS 的系统默认路由。机场登录、验证码和获取新链接仍由你
-在官网手动完成；项目不会自动登录机场，也不会自动生成或刷新机场 Token。
-
-命令行部署前准备 Git、Node.js 22.12+（或受支持的 Node.js 24）和 npm；可选 Relay
-另外需要一台安装 Docker Engine + Compose v2 的 Linux 主机。Windows 本机使用
-PowerShell；Relay 文档中的 Bash 命令在 Linux VPS 上执行。
+命令行部署需要 Git、Node.js 22.12+ 或 Node.js 24、npm。家庭中继另需 Docker Engine、Compose v2、Bash 及 UDP 7844 出站。Windows 本机的命令用 PowerShell，家庭设备的命令用 Bash。
 
 ## 功能
 
 - 管理多个上游订阅并生成固定下载地址
 - 保存不可变历史快照，支持查看版本和一键回滚
 - 统一转换 Clash/Mihomo YAML、JSON、Base64、通用 URI、SIP008 和 SSD
-- 导入、导出统一备份，并支持 WebDAV 备份
-- 生成 Mihomo、Slclash、Clash Verge Rev 和 OpenClash 可用的配置
+- 支持本地 ZIP 和 WebDAV 与 SlClash 互导，另有[整桶恢复工具](docs/vault-recovery.md)
+- 生成 Mihomo、SlClash、Clash Verge Rev 和 OpenClash 可用的配置
 - 管理页面使用用户名和密码登录，下载链接使用独立随机 Token
 - 内置 SSRF 防护、响应大小限制、超时限制和安全重定向检查
 
@@ -95,7 +88,7 @@ proxy-providers:
       interval: 300
 ```
 
-同一段配置可以用于 Slclash、Clash Verge Rev 和 OpenClash。
+同一段配置可以用于 SlClash、Clash Verge Rev 和 OpenClash。
 
 ### 更新订阅与更换机场链接
 
@@ -106,7 +99,7 @@ proxy-providers:
   窗口长度由机场决定；超时后需要重新到官网操作。
 - **更新失败**：已有快照和固定下载地址继续可用；失败不会把错误页面发布为新订阅。
 
-只在项目后台维护机场链接即可，VPS、路由器和 Tailscale 无需保存机场 Token。
+只在项目后台维护机场链接即可。Relay 请求期间会收到完整 URL，无需在设备保存机场 Token。
 客户端 Provider 的 `interval` 只会定期读取本项目已保存的快照，**不会触发机场更新**；
 需要获取最新上游内容时，在后台执行更新。
 
@@ -131,15 +124,29 @@ Flower 和 ImmTelecom 的固定 Provider 链接会读取对应完整订阅的 `h
   已经保存。已切换到版本化快照的主配置会继续使用上一版，排查
   提示后可再次点「更新」重试。验证范围是专用 DNS 解析，客户端节点延迟仍可在各自面板测速。
 
-### 历史版本与备份
+### 手动上传与后续更新
 
-- 内容变化的成功更新会创建不可变历史版本，相同内容更新会去重；
-- 回滚只切换最新版本指针，不会修改旧快照；
-- 可从管理页面导出完整 ZIP 备份；
-- 可配置 WebDAV 保存异地备份。
+在管理页「添加订阅」填写名称、Slug，在「获取方式」选择「上传订阅文件」，选择机场提供的原始 YAML 或节点文本。文件和在线来源使用相同的解析、校验、历史版本及回滚逻辑。默认上限 5 MiB。SlClash 统一 ZIP 走备份页。
 
-建议在升级 Worker 前导出一次完整备份。删除 Worker 不会自动删除 R2 Bucket；不要在
-确认备份前手动删除 Bucket。
+- **只有文件**时，点原订阅的「上传更新」再选新文件。始终用原来的 Slug。文件不能提供机场响应头，本次版本可能缺少流量、到期信息和上游推荐间隔。
+- **后续拿到有效地址**时，点「编辑」，选择自动、直连、浏览器或私有中继，填地址后保存并更新。成功后可点「更新」在线获取。显式选择单一路径时，失败不会尝试其他出口。
+- **已有地址但需要临时上传**时，在「编辑」中切换到文件方式。保存文件会保留原来的在线地址、User-Agent 和抓取方式，之后「更新」仍走原来的在线路径。
+- **客户端**继续使用同一个固定链接。SlClash 的刷新读取云端最新版本。只上传过文件的订阅仍需人提供新文件或绑定上游。父配置中指向普通固定链接的 Provider 会读到子订阅的最新内容，专用 DNS 管理的版本链接仍按版本读取，父配置保存的节点快照和归档依赖则锁定发布时的版本。要更新该快照需再发布父配置。
+
+管理员 API 使用 `POST /api/providers/<slug>/upload`，请求体直接放文件，设置 `Content-Type: application/octet-stream` 和 `X-Vault-Name: <encodeURIComponent(name)>`。认证与在线更新相同。未通过校验的文件不会替换当前版本。
+
+### 历史版本与 SlClash 备份
+
+- 回滚只切换最新版本指针。自动清理保留当前版、近期版本及仍被其他历史版本锁定的依赖。新成功记录通过版本引用读取原文，版本清理后该暂存下载也会失效。失败原文和原有暂存保留。
+- **本地 ZIP 和 WebDAV** 使用同一份 SlClash 交换格式。保留订阅 UID、列表顺序、当前选择及客户端更新策略。默认 WebDAV 目录为 `/clash-verge-rev-backup`，双方需指向同一目录。原生 Provider 在手机首次恢复后需先取得缓存，再从手机导出。
+- **云端恢复**时，Worker 生成的交换包仍需对应 R2 版本原文。历史版本可能被清理。SlClash 自行生成的快照可用配置正文导入空桶，但客户端的云端固定链接无法还原原始机场地址或私有中继设置。保留同一实例的可信域名、下载 Token 和对应存储桶。不应公开 ZIP，它可包含节点、固定链接、原生 Provider URL 和依赖原文。
+- **迁移或灾难恢复**请另存[加密整桶快照并验证](docs/vault-recovery.md)，另行保管 Worker 密钥、域名和绑定。两类备份分开保存。
+
+有可用的 SlClash 工作区时，运行以下跨仓库回归。使用临时数据库、合成订阅、模拟网络和测试缓存，不读手机数据。需先准备项目依赖、Flutter 和客户端依赖。
+
+```powershell
+pwsh -NoProfile -File ./scripts/test-slclash.ps1 -Client 'D:\path\to\SlClash'
+```
 
 ## 自定义域名（可选）
 
@@ -201,7 +208,7 @@ npx wrangler secret put INSTANCE_SECRET
 3. 复制 Provider 地址，在客户端或浏览器下载，内容包含 `proxies:` 和实际节点。
 4. 关闭后台页面后，客户端仍能使用同一个固定地址。
 5. 更换上游链接后“保存并更新”成功，固定 Provider 地址无需更换。
-6. 导出一次 ZIP 备份，另行保管 `INSTANCE_SECRET`。备份、密钥和下载地址均属于私密数据。
+6. 导出 SlClash ZIP，迁移前另做整桶备份，单独保管 `INSTANCE_SECRET`。备份、密钥和下载地址均属于私密数据。
 
 ### 本地开发
 
@@ -221,7 +228,7 @@ Copy-Item -LiteralPath '.dev.vars.example' -Destination '.dev.vars'
 
 ### 后续升级
 
-先从管理页面导出备份，再拉取代码、执行上述验证并重新部署。保留原 Bucket、
+先导出交换 ZIP 和[加密桶快照](docs/vault-recovery.md)，再拉取代码、执行上述验证并重新部署。保留原 Bucket、
 Worker 名称和 `INSTANCE_SECRET`，已有实例不要重新初始化。如果使用了单独的生产
 配置，所有 Wrangler 部署、Secret 和日志命令都应附带
 `--config wrangler.production.jsonc`，防止操作到默认实例。
@@ -232,14 +239,16 @@ Wrangler 文件；不能只在本机忽略的文件里添加 VPC Binding，否�
 ## 部署结构
 
 ```text
-Mihomo / Slclash / Browser
+Mihomo / SlClash / Browser
               │
               ▼
       Cloudflare Worker
        ├─ Admin UI / API
        ├─ Provider / Config API
        ├─ Converter / Validator
-       ├─ 上游拉取：直连 → Browser Rendering 回退
+       ├─ 接收手动上传，或按订阅选择获取方式
+       ├─ 自动模式  直连 → 403 时尝试浏览器 → 仍受限时尝试已绑定的中继
+       ├─ 私有中继  VPC Service → Tunnel → 家中 Relay → 机场
        └─ R2 Bucket
           ├─ 加密实例设置
           ├─ 订阅元数据
@@ -247,20 +256,21 @@ Mihomo / Slclash / Browser
           └─ 不可变历史快照
 ```
 
-默认部署使用 Worker、R2 和 Browser Rendering；浏览器只在直连返回 HTTP 403 时启动。
+默认部署使用 Worker、R2 和 Browser Rendering。自动模式下，直连返回 HTTP 403 才启动浏览器。
 以下其余能力均为可选：
 
 - **自定义域名**：可选，希望使用自己的域名时添加。
 - **Login Rate Limit Binding**：可选，希望使用 Cloudflare 原生登录限流时添加。
 - **Browser Rendering**：默认启用，直连 403 时尝试浏览器拉取。
-- **VPS Docker Relay + VPC**：可选，直接请求和 Browser 回退仍然 403 时添加。
-- **家庭 Tailscale 出口**：可选，VPS 机房 IP 也被上游拒绝时使用。
+- **家庭直连 Relay + VPC** 可在家中一台 Linux 设备运行 Relay 和 Tunnel，需要支持 QUIC 出站。
+- **VPS Docker Relay + VPC** 可在 VPS 本身能获取上游，或需保留原有转发链路时使用。
+- **VPS + Tailscale** 仅用于保留旧的桥接方式。家庭直连无需开启出口节点。
 
 ## 上游返回 HTTP 403
 
-应用会先直接拉取订阅；仅当上游返回 HTTP 403 时，自动使用 Browser Rendering
+默认自动模式先直连。上游返回 HTTP 403 时，尝试使用 Browser Rendering
 重试。一键部署已经包含 `BROWSER` Binding，不需要额外配置。Browser Rendering
-只在回退时启动，以减少配额消耗。当前额度请查看
+在自动回退或显式选择浏览器时启动。当前额度请查看
 [Cloudflare Browser Run 定价](https://developers.cloudflare.com/browser-run/pricing/)。
 
 如果两种方式都失败，先在自己的普通网络确认链接有效：能下载真实节点才算有效，
@@ -269,23 +279,17 @@ HTTP 200 的登录页、错误文字或 Cloudflare 验证页都不算。按顺�
 1. 官网是否要求重新获取链接、登录或完成验证码，旧 Token 是否失效。
 2. 是否错过了机场规定的下载窗口。
 3. 后台 User-Agent 是否与机场支持的客户端一致。
-4. 家庭网络成功而云端失败时，再部署私有 Relay；VPS 也失败才添加家庭出口。
+4. 临时授权可直接上传原始文件。家庭网络长期有效时，可让家中一台常开的 Linux 设备运行现有 Relay 与 Tunnel，选择「仅私有中继」。这条路径无需 VPS 或 Tailscale。
 
-VPS Relay 必须部署在你自己的服务器，并使用你自己的 Cloudflare Tunnel 与 VPC
-Service。完整步骤见[可选私有上游中继](docs/private-upstream-relay.md)。
-
-`deploy/vps-relay/` 不是完整 Docker 版应用，它只负责受限上游请求的最后一级回退。
-默认方案可用时无需部署它。完整文档包含准备文件、Tunnel/VPC、路由器、Tailscale、
-验收、升级与撤回步骤，所有示例都需要替换为部署者自己的资源。
+[私有中继手册](docs/private-upstream-relay.md)介绍家庭直连和原 VPS 方案的部署、验证及回切。
 
 ## 给部署 Agent 的执行顺序
 
 1. 阅读本 README，再按需要阅读[私有 Relay 部署手册](docs/private-upstream-relay.md)。
    先确认是新建实例还是升级；已有实例先备份，保留原密钥和 Bucket。
 2. 记录目标 Cloudflare 账号、Worker/Bucket 名称、实际使用的 Wrangler 配置文件；
-   家庭出口方案另外记录 VPS 登录方式和出口设备。不要复用项目维护者的资源。
-3. 先完成 Worker 部署和真实订阅验收，再逐层增加 Relay、家庭出口；每层都有验证结果
-   后才进入下一层。配置示例里的 `<...>` 都必须替换，不可当作真实值执行。
+   家庭直连方案另记 Tunnel 与 Service ID。经 VPS 转发时再记录 VPS 和出口设备。不要复用项目维护者的资源。
+3. 先验收 Worker 和订阅。需要额外出口时，单独验证选定的中继路径。配置示例里的 `<...>` 都必须替换，不可当作真实值执行。
 4. 由部署者在服务商页面自行处理登录、验证码、设备接入和出口授权。只持久化基础设施
    凭据，不增加机场自动登录或授权预访问，不把机场 Token 写入 VPS `.env`。
 5. 交付时列出修改位置、已验证的下载结果、常驻组件、恢复步骤和仍需人工完成的动作。

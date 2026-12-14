@@ -3,6 +3,7 @@
  * Uses native fetch with custom HTTP methods (MKCOL, PROPFIND).
  * Basic Auth only — no extra dependencies.
  */
+import { readUnifiedImportBody } from "./unified-import.ts";
 import type { WebDAVConfig } from "../types.ts";
 
 function authHeader(username: string, password: string): string {
@@ -106,7 +107,7 @@ async function download(
         error: `GET 失败 (${resp.status}): ${await resp.text()}`,
       };
     }
-    return { ok: true, data: new Uint8Array(await resp.arrayBuffer()) };
+    return { ok: true, data: await readUnifiedImportBody(resp) };
   } catch (err) {
     return { ok: false, error: `GET 网络错误: ${normalizeError(err)}` };
   }
@@ -184,10 +185,19 @@ export async function pullBackup(
   config: WebDAVConfig,
   fileName?: string,
 ): Promise<{ ok: true; data: Uint8Array } | WebDAVFailure> {
+  if (
+    fileName !== undefined &&
+    (typeof fileName !== "string" || !isBackupName(fileName))
+  )
+    return { ok: false, error: "备份文件名无效" };
   const filePath = fileName
-    ? `${config.remotePath.split("/").slice(0, -1).join("/")}/${fileName}`
+    ? `${config.remotePath.split("/").slice(0, -1).join("/")}/${encodeURIComponent(fileName)}`
     : config.remotePath;
   return download(config, filePath);
+}
+
+function isBackupName(name: string) {
+  return name.endsWith(".zip") && !/[/\\\u0000-\u001f]/.test(name);
 }
 
 export interface WebDAVFileEntry {
@@ -214,7 +224,11 @@ export async function listFiles(
     if (!resp.ok && resp.status !== 207) {
       return { ok: false, error: `PROPFIND 失败 (${resp.status})` };
     }
-    const xml = await resp.text();
+    // DAV servers use arbitrary namespace prefixes, or a default namespace.
+    const xml = (await resp.text()).replace(
+      /<(\/?)(?:[\w.-]+:)?(response|href|getcontentlength|getlastmodified)\b[^>]*>/g,
+      "<$1D:$2>",
+    );
     const files: WebDAVFileEntry[] = [];
     const responseBlocks = xml.split(/<D:response>/).slice(1);
     for (const block of responseBlocks) {
@@ -222,8 +236,13 @@ export async function listFiles(
       if (!hrefMatch) continue;
       const href = hrefMatch[1]!;
       if (href.endsWith("/")) continue; // skip directories
-      const name = decodeURIComponent(href.split("/").pop() || "");
-      if (!name.endsWith(".zip")) continue;
+      let name: string;
+      try {
+        name = decodeURIComponent(href.split("/").pop() || "");
+      } catch {
+        continue;
+      }
+      if (!isBackupName(name)) continue;
       const sizeMatch = block.match(
         /<D:getcontentlength>(.*?)<\/D:getcontentlength>/,
       );

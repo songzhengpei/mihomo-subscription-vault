@@ -1,3 +1,9 @@
+import {
+  PROVIDER_HOSTS_GENERATOR_VERSION,
+  rewritesProviderHosts,
+  rewriteProviderHosts,
+} from "./provider-hosts.ts";
+import type { ProxyNode } from "../types.ts";
 import jsYaml from "js-yaml";
 import { inflateRawSync } from "node:zlib";
 import {
@@ -63,12 +69,15 @@ export interface UnifiedImportDependencyPlan {
 }
 
 export interface UnifiedImportPlan {
+  currentUid: string;
   manifest: UnifiedManifest;
   providers: UnifiedImportProviderPlan[];
   dependencies: UnifiedImportDependencyPlan[];
 }
 
 export interface UnifiedImportResult {
+  orderSaved: boolean;
+  settingsSaved: boolean;
   providers: Array<{ slug: string; versionId: string }>;
   dependencies: Array<{ slug: string; versionId: string }>;
 }
@@ -76,6 +85,30 @@ export interface UnifiedImportResult {
 interface ParsedZip {
   files: Map<string, Uint8Array>;
   directories: Set<string>;
+}
+
+// Compare the deterministic projection, never accept arbitrary node differences.
+function matchesProfileNodes(
+  meta: ProviderVersionMeta,
+  nodes: unknown[],
+  profile: Record<string, unknown>,
+): boolean {
+  if (!Array.isArray(profile.proxies)) return false;
+  let expected = profile.proxies;
+  if (
+    rewritesProviderHosts(meta.providerSlug) &&
+    meta.generatorVersion === PROVIDER_HOSTS_GENERATOR_VERSION
+  ) {
+    if (
+      !expected.every((node) => isRecord(node) && typeof node.type === "string")
+    )
+      return false;
+    expected = rewriteProviderHosts(
+      expected as ProxyNode[],
+      profile.hosts,
+    ).proxies;
+  }
+  return JSON.stringify(nodes) === JSON.stringify(expected);
 }
 
 export async function parseUnifiedImport(
@@ -170,7 +203,6 @@ export async function parseUnifiedImport(
     }
     await validateProviderIdentity(meta, airport, providerBytes, profileBytes);
     const providerNodes = providerDoc.proxies;
-    const profileNodes = profileDoc.proxies;
     const profileProviders = profileDoc["proxy-providers"];
     const hasNativeProviders =
       isRecord(profileProviders) && Object.keys(profileProviders).length > 0;
@@ -185,8 +217,7 @@ export async function parseUnifiedImport(
       providerNodes.length === 0 ||
       providerNodes.length !== expectedProviderCount ||
       (!hasNativeProviders &&
-        (!Array.isArray(profileNodes) ||
-          JSON.stringify(providerNodes) !== JSON.stringify(profileNodes)))
+        !matchesProfileNodes(meta, providerNodes, profileDoc))
     ) {
       fail("IDENTITY_MISMATCH", "Provider node data does not match metadata");
     }
@@ -323,7 +354,6 @@ export async function parseUnifiedImport(
         `dependency ${dep.slug} profile.yaml`,
       );
       const depProviderNodes = providerDoc.proxies;
-      const depProfileNodes = profileDoc.proxies;
 
       // For schemaVersion 2, use the materialized Provider count; otherwise use
       // nodeCount. Dependencies never carry nodeStats, so both branches agree.
@@ -333,8 +363,7 @@ export async function parseUnifiedImport(
         !Array.isArray(depProviderNodes) ||
         depProviderNodes.length === 0 ||
         depProviderNodes.length !== depExpectedCount ||
-        !Array.isArray(depProfileNodes) ||
-        JSON.stringify(depProviderNodes) !== JSON.stringify(depProfileNodes)
+        !matchesProfileNodes(meta, depProviderNodes, profileDoc)
       ) {
         fail(
           "IDENTITY_MISMATCH",
@@ -403,29 +432,42 @@ export async function parseUnifiedImport(
         );
       }
 
-      // Verify identity matches
-      if (visDep) {
-        const resolvedMeta = visDep.originalMeta;
-        if (
-          resolvedMeta.subscriptionId !== dep.subscriptionId ||
-          resolvedMeta.uid !== dep.uid ||
-          resolvedMeta.versionId !== dep.versionId ||
-          resolvedMeta.artifacts.provider.sha256 !== dep.providerSha256 ||
-          resolvedMeta.artifacts.profile.sha256 !== dep.profileSha256
-        ) {
-          fail(
-            "IDENTITY_MISMATCH",
-            `Provider ${provider.slug} dependency ${dep.slug} identity mismatch with visible airport`,
-          );
-        }
-      }
-      // Hidden dependencies are already validated during parsing
+      const target = [visDep?.originalMeta, hidDep?.originalMeta].find(
+        (m) => m?.versionId === dep.versionId,
+      );
+      if (
+        !target ||
+        target.subscriptionId !== dep.subscriptionId ||
+        target.uid !== dep.uid ||
+        target.artifacts.provider.sha256 !== dep.providerSha256 ||
+        target.artifacts.profile.sha256 !== dep.profileSha256
+      )
+        fail("IDENTITY_MISMATCH", "Dependency version or identity mismatch");
+    }
+  }
+  for (const dep of dependencies) {
+    const visible = visibleBySlug.get(dep.slug)?.originalMeta;
+    if (
+      visible &&
+      (visible.subscriptionId !== dep.originalMeta.subscriptionId ||
+        visible.uid !== dep.originalMeta.uid ||
+        visible.versionId === dep.versionId ||
+        !providers.some((p) =>
+          p.originalMeta.internalDependencies?.some(
+            (ref) => ref.slug === dep.slug && ref.versionId === dep.versionId,
+          ),
+        ))
+    ) {
+      fail("IDENTITY_MISMATCH", "Unexpected historical dependency");
     }
   }
 
   return {
     manifest,
-    providers,
+    currentUid: profilesDoc.current as string,
+    providers: (profilesDoc.items as { uid: string }[]).map((item) =>
+      providers.find((p) => p.profileUid === item.uid)!,
+    ),
     dependencies,
   };
 }
@@ -746,7 +788,15 @@ function parseManifest(bytes: Uint8Array): UnifiedManifest {
     !HEX64.test(main.sourceSha256)
   )
     fail("INVALID_MANIFEST", "Main config metadata is invalid");
-  for (const airport of m.airports) validateAirport(airport);
+  const slugs = new Set<string>(),
+    uids = new Set<string>();
+  for (const airport of m.airports) {
+    validateAirport(airport);
+    if (slugs.has(airport.slug) || uids.has(airport.profileUid))
+      fail("IDENTITY_MISMATCH", "Duplicate subscription identity");
+    slugs.add(airport.slug);
+    uids.add(airport.profileUid);
+  }
 
   // Validate formatVersion 2 specific fields
   if (m.formatVersion === 2) {
@@ -1319,9 +1369,40 @@ export async function executeUnifiedImport(
 
   // Capture CAS baselines for dependencies (raw content already in plan)
   for (const dep of plan.dependencies) {
-    const latest = await bucket.head(
-      storage.getVersionKeys(dep.slug, dep.versionId).latest,
-    );
+    const latest = await storage.readStoredLatestPointer(bucket, dep.slug);
+    if (
+      plan.providers.some((p) => p.slug === dep.slug) ||
+      (latest && latest.pointer.versionId !== dep.versionId)
+    ) {
+      if (
+        latest &&
+        "uid" in latest.pointer &&
+        (latest.pointer.uid !== dep.originalMeta.uid ||
+          latest.pointer.subscriptionId !== dep.originalMeta.subscriptionId)
+      )
+        fail("IDENTITY_MISMATCH", "Active dependency identity mismatch");
+      // A historical version must never advance or roll back the visible pointer.
+      const pinned = await storage.resolveProviderBundleByVersion(
+        bucket,
+        dep.slug,
+        dep.versionId,
+      );
+      if (
+        pinned.meta.uid !== dep.originalMeta.uid ||
+        pinned.meta.subscriptionId !== dep.originalMeta.subscriptionId ||
+        pinned.meta.artifacts.provider.sha256 !==
+          dep.originalMeta.artifacts.provider.sha256 ||
+        pinned.meta.artifacts.profile.sha256 !==
+          dep.originalMeta.artifacts.profile.sha256 ||
+        pinned.meta.artifacts.raw.sha256 !==
+          dep.originalMeta.artifacts.raw.sha256
+      )
+        fail(
+          "INTEGRITY_MISMATCH",
+          "Historical dependency does not match stored version",
+        );
+      continue;
+    }
     preparedDeps.push({
       dep,
       expectedLatestEtag: latest?.etag ?? null,
@@ -1360,13 +1441,92 @@ export async function executeUnifiedImport(
       storage.getVersionKeys(provider.slug, provider.originalMeta.versionId)
         .latest,
     );
+    let prepared = provider;
+    // A client re-export reconstructs provider.yaml from its local cache and
+    // uses profile.yaml as raw. For an unchanged fixed URL keep the verified
+    // server-side original, mappings and dependency pins, including YAML anchors.
+    if (
+      plan.manifest.generator === "slclash" &&
+      latest &&
+      !provider.sourceUrl &&
+      provider.publishInput.distribution.sourceType === "remote"
+    ) {
+      const active = await storage.resolveProviderBundleMetadata(
+        bucket,
+        provider.slug,
+      );
+      if (
+        active &&
+        active.meta.subscriptionId === provider.originalMeta.subscriptionId &&
+        active.meta.uid === provider.profileUid &&
+        active.meta.artifacts.profile.sha256 ===
+          provider.originalMeta.artifacts.profile.sha256
+      ) {
+        const original = await storage.resolveProviderBundleByVersion(
+          bucket,
+          provider.slug,
+          active.pointer.versionId,
+        );
+        const meta = active.meta;
+        if (
+          original.pointer.metaSha256 !== active.pointer.metaSha256 ||
+          !original.rawBytes
+        )
+          fail("INTEGRITY_MISMATCH", "Baseline changed during restore");
+        rawContent = decodeText(original.rawBytes);
+        const client = provider.publishInput.distribution;
+        const distribution = {
+          ...meta.distribution,
+          providerName: client.providerName,
+          clientUpdatePolicy: client.clientUpdatePolicy,
+          subscriptionUserinfo:
+            client.subscriptionUserinfo ??
+            meta.distribution.subscriptionUserinfo,
+        };
+        prepared = {
+          ...provider,
+          publishInput: {
+            ...provider.publishInput,
+            distribution,
+            providerYaml: decodeText(original.providerBytes),
+            nodeCount: meta.nodeCount,
+            generatorVersion: meta.generatorVersion,
+            nodeStats: meta.nodeStats,
+            internalDependencies: meta.internalDependencies,
+          },
+        };
+      }
+    }
     preparedProviders.push({
-      provider,
+      provider: prepared,
       rawContent,
       expectedLatestEtag: latest?.etag ?? null,
     });
   }
 
+  // Visible children may receive new version IDs (e.g. a policy change).
+  // Commit them before parents and translate only exact in-package references.
+  const bySlug = new Map(
+    preparedProviders.map((item) => [item.provider.slug, item]),
+  );
+  const ordered: typeof preparedProviders = [];
+  const visiting = new Set<string>();
+  function visit(item: (typeof preparedProviders)[number]) {
+    if (ordered.includes(item)) return;
+    const { slug, publishInput } = item.provider;
+    if (visiting.has(slug))
+      fail("IDENTITY_MISMATCH", "Cyclic provider dependencies");
+    visiting.add(slug);
+    for (const dep of publishInput.internalDependencies ?? []) {
+      const child = bySlug.get(dep.slug);
+      if (child && child.provider.originalMeta.versionId === dep.versionId)
+        visit(child);
+    }
+    visiting.delete(slug);
+    ordered.push(item);
+  }
+  for (const item of preparedProviders) visit(item);
+  const publishedIds = new Map<string, string>();
   const committedDeps: Array<{ slug: string; versionId: string }> = [];
   const committedProviders: Array<{ slug: string; versionId: string }> = [];
 
@@ -1385,6 +1545,7 @@ export async function executeUnifiedImport(
           generateVersionId: () => item.dep.originalMeta.versionId,
         },
       );
+      publishedIds.set(item.dep.slug, result.versionId);
       committedDeps.push({
         slug: item.dep.slug,
         versionId: result.versionId,
@@ -1392,29 +1553,74 @@ export async function executeUnifiedImport(
     }
 
     // 2. Then publish visible providers
-    for (const item of preparedProviders) {
+    for (const item of ordered) {
+      const internalDependencies =
+        item.provider.publishInput.internalDependencies?.map((dep) => {
+          const visible = bySlug.get(dep.slug);
+          const versionId = publishedIds.get(dep.slug);
+          return versionId &&
+            (!visible ||
+              visible.provider.originalMeta.versionId === dep.versionId)
+            ? { ...dep, versionId }
+            : dep;
+        });
       const result = await storage.publishProviderVersion(bucket, {
         ...item.provider.publishInput,
+        internalDependencies,
         rawContent: item.rawContent,
         expectedLatestEtag: item.expectedLatestEtag,
       });
+      publishedIds.set(item.provider.slug, result.versionId);
       committedProviders.push({
         slug: item.provider.slug,
         versionId: result.versionId,
       });
     }
 
+    let settingsSaved = true;
     for (const item of preparedProviders) {
       if (item.provider.sourceUrl) {
-        await storage.saveSourceUrl(
-          bucket,
-          item.provider.slug,
-          item.provider.sourceUrl,
-        );
+        try {
+          const settings = await storage.getProviderSourceSettings(
+            bucket,
+            item.provider.slug,
+          );
+          await storage.saveSourceUrl(
+            bucket,
+            item.provider.slug,
+            item.provider.sourceUrl,
+            settings.userAgent || undefined,
+            settings.fetchMode,
+          );
+        } catch {
+          settingsSaved = false;
+          console.warn("provider-source:import-sync-failed", {
+            slug: item.provider.slug,
+          });
+        }
       }
     }
 
-    return { providers: committedProviders, dependencies: committedDeps };
+    let orderSaved = true;
+    // Preserve both the UI order and SlClash's selection. They are independent.
+    try {
+      const imported = plan.providers.map((p) => p.slug);
+      const existing = await storage.getProviderOrder(bucket);
+      await storage.saveProviderOrder(
+        bucket,
+        [...imported, ...existing.filter((s) => !imported.includes(s))],
+        plan.currentUid,
+      );
+    } catch {
+      orderSaved = false;
+      console.warn("provider-order:import-sync-failed");
+    }
+    return {
+      providers: committedProviders,
+      dependencies: committedDeps,
+      orderSaved,
+      settingsSaved,
+    };
   } catch (error) {
     const providerConflict =
       error instanceof storage.VersionPublishError &&
@@ -1450,7 +1656,7 @@ export class UnifiedImportCommitError extends Error {
 }
 
 export async function readUnifiedImportBody(
-  request: Request,
+  request: Request | Response,
 ): Promise<Uint8Array> {
   if (!request.body) fail("INVALID_ZIP", "Request body is empty");
   const reader = request.body.getReader();
@@ -1493,7 +1699,6 @@ function validateDependencyGraph(
   if (manifest.formatVersion !== 2) return;
   if (!manifest.dependencies || !manifest.dependencySlugs) return;
 
-  const MAX_DEPENDENCY_DEPTH = 4;
   const MAX_DEPENDENCY_COUNT = 32;
 
   if (manifest.dependencies.length > MAX_DEPENDENCY_COUNT) {
@@ -1504,6 +1709,8 @@ function validateDependencyGraph(
   const declaredSlugs = new Set(manifest.dependencySlugs);
   const actualSlugs = new Set(manifest.dependencies.map((d) => d.slug));
   if (
+    declaredSlugs.size !== manifest.dependencySlugs.length ||
+    actualSlugs.size !== manifest.dependencies.length ||
     declaredSlugs.size !== actualSlugs.size ||
     [...declaredSlugs].some((s) => !actualSlugs.has(s))
   ) {
@@ -1552,17 +1759,6 @@ function validateDependencyGraph(
           `Dependency meta.json does not match manifest: ${dep.slug}`,
         );
       }
-    }
-  }
-
-  // Check for circular dependencies (simple cycle detection)
-  // Since dependencies are flat (no nested dependencies), we just check
-  // that no dependency slug appears in the visible airports
-  const airportSlugs = new Set(manifest.airports.map((a) => a.slug));
-  for (const dep of manifest.dependencies) {
-    if (airportSlugs.has(dep.slug)) {
-      // If a dependency is also a visible subscription, the files must be identical
-      // This is handled by the dedup logic in the exporter
     }
   }
 }

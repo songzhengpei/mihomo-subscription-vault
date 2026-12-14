@@ -35,6 +35,7 @@ export async function handleProvider(
   const mappedProvider = rewritesProviderHosts(slug);
   const latest = await storage.getLatest(bucket, slug, {
     includeGeneratorVersion: mappedProvider,
+    includeMeta: true,
   });
   if (!latest) {
     return errorJson("订阅不存在", 404);
@@ -58,7 +59,12 @@ export async function handleProvider(
   }
   if (rewrite && yaml) {
     // Old snapshots and rollbacks can still contain the original server names.
-    const source = await readProviderHosts(bucket, slug, latest.versionId);
+    const source = await readProviderHosts(
+      bucket,
+      slug,
+      latest.versionId,
+      latest.meta,
+    );
     if (source?.hosts) {
       const { proxies } = parseAndValidateProvider(yaml);
       if (proxies) {
@@ -71,7 +77,9 @@ export async function handleProvider(
     }
   }
 
-  const meta = await storage.getProviderMeta(bucket, slug, latest.versionId);
+  const meta =
+    latest.meta?.distribution ??
+    (await storage.getProviderMeta(bucket, slug, latest.versionId));
   const headers: Record<string, string> = {
     "Content-Type": "text/yaml; charset=utf-8",
     ETag: etag,

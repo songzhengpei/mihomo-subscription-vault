@@ -57,7 +57,10 @@ export interface ClashConfig {
   [key: string]: unknown;
 }
 
+export const FETCH_MODES = ["auto", "direct", "browser", "relay"] as const;
+export type FetchMode = (typeof FETCH_MODES)[number];
 export interface UpdateRequest {
+  fetchMode?: FetchMode;
   name: string;
   sourceUrl: string;
   userAgent?: string;
@@ -89,6 +92,7 @@ export interface ProviderListItem {
  * admin list can be assembled without a second R2 pass per provider.
  */
 export interface ProviderListEntry extends ProviderListItem {
+  fetchMode?: FetchMode;
   sourceUrl: string;
   userAgent: string;
 }
@@ -506,6 +510,7 @@ export type UnifiedExportErrorCode =
   | "UNIFIED_EXPORT_GENERATION_FAILED";
 
 export interface ProviderBundle {
+  rawBytes?: Uint8Array;
   pointer: LatestVersionPointer;
   meta: ProviderVersionMeta;
   metaBytes: Uint8Array;

@@ -1,6 +1,17 @@
+import { updateProvider } from "../src/services/updater.ts";
+import { resolveProviderBundleMetadata } from "../src/services/storage.ts";
+import { vi } from "vitest";
+vi.mock("@cloudflare/puppeteer", () => ({ default: { launch: vi.fn() } }));
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import jsYaml from "js-yaml";
+import { handleApi } from "../src/routes/api.ts";
+import {
+  getSourceUrl,
+  saveWebDAVConfig,
+  getProviderSelection,
+} from "../src/services/storage.ts";
+import { handleConfig } from "../src/routes/config.ts";
 import { describe, expect, it } from "vitest";
 import { buildUnifiedExport } from "../src/services/unified-export.ts";
 import {
@@ -11,7 +22,7 @@ import type { Env } from "../src/types.ts";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-const baseUrl = "https://vault.example";
+const baseUrl = process.env.VAULT_CROSS_ORIGIN || "https://vault.example";
 
 class MemoryBucket {
   private readonly values = new Map<string, Uint8Array>();
@@ -121,9 +132,105 @@ function parseStoredZip(bytes: Uint8Array): Map<string, Uint8Array> {
 }
 
 describe("real Slclash -> Worker client policy roundtrip", () => {
+  it("lists and restores SlClash and Worker WebDAV archives in their shared directory", async () => {
+    const bucket = new MemoryBucket() as unknown as R2Bucket;
+    const env = {
+      SUBSCRIPTION_BUCKET: bucket,
+      ADMIN_TOKEN: "test-admin",
+      DOWNLOAD_TOKEN: "fixed-token",
+      PUBLIC_BASE_URL: baseUrl,
+    } as Env;
+    const dav = "https://dav.example/dav";
+    const dir = "/clash-verge-rev-backup";
+    const android = "O-android-backup-20260101200000.zip";
+    const input = readFileSync(
+      process.env.SLCLASH_CROSS_INPUT ||
+        "test/fixtures/slclash-client-policy-v1.zip",
+    );
+    const remote = new Map<string, Blob>([[android, new Blob([input])]]);
+    await saveWebDAVConfig(bucket, {
+      url: dav,
+      username: "test",
+      password: "test",
+      remotePath: dir + "/worker-backup.zip",
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit) => {
+        expect(url.startsWith(dav + dir)).toBe(true);
+        const name = url.slice((dav + dir + "/").length);
+        switch (init.method) {
+          case "MKCOL":
+            return new Response(null, { status: 405 });
+          case "PUT":
+            remote.set(name, init.body as Blob);
+            return new Response(null, { status: 201 });
+          case "GET":
+            return new Response(remote.get(name)!, {
+              status: remote.has(name) ? 200 : 404,
+            });
+          case "PROPFIND":
+            return new Response(
+              '<d:multistatus xmlns:d="DAV:">' +
+                Array.from(
+                  remote.keys(),
+                  (file) =>
+                    "<d:response><d:href>/dav" +
+                    dir +
+                    "/" +
+                    file +
+                    "</d:href></d:response>",
+                ).join("") +
+                "</d:multistatus>",
+              { status: 207 },
+            );
+          default:
+            throw Error("Unexpected WebDAV method");
+        }
+      }),
+    );
+    const call = async (action: string, fileName?: string) => {
+      const path = "/api/webdav/" + action;
+      const req = new Request(baseUrl + path, {
+        method: action === "list" ? "GET" : "POST",
+        headers: { Authorization: "Bearer test-admin" },
+        body: fileName ? JSON.stringify({ fileName }) : undefined,
+      });
+      const response = await handleApi(req, env, path);
+      return response!.json() as Promise<{
+        ok: boolean;
+        files: { name: string }[];
+        data: { providers: unknown[] };
+      }>;
+    };
+    try {
+      expect((await call("pull", android)).data.providers).toHaveLength(3);
+      const before = await getProviderSelection(bucket);
+      expect(before.currentUid).toBe("R10000001");
+      expect((await call("push")).ok).toBe(true);
+      const names = (await call("list")).files.map((f) => f.name);
+      expect(names).toContain(android);
+      const worker = names.find((f) => /^O-worker-backup-\d{14}\.zip$/.test(f));
+      expect(worker).toBeTruthy();
+      await bucket.put(
+        "vault/provider-order.json",
+        JSON.stringify({ slugs: [] }),
+      );
+      expect((await call("pull", worker)).data.providers).toHaveLength(3);
+      expect(await getProviderSelection(bucket)).toEqual(before);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("imports, publishes and exports exact boolean/minute policies", async () => {
     const fixture = new Uint8Array(
-      readFileSync(resolve("test/fixtures/slclash-client-policy-v1.zip")),
+      readFileSync(
+        resolve(
+          process.env.SLCLASH_CROSS_INPUT ||
+            "test/fixtures/slclash-client-policy-v1.zip",
+        ),
+      ),
     );
     const bucket = new MemoryBucket();
     const plan = await parseUnifiedImport(fixture, baseUrl);
@@ -155,7 +262,10 @@ describe("real Slclash -> Worker client policy roundtrip", () => {
     const profiles = jsYaml.load(
       decoder.decode(files.get("profiles.yaml")!),
     ) as {
+      current: string;
       items: Array<{
+        uid: string;
+        url: string;
         name: string;
         option: { allow_auto_update: boolean; update_interval: number };
       }>;
@@ -169,6 +279,92 @@ describe("real Slclash -> Worker client policy roundtrip", () => {
       "Slclash Remote": { allow_auto_update: true, update_interval: 1440 },
       备用: { allow_auto_update: false, update_interval: 1440 },
     });
+    expect(profiles.current).toBe("R10000001");
+    expect(profiles.items.map((i) => i.uid)).toEqual(
+      plan.providers.map((p) => p.profileUid),
+    );
+    const returned = process.env.SLCLASH_CROSS_RETURN;
+    if (returned) {
+      const next = await parseUnifiedImport(
+        new Uint8Array(readFileSync(returned)),
+        baseUrl,
+      );
+      expect(next.currentUid).toBe(plan.currentUid);
+      expect(
+        next.providers.map((p) => [
+          p.slug,
+          p.profileUid,
+          p.publishInput.subscriptionId,
+          p.publishInput.profileYaml,
+          p.publishInput.distribution.clientUpdatePolicy,
+        ]),
+      ).toEqual(
+        plan.providers.map((p) => [
+          p.slug,
+          p.profileUid,
+          p.publishInput.subscriptionId,
+          p.publishInput.profileYaml,
+          p.publishInput.distribution.clientUpdatePolicy,
+        ]),
+      );
+      expect(next.providers.every((p) => !p.sourceUrl)).toBe(true);
+      await executeUnifiedImport(env.SUBSCRIPTION_BUCKET, next);
+    }
+    for (const [index, provider] of plan.providers.entries()) {
+      expect(await getSourceUrl(env.SUBSCRIPTION_BUCKET, provider.slug)).toBe(
+        provider.sourceUrl ?? null,
+      );
+      const url = profiles.items[index]!.url;
+      expect(url).toBe(baseUrl + "/config/" + provider.slug + "/fixed-token");
+      const res = await handleConfig(new Request(url), env, provider.slug);
+      expect(await res.text()).toBe(provider.publishInput.profileYaml);
+      const unchanged = await handleConfig(
+        new Request(url, {
+          headers: { "If-None-Match": res.headers.get("etag")! },
+        }),
+        env,
+        provider.slug,
+      );
+      expect(unchanged.status).toBe(304);
+    }
+    const remote =
+      plan.providers.find((p) => p.sourceUrl) ?? plan.providers[1]!;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            "proxies: [{name: refreshed, type: trojan, server: updated.example, port: 443, password: testing}]",
+          ),
+      ),
+    );
+    try {
+      await updateProvider(
+        env.SUBSCRIPTION_BUCKET,
+        remote.slug,
+        remote.sourceUrl ?? "https://upstream.example/renewed",
+        remote.publishInput.distribution.providerName,
+        env,
+      );
+      const meta = (
+        await resolveProviderBundleMetadata(
+          env.SUBSCRIPTION_BUCKET,
+          remote.slug,
+        )
+      ).meta;
+      expect(meta.uid).toBe(remote.profileUid);
+      expect(meta.distribution.clientUpdatePolicy).toEqual(
+        remote.publishInput.distribution.clientUpdatePolicy,
+      );
+      const refreshed = await handleConfig(
+        new Request(baseUrl + "/config/" + remote.slug + "/fixed-token"),
+        env,
+        remote.slug,
+      );
+      expect(await refreshed.text()).toContain("refreshed");
+    } finally {
+      vi.unstubAllGlobals();
+    }
     const output = process.env.WORKER_CROSS_FIXTURE_OUT;
     if (output) writeFileSync(output, bytes);
   });

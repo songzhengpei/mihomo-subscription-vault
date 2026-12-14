@@ -790,10 +790,25 @@ export function getAdminHtml(): string {
               <input id="update-slug" placeholder="main">
             </div>
             <div class="form-group">
+              <label for="update-mode">获取方式</label>
+              <select id="update-mode" onchange="changeSourceMode('update')">
+                <option value="auto">自动（直连遇到 403 时回退）</option>
+                <option value="direct">仅直连</option>
+                <option value="browser">仅 Browser Run</option>
+                <option value="relay">仅私有中继</option>
+                <option value="upload">上传订阅文件</option>
+              </select>
+            </div>
+            <div class="form-group" id="update-upload" style="display:none;grid-column:1 / -1">
+              <label for="update-file">Mihomo 配置或节点文件</label>
+              <input type="file" id="update-file" accept=".yaml,.yml,.txt,text/plain,application/yaml">
+              <p class="sync-hint">上传后沿用固定链接，保留已有上游地址。下次可再次上传，或改用在线获取。文件不含上游响应头，流量与到期信息可能缺失。ZIP 请到备份页导入。</p>
+            </div>
+            <div class="form-group" data-online="update">
               <label>订阅地址</label>
               <input id="update-url" placeholder="https://example.com/one-time-url">
             </div>
-            <div class="form-group">
+            <div class="form-group" data-online="update">
               <label>User-Agent</label>
               <select id="update-user-agent-select" onchange="changeUserAgentMode('update')">
                 <option value="clash-verge/v2.4.5">clash-verge/v2.4.5</option>
@@ -897,7 +912,7 @@ export function getAdminHtml(): string {
         <div class="card-title" style="margin-bottom:18px">本地同步</div>
         <div class="sync-block">
           <div class="sync-heading">从云端导出</div>
-          <p class="sync-hint">把当前全部订阅打包成一个 ZIP 保存到本机。</p>
+          <p class="sync-hint">导出可与 SlClash 互导的订阅 ZIP。恢复到云端仍需原 R2 中的版本原文，请另备份存储桶。</p>
           <div class="backup-actions">
             <button class="btn btn-primary" onclick="doUnifiedExport()">导出通用母包</button>
           </div>
@@ -932,10 +947,25 @@ export function getAdminHtml(): string {
         <input id="edit-name">
       </div>
       <div class="form-group">
+        <label for="edit-mode">获取方式</label>
+        <select id="edit-mode" onchange="changeSourceMode('edit')">
+          <option value="auto">自动（直连遇到 403 时回退）</option>
+          <option value="direct">仅直连</option>
+          <option value="browser">仅 Browser Run</option>
+          <option value="relay">仅私有中继</option>
+          <option value="upload">上传订阅文件</option>
+        </select>
+      </div>
+      <div class="form-group" id="edit-upload" style="display:none;grid-column:1 / -1">
+        <label for="edit-file">Mihomo 配置或节点文件</label>
+        <input type="file" id="edit-file" accept=".yaml,.yml,.txt,text/plain,application/yaml">
+        <p class="sync-hint">上传后沿用固定链接，保留已有上游地址。下次可再次上传，或改用在线获取。文件不含上游响应头，流量与到期信息可能缺失。ZIP 请到备份页导入。</p>
+      </div>
+      <div class="form-group" data-online="edit">
         <label>订阅地址</label>
         <input id="edit-url" placeholder="https://example.com/subscription-url">
       </div>
-      <div class="form-group">
+      <div class="form-group" data-online="edit">
         <label>User-Agent</label>
         <select id="edit-user-agent-select" onchange="changeUserAgentMode('edit')">
           <option value="clash-verge/v2.4.5">clash-verge/v2.4.5</option>
@@ -1213,7 +1243,7 @@ export function getAdminHtml(): string {
         html += '<button class="btn btn-primary btn-sm" title="复制完整配置链接（Clash / Shadowrocket 通用配置）" onclick="copyConfigLink(\\'' + esc(p.slug) + '\\')">复制完整配置</button>';
         html += '<button class="btn btn-outline btn-sm" title="复制 Provider 链接（mihomo proxy-providers 用）" onclick="copyProviderLink(\\'' + esc(p.slug) + '\\')">复制 Provider</button>';
         html += '<button class="btn btn-outline btn-sm" onclick="openEditModal(\\'' + esc(p.slug) + '\\')">编辑</button>';
-        html += '<button class="btn btn-outline btn-sm" onclick="quickUpdate(\\'' + esc(p.slug) + '\\')">更新</button>';
+        html += '<button class="btn btn-outline btn-sm" onclick="quickUpdate(\\'' + esc(p.slug) + '\\')">' + (p.sourceUrl ? '更新' : '上传更新') + '</button>';
         html += '<button class="btn btn-outline btn-sm" onclick="deleteProvider(\\'' + esc(p.slug) + '\\')">删除</button>';
         html += '</div></td></tr>';
       }
@@ -1458,12 +1488,53 @@ export function getAdminHtml(): string {
       return document.getElementById(prefix + '-user-agent-custom').value.trim();
     }
 
+    function changeSourceMode(prefix) {
+      const upload = document.getElementById(prefix + '-mode').value === 'upload';
+      document.getElementById(prefix + '-upload').style.display = upload ? '' : 'none';
+      document.querySelectorAll('[data-online="' + prefix + '"]').forEach(group => {
+        group.style.display = upload ? 'none' : '';
+      });
+      if (!upload) document.getElementById(prefix + '-file').value = '';
+    }
+
+    async function publishSubscription(prefix, slug, name, url, userAgent, fetchMode) {
+      const base = '/api/providers/' + encodeURIComponent(slug);
+      try {
+        if (fetchMode === 'upload') {
+          const input = document.getElementById(prefix + '-file');
+          const file = input.files[0];
+          if (!file || !file.size) return { ok: false, error: { message: '请选择非空的订阅文件' } };
+          const result = await api(base + '/upload', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/octet-stream', 'X-Vault-Name': encodeURIComponent(name) },
+            body: file,
+          });
+          if (result.ok) input.value = '';
+          return result;
+        }
+        return await api(base + '/update', {
+          method: 'POST',
+          body: JSON.stringify({ name, sourceUrl: url, userAgent, fetchMode }),
+        });
+      } catch (e) {
+        return { ok: false, error: { message: e.message || '未收到响应，请检查历史版本后重试' } };
+      }
+    }
+
+    function acquisitionInfo(data) {
+      const methods = { upload: '文件上传', relay: '私有中继', browser: '浏览器', direct: '直连' };
+      return methods[data.fetchMethod] ? ' · ' + methods[data.fetchMethod] + ' ' + data.elapsedMs + ' ms' : '';
+    }
+
     function openEditModal(slug) {
       const provider = cachedProviders.find(p => p.slug === slug) || {};
       editingSlug = slug;
       document.getElementById('edit-name').value = provider.name || slug;
       document.getElementById('edit-url').value = provider.sourceUrl || '';
       setUserAgentValue('edit', provider.userAgent);
+      document.getElementById('edit-mode').value = provider.sourceUrl ? (provider.fetchMode || 'auto') : 'upload';
+      document.getElementById('edit-file').value = '';
+      changeSourceMode('edit');
       document.getElementById('edit-status').className = 'status-msg';
       document.getElementById('edit-modal').classList.add('show');
     }
@@ -1476,26 +1547,24 @@ export function getAdminHtml(): string {
       const name = document.getElementById('edit-name').value.trim();
       const url = document.getElementById('edit-url').value.trim();
       const userAgent = getUserAgentValue('edit');
+      const fetchMode = document.getElementById('edit-mode').value;
       const statusEl = document.getElementById('edit-status');
 
       if (!name) {
         showStatus(statusEl, false, '请填写订阅名称');
         return;
       }
-      if (!url) {
+      if (!url && fetchMode !== 'upload') {
         showStatus(statusEl, false, '请填写订阅地址');
         return;
       }
 
       showStatus(statusEl, true, '正在更新...');
-      const res = await api('/api/providers/' + encodeURIComponent(editingSlug) + '/update', {
-        method: 'POST',
-        body: JSON.stringify({ name, sourceUrl: url, userAgent }),
-      });
-
+      const res = await publishSubscription('edit', editingSlug, name, url, userAgent, fetchMode);
+      if (res.ok && reportSettingsFailure(res.data)) return;
       if (res.ok) {
         const sync = res.data.mainConfigSync;
-        showStatus(statusEl, sync?.status !== 'failed', '更新成功！节点: ' + res.data.nodeCount + immMainSyncMessage(sync));
+        showStatus(statusEl, sync?.status !== 'failed', '更新成功！节点: ' + res.data.nodeCount + acquisitionInfo(res.data) + immMainSyncMessage(sync));
         if (sync?.status === 'failed') {
           invalidateSecondaryViews();
           loadProviders({ silent: true });
@@ -1513,6 +1582,14 @@ export function getAdminHtml(): string {
 
     // --- Quick update (from table button) ---
 
+    function reportSettingsFailure(data) {
+      if (data.settingsSaved !== false) return false;
+      alert('新版本已发布，但订阅来源或获取方式未保存。请检查后重新保存。');
+      invalidateSecondaryViews();
+      loadProviders({ silent: true });
+      return true;
+    }
+
     function immMainSyncMessage(sync) {
       if (sync?.status === 'updated') return '，主配置已同步';
       if (sync?.status === 'failed') return '；主配置未同步：' + sync.message;
@@ -1524,18 +1601,17 @@ export function getAdminHtml(): string {
       const name = provider.name || slug;
       const sourceUrl = provider.sourceUrl || '';
       const userAgent = provider.userAgent || USER_AGENT_OPTIONS[0];
+      const fetchMode = provider.fetchMode || 'auto';
       if (!sourceUrl) {
-        showToast('未找到订阅地址，请通过「添加订阅」重新添加');
+        openEditModal(slug);
         return;
       }
       if (!confirm('确认使用已有地址更新 "' + (name || slug) + '"？')) return;
       showToast('正在更新...');
-      const res = await api('/api/providers/' + encodeURIComponent(slug) + '/update', {
-        method: 'POST',
-        body: JSON.stringify({ name, sourceUrl, userAgent }),
-      });
+      const res = await publishSubscription('edit', slug, name, sourceUrl, userAgent, fetchMode);
+      if (res.ok && reportSettingsFailure(res.data)) return;
       if (res.ok) {
-        showToast('更新成功' + (res.data.isNew ? '（新版本）' : '（内容未变化）') + immMainSyncMessage(res.data.mainConfigSync));
+        showToast('更新成功' + (res.data.isNew ? '（新版本）' : '（内容未变化）') + acquisitionInfo(res.data) + immMainSyncMessage(res.data.mainConfigSync));
         invalidateSecondaryViews();
         const d = res.data || {};
         upsertProviderLocal({
@@ -1549,7 +1625,7 @@ export function getAdminHtml(): string {
           nodeCount: d.nodeCount,
           sourceHost: d.sourceHost,
           sourceUrl: sourceUrl,
-          userAgent: userAgent,
+          userAgent: userAgent, fetchMode,
         });
         loadProviders({ silent: true });
       } else {
@@ -1629,24 +1705,23 @@ export function getAdminHtml(): string {
       const slug = document.getElementById('update-slug').value.trim();
       const url = document.getElementById('update-url').value.trim();
       const userAgent = getUserAgentValue('update');
+      const fetchMode = document.getElementById('update-mode').value;
       const statusEl = document.getElementById('update-status');
 
-      if (!name || !slug || !url) {
+      if (!name || !slug || (!url && fetchMode !== 'upload')) {
         showStatus(statusEl, false, '请填写所有字段');
         return;
       }
 
-      showStatus(statusEl, true, '正在拉取上游订阅并写入快照，请稍候...');
-      const res = await api('/api/providers/' + encodeURIComponent(slug) + '/update', {
-        method: 'POST',
-        body: JSON.stringify({ name, sourceUrl: url, userAgent }),
-      });
-
+      if (fetchMode === 'upload' && cachedProviders.some(p => p.slug === slug) && !confirm('该 Slug 已存在，将更新同一条订阅并保留原有上游地址。继续上传？')) return;
+      showStatus(statusEl, true, '正在校验订阅并写入快照，请稍候...');
+      const res = await publishSubscription('update', slug, name, url, userAgent, fetchMode);
+      if (res.ok && reportSettingsFailure(res.data)) return;
       if (res.ok) {
         const d = res.data;
         showStatus(statusEl, d.mainConfigSync?.status !== 'failed',
           '更新成功！节点: ' + d.nodeCount +
-          (d.isNew ? ' (新版本)' : ' (内容未变化)') +
+          (d.isNew ? ' (新版本)' : ' (内容未变化)') + acquisitionInfo(d) +
           immMainSyncMessage(d.mainConfigSync)
         );
         invalidateSecondaryViews();
@@ -1660,8 +1735,7 @@ export function getAdminHtml(): string {
           },
           nodeCount: d.nodeCount,
           sourceHost: d.sourceHost,
-          sourceUrl: url,
-          userAgent: userAgent,
+          ...(fetchMode === 'upload' ? {} : { sourceUrl: url, userAgent, fetchMode }),
         });
         loadProviders({ silent: true });
       } else {
@@ -1903,10 +1977,10 @@ export function getAdminHtml(): string {
         const files = listRes.files;
         // Build file picker dialog
         let html = '<div style="padding:16px"><h3 style="margin:0 0 12px">选择要导入的备份</h3>';
-        for (const f of files) {
+        for (const [index,f] of files.entries()) {
           const label = f.name.includes('android') ? '📱 Slclash' : f.name.includes('windows') ? '💻 Clash Verge' : '☁️ Worker';
           const sizeKB = (f.size / 1024).toFixed(0);
-          html += '<div style="padding:10px 12px;margin:4px 0;background:var(--surface-2);border-radius:8px;cursor:pointer;display:flex;justify-content:space-between;align-items:center" onclick="doPullWebDAV(\\'' + esc(f.name) + '\\')">';
+          html += '<div style="padding:10px 12px;margin:4px 0;background:var(--surface-2);border-radius:8px;cursor:pointer;display:flex;justify-content:space-between;align-items:center" data-backup-index="' + index + '">';
           html += '<div><strong>' + esc(f.name) + '</strong><br><span style="color:var(--text-dim);font-size:12px">' + label + ' · ' + sizeKB + 'KB · ' + esc(f.lastModified) + '</span></div>';
           html += '<button class="btn btn-primary btn-sm">导入</button>';
           html += '</div>';
@@ -1917,23 +1991,35 @@ export function getAdminHtml(): string {
         overlay.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.6);z-index:100;display:flex;align-items:center;justify-content:center';
         overlay.innerHTML = '<div style="background:var(--surface);border-radius:12px;max-width:500px;width:90%;max-height:80vh;overflow:auto">' + html + '<div style="padding:0 16px 16px;text-align:right"><button class="btn btn-outline" onclick="this.closest(\\'div[style*=fixed]\\').remove()">取消</button></div></div>';
         overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.remove(); });
+        overlay.querySelectorAll('[data-backup-index]').forEach(row => {
+          row.addEventListener('click', () => {
+            overlay.remove();
+            doPullWebDAV(files[Number(row.dataset.backupIndex)].name);
+          });
+        });
         document.body.appendChild(overlay);
       } catch (e) {
         showStatus(el, false, '列出文件失败: ' + e.message);
       }
     }
 
+    function importWarning(data) {
+      const missing = [];
+      if (data?.settingsSaved === false) missing.push('上游地址');
+      if (data?.orderSaved === false) missing.push('顺序和当前选择');
+      return missing.length ? '，但部分设置未保存（' + missing.join('、') + '）' : '';
+    }
+
     async function doPullWebDAV(fileName) {
       const el = document.getElementById('webdav-status');
-      // Close overlay
-      document.querySelectorAll('div[style*="position:fixed"]').forEach(el => el.remove());
       if (!confirm('确认导入 ' + fileName + '？将验证后覆盖当前订阅。')) return;
       showStatus(el, true, '正在从 WebDAV 拉取并导入...');
       try {
         const res = await api('/api/webdav/pull', { method: 'POST', body: JSON.stringify({ fileName }) });
         if (res.ok) {
-          const count = res.data?.committedProviders?.length || 0;
-          showStatus(el, true, '导入成功，已提交 ' + count + ' 个订阅');
+          const count = res.data?.providers?.length || 0;
+          const warning = importWarning(res.data);
+          showStatus(el, !warning, '已提交 ' + count + ' 个订阅' + warning);
           loadProviders();
           invalidateSecondaryViews();
         } else {
@@ -2053,7 +2139,9 @@ export function getAdminHtml(): string {
         }
         if (resp.ok && result.ok) {
           const providers = result.data?.providers || [];
-          showImportResult('success', '统一母包导入成功', providers);
+          const warning = importWarning(result.data);
+          if (warning) showImportResult('error', '订阅已导入' + warning, providers);
+          else showImportResult('success', '统一母包导入成功', providers);
           input.value = '';
           pendingImportFile = null;
           invalidateSecondaryViews();

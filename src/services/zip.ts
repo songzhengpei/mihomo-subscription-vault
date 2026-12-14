@@ -39,6 +39,7 @@ export interface PrecomputedZip {
 
 export async function precomputeZip(
   files: { path: string; data: Uint8Array }[],
+  verifiedDigests?: ReadonlyMap<string, string>,
 ): Promise<PrecomputedZip> {
   const encoder = new TextEncoder();
   const locals: ZipLocalEntry[] = [];
@@ -51,7 +52,8 @@ export async function precomputeZip(
     const nameBytes = encoder.encode(file.path);
     const crc = crc32(file.data);
     const size = file.data.length;
-    const sha = await sha256HexBytes(file.data);
+    const sha =
+      verifiedDigests?.get(file.path) ?? (await sha256HexBytes(file.data));
 
     fileSizes.set(file.path, size);
     fileSha256s.set(file.path, sha);

@@ -209,6 +209,7 @@ interface ProviderPlanEntry {
   metaSize: number;
   providerSize: number;
   profileSize: number;
+  loadBundle: () => Promise<ProviderBundle>;
 }
 
 interface ProviderExportEntry {
@@ -257,6 +258,7 @@ export async function buildUnifiedExport(
     }
   };
 
+  let selectedUid: string | undefined;
   const providerPlans: ProviderPlanEntry[] = [];
   const uidMap = new Map<string, string>();
   const encoder = new TextEncoder();
@@ -271,12 +273,23 @@ export async function buildUnifiedExport(
     providerPlans.push({ slug, ...md, profileUid });
     uidMap.set(profileUid, slug);
   } else {
+    const [selection, slugs] = await Promise.all([
+      storage.getProviderSelection(bucket),
+      storage.listSlugs(bucket),
+    ]);
+    selectedUid = selection.currentUid;
     const allSlugs = await storage.orderProviderSlugs(
       bucket,
-      await storage.listSlugs(bucket),
+      slugs,
+      selection.slugs,
     );
-    for (const s of allSlugs) {
-      const md = await resolveProviderMeta(s);
+    const resolved = await storage.mapWithConcurrency(
+      allSlugs,
+      4,
+      resolveProviderMeta,
+    );
+    for (const [index, s] of allSlugs.entries()) {
+      const md = resolved[index];
       if (!md) continue;
       const profileUid = md.pointer.uid;
       if (uidMap.has(profileUid)) {
@@ -303,6 +316,7 @@ export async function buildUnifiedExport(
     publicBaseUrl,
     downloadToken,
     options?.configUrl,
+    selectedUid,
   );
   const profilesBytes = encoder.encode(profilesYaml);
 
@@ -379,11 +393,7 @@ export async function buildUnifiedExport(
   for (const plan of providerPlans) {
     let bundle: ProviderBundle;
     try {
-      bundle = await storage.resolveProviderBundleAtVersion(
-        bucket,
-        plan.slug,
-        plan.pointer,
-      );
+      bundle = await plan.loadBundle();
     } catch (e) {
       if (e instanceof storage.PublicProviderError) {
         throw uerr(
@@ -418,6 +428,26 @@ export async function buildUnifiedExport(
     const deps = entry.bundle.meta.internalDependencies;
     if (!deps) continue;
     for (const dep of deps) {
+      // V2 can carry a pinned historical snapshot alongside the current
+      // visible subscription. Do not change the client's list or fixed URL.
+      const visible = visibleEntries.get(dep.slug);
+      if (visible) {
+        const vis = visible.bundle.meta;
+        if (vis.subscriptionId !== dep.subscriptionId || vis.uid !== dep.uid)
+          throw uerr("UNIFIED_EXPORT_UID_CONFLICT", "订阅与依赖身份冲突");
+        if (vis.versionId === dep.versionId) {
+          if (
+            vis.artifacts.provider.sha256 !== dep.providerSha256 ||
+            vis.artifacts.profile.sha256 !== dep.profileSha256
+          )
+            throw uerr(
+              "UNIFIED_EXPORT_PROVIDER_CORRUPTED",
+              "当前依赖内容不匹配",
+            );
+          continue;
+        }
+      }
+
       // Check if dependency already resolved with different version
       const existing = dependencyBundles.get(dep.slug);
       if (existing) {
@@ -434,27 +464,6 @@ export async function buildUnifiedExport(
             `同一 Provider ${dep.slug} 被不同父配置锁定为不同版本，无法生成一致快照`,
           );
         }
-        continue;
-      }
-
-      // If dependency is also a visible subscription, verify versions match
-      // but do NOT add to dependencyBundles - it will be exported as visible only
-      const visible = visibleEntries.get(dep.slug);
-      if (visible) {
-        const visMeta = visible.bundle.meta;
-        if (
-          visMeta.subscriptionId !== dep.subscriptionId ||
-          visMeta.uid !== dep.uid ||
-          visMeta.versionId !== dep.versionId ||
-          visMeta.artifacts.provider.sha256 !== dep.providerSha256 ||
-          visMeta.artifacts.profile.sha256 !== dep.profileSha256
-        ) {
-          throw uerr(
-            "UNIFIED_EXPORT_UID_CONFLICT",
-            `Provider ${dep.slug} 作为可见订阅和隐藏依赖的版本不一致`,
-          );
-        }
-        // Versions match - skip, visible entry will be used directly
         continue;
       }
 
@@ -538,25 +547,12 @@ export async function buildUnifiedExport(
   }
   // Add dependency files
   for (const [depSlug, depData] of dependencyBundles) {
-    // Read actual raw bytes from R2
-    const rawKey = depData.meta.artifacts.raw.key;
-    const rawObj = await bucket.get(rawKey);
-    if (!rawObj) {
+    const rawBytes = depData.bundle.rawBytes;
+    if (!rawBytes)
       throw uerr(
         "UNIFIED_EXPORT_PROVIDER_CORRUPTED",
-        `依赖 Provider ${depSlug} 的 raw artifact 缺失`,
+        "Missing dependency raw bytes",
       );
-    }
-    const rawBytes = new Uint8Array(await rawObj.arrayBuffer());
-    if (
-      rawBytes.length !== depData.meta.artifacts.raw.contentLength ||
-      (await sha256HexBytes(rawBytes)) !== depData.meta.artifacts.raw.sha256
-    ) {
-      throw uerr(
-        "UNIFIED_EXPORT_PROVIDER_CORRUPTED",
-        `依赖 Provider ${depSlug} 的 raw artifact 完整性校验失败`,
-      );
-    }
     zipEntries.push({
       path: `dependencies/${depSlug}/raw.yaml`,
       data: rawBytes,
@@ -576,20 +572,28 @@ export async function buildUnifiedExport(
   }
   zipEntries.sort((a, b) => a.path.localeCompare(b.path));
 
-  // 11. Pre-compute ZIP, build final manifest, add manifest.json, re-compute
-  const precomputed = await precomputeZip(zipEntries);
+  // 11. Hash payloads once and build ZIP headers only after the manifest is ready
+  const fileSizes = new Map<string, number>();
+  const fileSha256s = new Map<string, string>();
+  const digestByBytes = new Map<Uint8Array, string>();
+  for (const { path, data } of zipEntries) {
+    const digest = digestByBytes.get(data) ?? (await sha256HexBytes(data));
+    digestByBytes.set(data, digest);
+    fileSizes.set(path, data.byteLength);
+    fileSha256s.set(path, digest);
+  }
   const manifest = buildManifest(
     configSha256,
     providerEntries,
     dependencyBundles,
-    precomputed.fileSha256s,
-    precomputed.fileSizes,
+    fileSha256s,
+    fileSizes,
     publicBaseUrl,
   );
   const finalManifestBytes = encoder.encode(JSON.stringify(manifest, null, 2));
   zipEntries.push({ path: "manifest.json", data: finalManifestBytes });
   zipEntries.sort((a, b) => a.path.localeCompare(b.path));
-  const finalPrecomputed = await precomputeZip(zipEntries);
+  const finalPrecomputed = await precomputeZip(zipEntries, fileSha256s);
 
   // 12. Final exact size check
   if (finalPrecomputed.totalSize > MAX_UNIFIED_EXPORT_BYTES) {
@@ -609,6 +613,7 @@ function buildProfilesYaml(
   publicBaseUrl: string,
   downloadToken: string,
   singleConfigUrl?: string,
+  selectedUid?: string,
 ): string {
   if (singleConfigUrl !== undefined && entries.length !== 1) {
     throw uerr(
@@ -616,7 +621,9 @@ function buildProfilesYaml(
       "固定订阅 URL 只能用于单 Provider 导出",
     );
   }
-  const current = entries[0]!.profileUid;
+  const current =
+    entries.find((e) => e.profileUid === selectedUid)?.profileUid ??
+    entries[0]!.profileUid;
   const items = entries.map((e) => {
     const createdAtUnix = parseCreatedAt(e.meta.createdAt);
     const clientUpdatePolicy = resolveClientUpdatePolicy(e.meta);

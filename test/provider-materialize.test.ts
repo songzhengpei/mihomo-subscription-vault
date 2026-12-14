@@ -1,3 +1,6 @@
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { handleProvider } from "../src/routes/provider.ts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import jsYaml from "js-yaml";
 import type { Env, ProxyNode } from "../src/types.ts";
@@ -17,7 +20,7 @@ vi.mock("@cloudflare/puppeteer", () => ({
   default: { launch: vi.fn() },
 }));
 
-const BASE_URL = "https://vault.example";
+const BASE_URL = process.env.VAULT_CROSS_ORIGIN || "https://vault.example";
 const DOWNLOAD_TOKEN = "fixed-token";
 
 const encoder = new TextEncoder();
@@ -477,5 +480,146 @@ describe("full-config Provider materialization", () => {
     expect(snapshot.names).toEqual(["本地-SS", "HK-01", "HK-02", "JP-01"]);
     expect(snapshot.meta.nodeCount).toBe(4);
     expect(snapshot.meta.nodeStats?.materialized).toBe(4);
+  });
+
+  it("keeps mapped nodes and historical pins across an independent update and SlClash restore", async () => {
+    const r2 = env.SUBSCRIPTION_BUCKET;
+    const ids = vi.spyOn(crypto, "randomUUID");
+    try {
+      ids
+        .mockReturnValueOnce("00000000-0000-4000-8000-000000000001")
+        .mockReturnValueOnce("00000000-0000-4000-8000-000000000002")
+        .mockReturnValueOnce("00000000-0000-4000-8000-000000000003");
+      for (const [slug, text] of [
+        [
+          "flower",
+          FLOWER_YAML + "\nhosts: {hk01.flower.example: mapped.flower.example}",
+        ],
+        ["imm", IMM_YAML + "\nhosts: {jp01.imm.example: mapped.imm.example}"],
+        ["main", FULL_CONFIG_YAML],
+      ] as const) {
+        const url = "https://upstream.example/" + slug;
+        mockFetchByUrl({ [url]: text });
+        await updateProvider(
+          r2,
+          slug,
+          slug === "imm" ? { body: new Response(text).body! } : url,
+          slug,
+          env,
+        );
+      }
+    } finally {
+      ids.mockRestore();
+    }
+    const before = await loadProviderSnapshot(bucket, "main");
+    expect(before.providerYaml).toContain("mapped.flower.example");
+    expect(before.providerYaml).toContain("mapped.imm.example");
+    const pinned = before.meta.internalDependencies!.find(
+      (d) => d.slug === "flower",
+    )!.versionId;
+    for (let i = 1; i <= 4; i++) {
+      const url = "https://upstream.example/flower";
+      mockFetchByUrl({
+        [url]:
+          FLOWER_YAML + "\nhosts: {hk01.flower.example: new" + i + ".example}",
+      });
+      await updateProvider(r2, "flower", url, "flower", env);
+    }
+    expect(await storage.getVersionYaml(r2, "flower", pinned)).toContain(
+      "mapped.flower.example",
+    );
+    await expect(
+      storage.deleteProviderVersion(r2, "flower", pinned),
+    ).rejects.toThrow(/引用/);
+    const flower = await loadProviderSnapshot(bucket, "flower");
+    const spy = vi.spyOn(bucket, "get");
+    const response = await handleProvider(
+      new Request(FLOWER_URL),
+      env,
+      "flower",
+    );
+    expect(spy).toHaveBeenCalledTimes(3);
+    expect(await response.text()).toContain("new4.example");
+    spy.mockClear();
+    const cached = await handleProvider(
+      new Request(FLOWER_URL, {
+        headers: { "If-None-Match": response.headers.get("etag")! },
+      }),
+      env,
+      "flower",
+    );
+    expect(cached.status).toBe(304);
+    expect(spy).toHaveBeenCalledTimes(2);
+    spy.mockRestore();
+    const pack = async () =>
+      new Uint8Array(
+        await new Response(
+          (await buildUnifiedExport(r2, env)).stream,
+        ).arrayBuffer(),
+      );
+    const single = await buildUnifiedExport(r2, env, "main");
+    const singlePlan = await parseUnifiedImport(
+      new Uint8Array(await new Response(single.stream).arrayBuffer()),
+      BASE_URL,
+    );
+    await executeUnifiedImport(r2, singlePlan);
+    expect((await loadProviderSnapshot(bucket, "flower")).providerYaml).toBe(
+      flower.providerYaml,
+    );
+    const bytes = await pack();
+    const plan = await parseUnifiedImport(bytes, BASE_URL);
+    expect(plan.manifest.formatVersion).toBe(2);
+    expect(plan.dependencies.map((d) => d.versionId)).toEqual([pinned]);
+    expect(plan.providers).toHaveLength(3);
+    await executeUnifiedImport(r2, plan);
+    const dir = process.env.VAULT_CROSS_DIR;
+    if (dir && !process.env.SLCLASH_CROSS_RETURN)
+      writeFileSync(join(dir, "native.zip"), bytes);
+    if (dir && process.env.SLCLASH_CROSS_RETURN) {
+      const returned = await parseUnifiedImport(
+        new Uint8Array(readFileSync(join(dir, "native-returned.zip"))),
+        BASE_URL,
+      );
+      expect(returned.manifest.generator).toBe("slclash");
+      expect(returned.providers.map((p) => p.profileUid)).toEqual(
+        plan.providers.map((p) => p.profileUid),
+      );
+      await executeUnifiedImport(r2, returned);
+    }
+    const restored = await loadProviderSnapshot(bucket, "main");
+    expect(restored.providerYaml).toBe(before.providerYaml);
+    expect(
+      restored.meta.internalDependencies?.find((d) => d.slug === "flower")
+        ?.versionId,
+    ).toBe(pinned);
+    expect((await loadProviderSnapshot(bucket, "flower")).providerYaml).toBe(
+      flower.providerYaml,
+    );
+    expect(
+      (await parseUnifiedImport(await pack(), BASE_URL)).providers,
+    ).toHaveLength(3);
+    const manual = (await storage.resolveProviderBundleMetadata(r2, "imm"))
+      .meta;
+    expect(manual.distribution.sourceHost).toBe("manual");
+    expect((await storage.getProviderSourceSettings(r2, "imm")).sourceUrl).toBe(
+      "",
+    );
+    const upload = await updateProvider(
+      r2,
+      "imm",
+      { body: new Response(IMM_YAML.replace("JP-01", "Renewed")).body! },
+      "imm",
+      env,
+    );
+    expect(upload.fetchMethod).toBe("upload");
+    expect(
+      (await storage.resolveProviderBundleMetadata(r2, "imm")).meta.uid,
+    ).toBe(manual.uid);
+    expect((await loadProviderSnapshot(bucket, "imm")).providerYaml).toContain(
+      "Renewed",
+    );
+    expect(
+      (await parseUnifiedImport(await pack(), BASE_URL)).providers,
+    ).toHaveLength(3);
   });
 });

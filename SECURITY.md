@@ -51,6 +51,8 @@ Tokens are compared using timing-safe comparison to prevent timing attacks.
 
 ## R2 Data
 
-- Only the source hostname is stored, never full subscription URLs
+- Version distribution metadata records the source host. Private source settings contain complete upstream URLs, user agents and route preferences. WebDAV settings can contain passwords. Restrict access to the entire bucket.
+- A SlClash exchange ZIP can include fixed URLs, node credentials, native provider URLs and dependency snapshots. Store it privately. An independent [encrypted object backup](docs/vault-recovery.md) needs separate protection for its keys.
+- A private relay receives the full upstream URL for each request. Run it on a trusted, isolated host with loopback-only listening and a fixed VPC service. Never expose its HTTP port to the Internet. Do not commit tunnel tokens, state directories or SSH keys.
 - All versions are immutable
 - Path traversal is prevented via slug validation

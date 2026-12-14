@@ -1,3 +1,4 @@
+import { FETCH_MODES } from "../types.ts";
 import type {
   Env,
   ApiResponse,
@@ -131,10 +132,6 @@ export async function handleApi(
         env.TRUSTED_PUBLIC_ORIGINS?.split(",").map((origin) => origin.trim()),
       );
       const result = await executeUnifiedImport(env.SUBSCRIPTION_BUCKET, plan);
-      await tryPersistImportedProviderOrder(
-        env.SUBSCRIPTION_BUCKET,
-        plan.providers,
-      );
       return new Response(JSON.stringify({ ok: true, data: result }), {
         status: 200,
         headers,
@@ -298,10 +295,6 @@ export async function handleApi(
         env.SUBSCRIPTION_BUCKET,
         plan,
       );
-      await tryPersistImportedProviderOrder(
-        env.SUBSCRIPTION_BUCKET,
-        plan.providers,
-      );
       return json({ ok: true, data: importResult }, 200);
     } catch (error) {
       if (error instanceof UnifiedImportError) {
@@ -330,8 +323,10 @@ export async function handleApi(
     }
   }
 
-  // POST /api/providers/:slug/update
-  const updateMatch = path.match(/^\/api\/providers\/([^/]+)\/update$/);
+  // Both acquisition paths use the same validation, version and CAS pipeline.
+  const updateMatch = path.match(
+    /^\/api\/providers\/([^/]+)\/(update|upload)$/,
+  );
   if (updateMatch && request.method === "POST") {
     if (!verifyAdminAuth(request, env)) {
       return errorResponse("UNAUTHORIZED", "管理员身份验证失败", 401);
@@ -345,40 +340,52 @@ export async function handleApi(
       );
     }
 
-    let body: UpdateRequest;
-    try {
-      body = (await request.json()) as UpdateRequest;
-    } catch {
-      return errorResponse("INVALID_BODY", "请求体格式无效");
+    let source: string | { body: ReadableStream<Uint8Array> };
+    let name: string;
+    let userAgent: string | undefined;
+    let fetchMode: UpdateRequest["fetchMode"];
+    if (updateMatch[2] === "upload") {
+      if (!request.body || !request.headers.has("X-Vault-Name"))
+        return errorResponse("INVALID_BODY", "请选择订阅文件并提供名称");
+      try {
+        name = decodeURIComponent(request.headers.get("X-Vault-Name")!);
+      } catch {
+        return errorResponse("INVALID_NAME", "订阅名称编码无效");
+      }
+      // Only the file stream crosses this boundary, never client-supplied response headers.
+      source = { body: request.body };
+    } else {
+      const body = await request.json<UpdateRequest>().catch(() => null);
+      if (!body || typeof body !== "object")
+        return errorResponse("INVALID_BODY", "请求体格式无效");
+      if (!body.sourceUrl || typeof body.sourceUrl !== "string")
+        return errorResponse("INVALID_URL", "请提供有效的订阅地址");
+      if (body.userAgent !== undefined && typeof body.userAgent !== "string")
+        return errorResponse("INVALID_USER_AGENT", "User-Agent 必须是字符串");
+      if (body.fetchMode !== undefined && !FETCH_MODES.includes(body.fetchMode))
+        return errorResponse("INVALID_FETCH_MODE", "获取方式无效");
+      const urlValidation = validateUrl(body.sourceUrl);
+      if (!urlValidation.valid)
+        return errorResponse("INVALID_URL", urlValidation.error!);
+      source = body.sourceUrl;
+      name = body.name;
+      userAgent = body.userAgent;
+      fetchMode = body.fetchMode;
     }
-
-    if (!body.sourceUrl || typeof body.sourceUrl !== "string") {
-      return errorResponse("INVALID_URL", "请提供有效的订阅地址");
-    }
-
-    if (!body.name || typeof body.name !== "string") {
+    if (typeof name !== "string" || !name.trim())
       return errorResponse("INVALID_NAME", "请提供订阅名称");
-    }
-
-    if (body.userAgent !== undefined && typeof body.userAgent !== "string") {
-      return errorResponse("INVALID_USER_AGENT", "User-Agent 必须是字符串");
-    }
-
-    const urlValidation = validateUrl(body.sourceUrl);
-    if (!urlValidation.valid) {
-      return errorResponse("INVALID_URL", urlValidation.error!);
-    }
 
     try {
       const result = await updateProvider(
         env.SUBSCRIPTION_BUCKET,
         slug,
-        body.sourceUrl,
-        body.name,
+        source,
+        name.trim(),
         env,
-        body.userAgent,
+        userAgent,
         // Version pruning runs after the response instead of delaying it.
         ctx ? (promise) => ctx.waitUntil(promise) : undefined,
+        fetchMode,
       );
       return json({
         ok: true,
@@ -390,6 +397,9 @@ export async function handleApi(
           sourceHost: result.meta.sourceHost,
           updatedAt: result.meta.createdAt,
           mainConfigSync: result.mainConfigSync,
+          fetchMethod: result.fetchMethod,
+          elapsedMs: result.elapsedMs,
+          settingsSaved: result.settingsSaved,
         },
       });
     } catch (e) {
@@ -1189,23 +1199,6 @@ export async function handleApi(
   }
 
   return null;
-}
-
-async function tryPersistImportedProviderOrder(
-  bucket: R2Bucket,
-  imported: Array<{ slug: string }>,
-): Promise<void> {
-  try {
-    const importedSlugs = imported.map((provider) => provider.slug);
-    const importedSet = new Set(importedSlugs);
-    const existingOrder = await storage.getProviderOrder(bucket);
-    await storage.saveProviderOrder(bucket, [
-      ...importedSlugs,
-      ...existingOrder.filter((slug) => !importedSet.has(slug)),
-    ]);
-  } catch (error) {
-    console.error("provider-order:import-sync-failed", error);
-  }
 }
 
 // --- Main Config helpers ---

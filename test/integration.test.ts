@@ -1,3 +1,4 @@
+import type { Env } from "../src/types.ts";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import * as storage from "../src/services/storage.ts";
 import {
@@ -552,7 +553,10 @@ ${alias ? `hosts:\n  ${host}: ${alias}\n` : ""}`;
             "      override-expr:\n        - '.udp = true'\n",
           ),
     );
+    const reads = vi.spyOn(mockBucket, "get");
     const flower = await handleProvider(new Request(flowerUrl), env, "flower");
+    expect(reads).toHaveBeenCalledTimes(4);
+    reads.mockRestore();
     expect(flower.headers.get("cache-control")).toBe("no-store");
     expect(flower.headers.get("subscription-userinfo")).toBe("total=123");
     expect(load(await flower.text())).toEqual({
@@ -659,6 +663,198 @@ describe("update flow", () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     browserMock.launch.mockReset();
+  });
+
+  const sourceUrl =
+    "https://upstream.example.com/sub/private-subscription-token";
+  const yaml =
+    "proxies:\n  - { name: Test, type: ss, server: demo.example.org, port: 443, cipher: aes-128-gcm, password: test }";
+  const runUpdate = async (fetchMode?: string, bindings: Partial<Env> = {}) => {
+    const path = "/api/providers/demo/update";
+    return readJson(
+      (await handleApi(
+        makeRequest(path, {
+          method: "POST",
+          token: testEnv.ADMIN_TOKEN,
+          body: { name: "demo", sourceUrl, fetchMode },
+        }),
+        { ...testEnv, ...bindings },
+        path,
+      ))!,
+    );
+  };
+
+  it("persists dedicated relay routing without trying direct or browser", async () => {
+    const relay = vi.fn(
+      async () =>
+        new Response(yaml, {
+          headers: {
+            "X-Vault-Relay": "1",
+            "X-Vault-Upstream-Host": "upstream.example.com",
+          },
+        }),
+    );
+    const bindings = {
+      UPSTREAM_RELAY: { fetch: relay } as unknown as Fetcher,
+      BROWSER: {} as Fetcher,
+    };
+    vi.stubGlobal("fetch", vi.fn());
+    for (const mode of ["relay", undefined]) {
+      expect((await runUpdate(mode, bindings)).data).toMatchObject({
+        fetchMethod: "relay",
+        settingsSaved: true,
+      });
+    }
+    expect(fetch).not.toHaveBeenCalled();
+    expect(browserMock.launch).not.toHaveBeenCalled();
+    expect(relay).toHaveBeenCalledTimes(2);
+  });
+
+  it("enforces explicit routes on failures and rejects unknown routes", async () => {
+    const relay = vi.fn().mockRejectedValue(new Error(sourceUrl));
+    const bindings = {
+      UPSTREAM_RELAY: { fetch: relay } as unknown as Fetcher,
+      BROWSER: {} as Fetcher,
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response("Forbidden", { status: 403 })),
+    );
+    expect((await runUpdate("unsupported", bindings)).error?.code).toBe(
+      "INVALID_FETCH_MODE",
+    );
+    expect((await runUpdate("direct", bindings)).error?.message).toContain(
+      "HTTP 403",
+    );
+    expect(relay).not.toHaveBeenCalled();
+    expect(browserMock.launch).not.toHaveBeenCalled();
+    browserMock.launch.mockRejectedValue(new Error(sourceUrl));
+    for (const mode of ["browser", "relay"]) {
+      const result = await runUpdate(mode, bindings);
+      expect(result.ok).toBe(false);
+      expect(JSON.stringify(result)).not.toContain(
+        "private-subscription-token",
+      );
+    }
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(browserMock.launch).toHaveBeenCalledOnce();
+    expect(relay).toHaveBeenCalledOnce();
+  });
+
+  it("reports a settings failure separately from a successful publication", async () => {
+    mockFetch(yaml);
+    const put = mockBucket.put.bind(mockBucket);
+    vi.spyOn(mockBucket, "put").mockImplementation(
+      async (key, value, options) => {
+        if (key.endsWith("/source-url.json")) throw Error("storage failure");
+        return put(key, value, options);
+      },
+    );
+    expect(await runUpdate("direct")).toMatchObject({
+      ok: true,
+      data: { fetchMethod: "direct", settingsSaved: false },
+    });
+    expect(await mockBucket.head("providers/demo/latest.json")).toBeTruthy();
+  });
+
+  it("links successful staging to published raw bytes and retains failed and older originals", async () => {
+    const r2 = testEnv.SUBSCRIPTION_BUCKET;
+    mockFetch(yaml);
+    expect((await runUpdate("direct")).ok).toBe(true);
+    const [entry] = await storage.listStaging(r2, "demo");
+    expect(entry?.status).toBe("completed");
+    expect(
+      await mockBucket.head(
+        "providers/demo/staging/" + entry!.requestId + ".raw",
+      ),
+    ).toBeNull();
+    expect(await storage.getStagingRaw(r2, "demo", entry!.requestId)).toBe(
+      yaml,
+    );
+    mockFetch("cannot parse");
+    expect((await runUpdate("direct")).ok).toBe(false);
+    const failed = (await storage.listStaging(r2, "demo")).find(
+      (item) => item.status === "failed",
+    );
+    expect(await storage.getStagingRaw(r2, "demo", failed!.requestId)).toBe(
+      "cannot parse",
+    );
+    await mockBucket.put("providers/demo/staging/legacy.raw", "previous raw");
+    expect(await storage.getStagingRaw(r2, "demo", "legacy")).toBe(
+      "previous raw",
+    );
+    await storage.deleteStagingEntry(r2, "demo", entry!.requestId);
+    expect(
+      (await storage.resolveAndVerifyCurrentProviderBundle(r2, "demo"))
+        .providerBytes.length,
+    ).toBeGreaterThan(0);
+  });
+
+  it("uploads twice, links an upstream and keeps its settings across later manual updates", async () => {
+    const r2 = testEnv.SUBSCRIPTION_BUCKET;
+    const path = "/api/providers/demo/upload";
+    const upload = async (
+      text: string,
+      env = testEnv,
+      token = env.ADMIN_TOKEN,
+    ) => {
+      const req = new Request("https://vault.example" + path, {
+        method: "POST",
+        headers: {
+          "X-Vault-Name": encodeURIComponent("手动订阅"),
+          Authorization: "Bearer " + token,
+          "subscription-userinfo": "total=99",
+        },
+        body: text,
+      });
+      return readJson((await handleApi(req, env, path))!);
+    };
+    vi.stubGlobal("fetch", vi.fn());
+    expect((await upload(yaml, testEnv, "invalid")).error?.code).toBe(
+      "UNAUTHORIZED",
+    );
+    expect(await upload(yaml)).toMatchObject({
+      ok: true,
+      data: { fetchMethod: "upload", isNew: true },
+    });
+    const original = await storage.getLatest(r2, "demo", {
+      includeGeneratorVersion: false,
+      includeMeta: true,
+    });
+    expect(original?.meta?.distribution.providerName).toBe("手动订阅");
+    expect(original?.meta?.distribution.subscriptionUserinfo).toBeUndefined();
+    expect((await upload(yaml.replace("Test", "Second"))).ok).toBe(true);
+    const second = (await storage.resolveProviderBundleMetadata(r2, "demo"))
+      .meta;
+    expect(second.uid).toBe(original?.meta?.uid);
+    expect(second.versionId).not.toBe(original?.versionId);
+    expect((await upload("not a subscription")).ok).toBe(false);
+    expect(
+      (await upload(yaml, { ...testEnv, MAX_SOURCE_BYTES: "10" })).ok,
+    ).toBe(false);
+    expect((await storage.getLatest(r2, "demo"))?.versionId).toBe(
+      second.versionId,
+    );
+    expect(fetch).not.toHaveBeenCalled();
+    mockFetch(yaml);
+    expect((await runUpdate("direct")).ok).toBe(true);
+    const settings = await storage.getProviderSourceSettings(r2, "demo");
+    expect(settings).toMatchObject({ fetchMode: "direct", sourceUrl });
+    expect((await upload(yaml.replace("Test", "Third"))).ok).toBe(true);
+    expect(await storage.getProviderSourceSettings(r2, "demo")).toEqual(
+      settings,
+    );
+    const link = "https://example.com/config/demo/" + testEnv.DOWNLOAD_TOKEN;
+    expect(
+      await (await handleConfig(new Request(link), testEnv, "demo")).text(),
+    ).toContain("Third");
+    expect((await runUpdate()).data?.fetchMethod).toBe("direct");
+    expect(
+      await (await handleConfig(new Request(link), testEnv, "demo")).text(),
+    ).toContain("Test");
+    expect(
+      (await storage.resolveProviderBundleMetadata(r2, "demo")).meta.uid,
+    ).toBe(second.uid);
   });
 
   it("updates a valid provider YAML", async () => {

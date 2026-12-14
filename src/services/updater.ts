@@ -1,5 +1,6 @@
 import type {
   Env,
+  FetchMode,
   ProviderMeta,
   ProxyNode,
   NodeStats,
@@ -74,6 +75,9 @@ async function fetchWithRedirects(
           "User-Agent": userAgent,
         },
         redirect: "manual",
+      }).catch((error) => {
+        if (error instanceof Error && error.name === "AbortError") throw error;
+        throw new Error("直连请求失败");
       });
       clearTimeout(timeoutId);
 
@@ -82,6 +86,7 @@ async function fetchWithRedirects(
         response.status < 400 &&
         response.headers.get("Location")
       ) {
+        await response.body?.cancel();
         redirectCount++;
         if (redirectCount > config.maxRedirects) {
           throw new Error("重定向次数超过限制");
@@ -607,18 +612,110 @@ async function computeNodeStats(
   };
 }
 
+async function acquireUpstream(
+  sourceUrl: string,
+  env: Env,
+  config: ReturnType<typeof getConfig>,
+  userAgent: string,
+  mode: FetchMode,
+  slug: string,
+  requestId: string,
+) {
+  let fetchMethod: Exclude<FetchMode, "auto"> =
+    mode === "auto" ? "direct" : mode;
+  let fetched: Awaited<ReturnType<typeof fetchWithRedirects>>;
+  if (fetchMethod === "direct") {
+    fetched = await fetchWithRedirects(sourceUrl, config, userAgent);
+  } else {
+    if (fetchMethod === "relay" && !env.UPSTREAM_RELAY)
+      throw new Error("私有兼容中继未配置");
+    if (fetchMethod === "browser" && !env.BROWSER)
+      throw new Error("浏览器抓取服务未配置");
+    try {
+      fetched =
+        fetchMethod === "relay"
+          ? await fetchWithPrivateRelay(env, sourceUrl, config, userAgent)
+          : await fetchWithBrowserFallback(env, sourceUrl, config, userAgent);
+    } catch {
+      // Third-party error messages may include the private subscription URL.
+      throw new Error(
+        fetchMethod === "relay" ? "私有兼容中继请求失败" : "浏览器抓取失败",
+      );
+    }
+  }
+
+  if (mode === "auto" && fetched.response.status === 403 && env.BROWSER) {
+    try {
+      const browserResult = await fetchWithBrowserFallback(
+        env,
+        sourceUrl,
+        config,
+        userAgent,
+      );
+      if (browserResult.response.ok) {
+        await fetched.response.body?.cancel?.();
+        fetched = browserResult;
+        fetchMethod = "browser";
+      } else {
+        await browserResult.response.body?.cancel();
+        console.warn("provider-fetch:browser-non-ok", {
+          slug,
+          requestId,
+          status: browserResult.response.status,
+        });
+      }
+    } catch (error) {
+      console.warn("provider-fetch:browser-failed", {
+        slug,
+        requestId,
+        errorType: error instanceof Error ? error.name : "unknown",
+      });
+    }
+  }
+
+  if (
+    mode === "auto" &&
+    fetched.response.status === 403 &&
+    env.UPSTREAM_RELAY
+  ) {
+    try {
+      const relayResult = await fetchWithPrivateRelay(
+        env,
+        sourceUrl,
+        config,
+        userAgent,
+      );
+      await fetched.response.body?.cancel?.();
+      fetched = relayResult;
+      fetchMethod = "relay";
+    } catch (error) {
+      console.warn("provider-fetch:relay-failed", {
+        slug,
+        requestId,
+        errorType: error instanceof Error ? error.name : "unknown",
+      });
+    }
+  }
+
+  return { ...fetched, fetchMethod };
+}
+
 export async function updateProvider(
   bucket: R2Bucket,
   slug: string,
-  sourceUrl: string,
+  source: string | { body: ReadableStream<Uint8Array> },
   providerName: string,
   env: Env,
   requestedUserAgent?: string,
   waitUntil?: (promise: Promise<unknown>) => void,
+  requestedMode?: FetchMode,
 ): Promise<{
   meta: ProviderMeta;
   isNew: boolean;
   mainConfigSync?: ImmMainSyncResult;
+  fetchMethod: Exclude<FetchMode, "auto"> | "upload";
+  elapsedMs: number;
+  settingsSaved: boolean;
 }> {
   const config = getConfig(env);
   const userAgent = normalizeUpstreamUserAgent(requestedUserAgent);
@@ -644,71 +741,43 @@ export async function updateProvider(
     subscriptionId = crypto.randomUUID();
   }
 
-  // 2. Fetch upstream directly first. Browser Rendering is substantially more
-  // expensive and has a different network fingerprint, so keep it as a bounded
-  // fallback only for explicit access denial from the direct request.
+  // Explicit routes never disclose a URL to a different exit on failure.
+  const mode =
+    requestedMode ??
+    (stored && typeof source === "string"
+      ? (await storage.getProviderSourceSettings(bucket, slug)).fetchMode
+      : undefined) ??
+    "auto";
   const fetchStartedAt = Date.now();
-  let fetched = await fetchWithRedirects(sourceUrl, config, userAgent);
-  let fetchMethod: "browser" | "direct" | "relay" = "direct";
-
-  if (fetched.response.status === 403 && env.BROWSER) {
-    try {
-      const browserResult = await fetchWithBrowserFallback(
-        env,
-        sourceUrl,
-        config,
-        userAgent,
-      );
-      if (browserResult.response.ok) {
-        fetched = browserResult;
-        fetchMethod = "browser";
-      } else {
-        console.warn("provider-fetch:browser-non-ok", {
+  const { response, finalUrl, fetchMethod } =
+    typeof source === "string"
+      ? await acquireUpstream(
+          source,
+          env,
+          config,
+          userAgent,
+          mode,
           slug,
           requestId,
-          status: browserResult.response.status,
-        });
-      }
-    } catch (error) {
-      console.warn("provider-fetch:browser-failed", {
-        slug,
-        requestId,
-        errorType: error instanceof Error ? error.name : "unknown",
-      });
-    }
-  }
+        )
+      : {
+          response: new Response(source.body),
+          finalUrl: "",
+          fetchMethod: "upload" as const,
+        };
+  const sourceHost =
+    fetchMethod === "upload" ? "manual" : extractHost(finalUrl);
 
-  if (fetched.response.status === 403 && env.UPSTREAM_RELAY) {
-    try {
-      const relayResult = await fetchWithPrivateRelay(
-        env,
-        sourceUrl,
-        config,
-        userAgent,
-      );
-      fetched = relayResult;
-      fetchMethod = "relay";
-    } catch (error) {
-      console.warn("provider-fetch:relay-failed", {
-        slug,
-        requestId,
-        errorType: error instanceof Error ? error.name : "unknown",
-      });
-    }
-  }
-
-  const { response, finalUrl } = fetched;
-  if (env.BROWSER) {
-    console.info("provider-fetch:completed", {
-      slug,
-      requestId,
-      method: fetchMethod,
-      status: response.status,
-      elapsedMs: Date.now() - fetchStartedAt,
-    });
-  }
+  console.info("provider-fetch:completed", {
+    slug,
+    requestId,
+    method: fetchMethod,
+    status: response.status,
+    elapsedMs: Date.now() - fetchStartedAt,
+  });
 
   if (!response.ok) {
+    await response.body?.cancel();
     throw new Error(`上游返回 HTTP ${response.status}`);
   }
 
@@ -724,100 +793,129 @@ export async function updateProvider(
     );
   }
 
-  // Save raw staging snapshot
-  await storage.writeStaging(bucket, slug, requestId, rawText, {
-    sourceUrl: extractHost(finalUrl),
+  const stagingMeta = {
+    sourceUrl: sourceHost,
     fetchedAt: new Date().toISOString(),
     contentLength: new TextEncoder().encode(rawText).length,
-  });
-
-  // 3. Parse and validate
+  };
   const validation = parseAndValidateProvider(rawText);
-  if (!validation.valid || !validation.proxies) {
-    await storage.markStagingFailed(
-      bucket,
-      slug,
-      requestId,
-      validation.error || "验证失败",
+  let providerProxies: ProxyNode[];
+  let published: Awaited<ReturnType<typeof storage.publishProviderVersion>>;
+  try {
+    if (!validation.valid || !validation.proxies)
+      throw new Error(validation.error || "验证失败");
+
+    const publicBaseUrl = (env.PUBLIC_BASE_URL || "").replace(/\/+$/, "");
+    const downloadToken = env.DOWNLOAD_TOKEN || "";
+
+    // 4. Resolve internal dependencies so provider.yaml can be materialized
+    const { nodeStats, internalDependencies, materializedProxies } =
+      await computeNodeStats(
+        bucket,
+        validation.proxies,
+        validation.proxyProviders,
+        publicBaseUrl,
+        downloadToken,
+      );
+
+    // 5. Generate all three artifacts.
+    // provider.yaml serves the materialized effective node set (so a full-config
+    // subscription exposes its airports' nodes instead of inline placeholders);
+    // profile.yaml keeps the full config, native `proxy-providers` included.
+    providerProxies = materializedProxies ?? validation.proxies;
+    const mappedProvider = rewritesProviderHosts(slug);
+    const exportedProxies = mappedProvider
+      ? rewriteProviderHosts(providerProxies, validation.fullConfig?.hosts)
+          .proxies
+      : providerProxies;
+    const providerYaml = generateProviderYaml(exportedProxies);
+    const profileYaml = generateProfileYaml(
+      validation.proxies,
+      validation.fullConfig,
     );
-    throw new Error(validation.error || "验证失败");
+
+    // 6. Compute uid
+    // SlClash assigns its own stable UID. Derive one only for a new identity.
+    const uid =
+      stored && isLatestVersionPointerV1(stored.pointer)
+        ? stored.pointer.uid
+        : await storage.computeProfileUid(subscriptionId);
+
+    // 7. Build distribution metadata
+    const subUserinfo =
+      response.headers.get("subscription-userinfo") ?? undefined;
+    const profileInterval =
+      response.headers.get("profile-update-interval") ?? undefined;
+    const profileWebUrl =
+      response.headers.get("profile-web-page-url") ?? undefined;
+
+    // 8. Publish V1 version — V1 kernel handles ALL dedup/idempotency
+    // Pass expectedLatestEtag for CAS: reject if pointer changed during fetch
+    published = await storage.publishProviderVersion(
+      bucket,
+      {
+        providerSlug: slug,
+        subscriptionId,
+        uid,
+        rawContent: rawText,
+        providerYaml,
+        profileYaml,
+        nodeCount: providerProxies.length,
+        generatorVersion: mappedProvider
+          ? PROVIDER_HOSTS_GENERATOR_VERSION
+          : "1.0.0",
+        distribution: {
+          providerName,
+          sourceHost,
+          subscriptionUserinfo: subUserinfo,
+          profileUpdateInterval: profileInterval,
+          profileWebPageUrl: profileWebUrl,
+          clientUpdatePolicy: existingClientUpdatePolicy,
+        },
+        expectedLatestEtag: stored?.etag ?? null,
+        nodeStats: internalDependencies.length > 0 ? nodeStats : undefined,
+        internalDependencies:
+          internalDependencies.length > 0 ? internalDependencies : undefined,
+      },
+      undefined,
+      waitUntil,
+    );
+  } catch (error) {
+    await storage
+      .recordStaging(bucket, slug, requestId, stagingMeta, {
+        status: "failed",
+        rawContent: rawText,
+        error: error instanceof Error ? error.message : "发布失败",
+      })
+      .catch(() =>
+        console.warn("staging:failure-not-recorded", { slug, requestId }),
+      );
+    throw error;
   }
 
-  const publicBaseUrl = (env.PUBLIC_BASE_URL || "").replace(/\/+$/, "");
-  const downloadToken = env.DOWNLOAD_TOKEN || "";
-
-  // 4. Resolve internal dependencies so provider.yaml can be materialized
-  const { nodeStats, internalDependencies, materializedProxies } =
-    await computeNodeStats(
-      bucket,
-      validation.proxies,
-      validation.proxyProviders,
-      publicBaseUrl,
-      downloadToken,
-    );
-
-  // 5. Generate all three artifacts.
-  // provider.yaml serves the materialized effective node set (so a full-config
-  // subscription exposes its airports' nodes instead of inline placeholders);
-  // profile.yaml keeps the full config, native `proxy-providers` included.
-  const providerProxies = materializedProxies ?? validation.proxies;
-  const mappedProvider = rewritesProviderHosts(slug);
-  const exportedProxies = mappedProvider
-    ? rewriteProviderHosts(providerProxies, validation.fullConfig?.hosts)
-        .proxies
-    : providerProxies;
-  const providerYaml = generateProviderYaml(exportedProxies);
-  const profileYaml = generateProfileYaml(
-    validation.proxies,
-    validation.fullConfig,
-  );
-
-  // 6. Compute uid
-  const uid = await storage.computeProfileUid(subscriptionId);
-
-  // 7. Build distribution metadata
-  const subUserinfo =
-    response.headers.get("subscription-userinfo") ?? undefined;
-  const profileInterval =
-    response.headers.get("profile-update-interval") ?? undefined;
-  const profileWebUrl =
-    response.headers.get("profile-web-page-url") ?? undefined;
-
-  // 8. Publish V1 version — V1 kernel handles ALL dedup/idempotency
-  // Pass expectedLatestEtag for CAS: reject if pointer changed during fetch
-  const published = await storage.publishProviderVersion(
-    bucket,
-    {
-      providerSlug: slug,
-      subscriptionId,
-      uid,
-      rawContent: rawText,
-      providerYaml,
-      profileYaml,
-      nodeCount: providerProxies.length,
-      generatorVersion: mappedProvider
-        ? PROVIDER_HOSTS_GENERATOR_VERSION
-        : "1.0.0",
-      distribution: {
-        providerName,
-        sourceHost: extractHost(finalUrl),
-        subscriptionUserinfo: subUserinfo,
-        profileUpdateInterval: profileInterval,
-        profileWebPageUrl: profileWebUrl,
-        clientUpdatePolicy: existingClientUpdatePolicy,
-      },
-      expectedLatestEtag: stored?.etag,
-      nodeStats: internalDependencies.length > 0 ? nodeStats : undefined,
-      internalDependencies:
-        internalDependencies.length > 0 ? internalDependencies : undefined,
-    },
-    undefined,
-    waitUntil,
-  );
-
   // 9. Mark staging as completed and persist source URL
-  await storage.markStagingCompleted(bucket, slug, requestId);
-  await storage.saveSourceUrl(bucket, slug, sourceUrl, userAgent);
+  const [settings, staging] = await Promise.allSettled([
+    // A file replaces content only. Keep a live online source and its route.
+    typeof source === "string"
+      ? storage.saveSourceUrl(bucket, slug, source, userAgent, mode)
+      : stored
+        ? Promise.resolve()
+        : storage.saveSourceUrl(bucket, slug, ""),
+    storage.recordStaging(bucket, slug, requestId, stagingMeta, {
+      status: "completed",
+      versionId: published.versionId,
+    }),
+  ]);
+  if (staging.status === "rejected")
+    console.warn("staging:completion-failed", { slug, requestId });
+  const settingsSaved = settings.status === "fulfilled";
+  console.info("provider-publish:completed", {
+    slug,
+    requestId,
+    method: fetchMethod,
+    settingsSaved,
+    elapsedMs: Date.now() - fetchStartedAt,
+  });
 
   // 10. Determine isNew by comparing versionId
   const isNew =
@@ -850,5 +948,12 @@ export async function updateProvider(
       : slug === "main"
         ? await syncImmMainConfig(env)
         : undefined;
-  return { meta: legacyMeta, isNew, mainConfigSync };
+  return {
+    meta: legacyMeta,
+    isNew,
+    mainConfigSync,
+    fetchMethod,
+    elapsedMs: Date.now() - fetchStartedAt,
+    settingsSaved,
+  };
 }

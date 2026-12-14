@@ -1,5 +1,5 @@
 import { isIP } from "node:net";
-import type { ProxyNode } from "../types.ts";
+import type { ProxyNode, ProviderVersionMeta } from "../types.ts";
 import { getVersionProfileForDownload } from "./storage.ts";
 import { parseAndValidateProvider } from "./validator.ts";
 
@@ -13,8 +13,9 @@ export async function readProviderHosts(
   bucket: R2Bucket,
   slug: string,
   version: string,
+  meta?: ProviderVersionMeta,
 ) {
-  const bytes = await getVersionProfileForDownload(bucket, slug, version);
+  const bytes = await getVersionProfileForDownload(bucket, slug, version, meta);
   if (!bytes) return;
   const parsed = parseAndValidateProvider(new TextDecoder().decode(bytes));
   return { hosts: parsed.fullConfig?.hosts, proxies: parsed.proxies ?? [] };

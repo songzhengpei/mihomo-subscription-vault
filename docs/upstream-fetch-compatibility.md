@@ -37,19 +37,22 @@ This confirms two separate compatibility requirements:
 2. Provide a private alternate egress path when the normal remote paths are
    denied.
 
-## Fallback design
+## Acquisition modes
 
-The updater keeps the inexpensive direct request first and retains Browser Run
-for upstreams where browser execution is sufficient. If both paths are denied,
-it may use an optional private Workers VPC service binding:
+The default `auto` mode starts with a direct request. HTTP 403 triggers the browser when configured. A remaining 403 allows the private relay. A successful HTTP response with invalid content fails validation. Explicit `direct`, `browser` and `relay` modes use only the selected path. The saved mode travels with the private source settings.
+
+A raw upload replaces content while preserving any existing online route. A file-only entry accepts another upload or a new source URL. Neither client refreshes nor a WebDAV export fetch the upstream. See the [manual update workflow](../README.md#手动上传与后续更新).
+
+## Home relay
+
+The [home deployment](private-upstream-relay.md) runs cloudflared and the relay on a single host. Keep the VPC origin fixed at IPv4 loopback port 8788. Using `localhost` can cause failed IPv6 connection attempts when only IPv4 is listening. Tailscale may provide administrative access independently.
 
 1. The binding reaches a non-public relay through an account-owned Tunnel.
 2. The relay validates every initial and redirected URL against SSRF rules.
 3. The relay performs a bounded GET with the configured client UA.
 4. Only the response body and approved subscription metadata headers return to
    the Worker.
-5. Logs contain the provider slug, request ID, method, status, and timing only.
-   They never contain the source URL, query, credential, or response body.
+5. Application fetch logs identify the slug, request ID, method, status and timing. Avoid logging raw URLs, headers or response bodies. Review platform request logs separately.
 
 The relay is a generic compatibility path. No airport hostname, subscription
 path, or credential is hard-coded into application logic.

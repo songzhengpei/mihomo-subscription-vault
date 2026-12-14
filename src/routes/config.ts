@@ -218,8 +218,8 @@ export async function handleConfig(
   }
 
   try {
-    if (isGet) {
-      if (acceptsWorkerV1Capsule(request.headers.get("Accept"))) {
+    if (isGet || slug === "main") {
+      if (isGet && acceptsWorkerV1Capsule(request.headers.get("Accept"))) {
         const requestUrl = new URL(request.url);
         requestUrl.search = "";
         requestUrl.hash = "";
@@ -240,7 +240,7 @@ export async function handleConfig(
         });
       }
 
-      // 4a. GET: full integrity verification
+      // main HEAD also needs the rendered content to compute the correct ETag.
       const resolved = await resolveAndVerifyProfileBytes(
         env.SUBSCRIPTION_BUCKET,
         slug,
@@ -276,35 +276,23 @@ export async function handleConfig(
       };
       addDistributionHeaders(headers, resolved.meta.distribution);
 
-      return new Response(profile.bytes, { status: 200, headers });
+      return new Response(isHead ? null : profile.bytes, {
+        status: 200,
+        headers,
+      });
     } else {
-      // 4b. HEAD: metadata-only verification
+      // Ordinary HEAD only needs metadata.
       const resolved = await resolveProfileMetadata(
         env.SUBSCRIPTION_BUCKET,
         slug,
       );
-      const profile =
-        slug === "main"
-          ? await prepareMainProviderConfig(
-              (await readManagedMainProfile(
-                env.SUBSCRIPTION_BUCKET,
-                resolved.pointer.versionId,
-              )) ??
-                (await resolveAndVerifyProfileBytes(
-                  env.SUBSCRIPTION_BUCKET,
-                  slug,
-                )),
-              env,
-              request.url,
-            )
-          : resolved;
-      const etag = `"${profile.sha256}"`;
+      const etag = `"${resolved.sha256}"`;
 
       // 5. Conditional request
       if (matchesStrongETag(request.headers.get("If-None-Match"), etag)) {
         return build304Response(
           etag,
-          profile.contentLength,
+          resolved.contentLength,
           resolved.meta.distribution,
         );
       }
@@ -314,7 +302,7 @@ export async function handleConfig(
         "Content-Type": "text/yaml; charset=utf-8",
         ETag: etag,
         "Cache-Control": "no-store",
-        "Content-Length": String(profile.contentLength),
+        "Content-Length": String(resolved.contentLength),
       };
       addDistributionHeaders(headers, resolved.meta.distribution);
 

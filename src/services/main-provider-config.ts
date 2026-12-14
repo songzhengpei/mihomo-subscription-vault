@@ -101,9 +101,17 @@ export async function prepareMainProviderConfig(
     )
   ) {
     const bucket = env.SUBSCRIPTION_BUCKET;
-    const latest = await getLatest(bucket, "imm");
+    const latest = await getLatest(bucket, "imm", {
+      includeGeneratorVersion: false,
+      includeMeta: true,
+    });
     if (latest) {
-      const source = await readProviderHosts(bucket, "imm", latest.versionId);
+      const source = await readProviderHosts(
+        bucket,
+        "imm",
+        latest.versionId,
+        latest.meta,
+      );
       if (source?.hosts) {
         const { aliases } = rewriteProviderHosts(source.proxies, source.hosts);
         changed =

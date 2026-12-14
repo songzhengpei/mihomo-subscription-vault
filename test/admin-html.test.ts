@@ -84,7 +84,9 @@ describe("admin unified import UI", () => {
     );
     // Export and import share one card, split into two labelled directions.
     expect(backup).toContain("从云端导出");
-    expect(backup).toContain("把当前全部订阅打包成一个 ZIP 保存到本机。");
+    expect(backup).toContain(
+      "导出可与 SlClash 互导的订阅 ZIP。恢复到云端仍需原 R2 中的版本原文，请另备份存储桶。",
+    );
     expect(backup).toContain("从本地导入");
     expect(backup).toContain(
       "选一个 ZIP 校验后写入云端，会创建可回滚的新版本。",
