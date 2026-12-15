@@ -1,4 +1,4 @@
-import { brand, theme } from "../ui/identity.ts";
+import { appName, brand, favicon, theme } from "../ui/identity.ts";
 import type { Env } from "../types.ts";
 import {
   createInstanceConfiguration,
@@ -36,7 +36,8 @@ function setupPageResponse(secretAvailable: boolean): Response {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>初始化 · 保管库</title>
+  <title>初始化 · ${appName}</title>
+  ${favicon}
   <style>
     ${theme}
     *{box-sizing:border-box}
@@ -60,7 +61,7 @@ function setupPageResponse(secretAvailable: boolean): Response {
 <body>
   <main>
     <header>${brand}</header>
-    <h1>初始化保管库</h1>
+    <h1>初始化${appName}</h1>
     <p>${notice}</p>
     <form id="setup-form">
       <div class="field"><label for="instance-secret">INSTANCE_SECRET</label><input id="instance-secret" type="password" autocomplete="off" required${disabled}></div>

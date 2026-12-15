@@ -1,3 +1,4 @@
+import { appName, brand, favicon } from "./identity.ts";
 import { iconSprite, svg } from "./icons.ts";
 import { sortingScript } from "./sorting.ts";
 import { landscape } from "./landscape.ts";
@@ -18,7 +19,8 @@ export function getAdminHtml(): string {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <title>保管库</title>
+  <title>${appName}</title>
+  ${favicon}
   <style>${styles}</style>
 </head>
 <body>
@@ -26,7 +28,7 @@ export function getAdminHtml(): string {
   <div id="auth-screen">
     ${landscape}
     <div class="auth-box">
-      <h1>保管库</h1>
+      <h1>${brand}</h1>
       <h2>登录</h2>
       <form id="auth-form" onsubmit="doAuth(event)">
         <div class="auth-field">
@@ -237,7 +239,7 @@ export function getAdminHtml(): string {
       byId('password-input').type='password';
       byId('password-toggle').textContent='显示';
       byId('password-toggle').setAttribute('aria-label','显示密码');
-      document.title='登录 · 保管库';
+      document.title='登录 · ${appName}';
       document.getElementById('main-screen').style.display = 'none';
       document.getElementById('auth-screen').style.display = 'grid';
       document.getElementById('password-input').value = '';

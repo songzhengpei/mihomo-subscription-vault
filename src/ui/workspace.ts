@@ -1,5 +1,5 @@
 import { svg } from "./icons.ts";
-import { brand } from "./identity.ts";
+import { appName, brand } from "./identity.ts";
 
 export const pages = {
   list: "订阅列表",
@@ -22,7 +22,7 @@ function tab(
 
 export const masthead = `
 <header class="mast">
-  <button class="home" aria-label="保管库，返回订阅列表" onclick="goTab('list')">${brand}</button>
+  <button class="home" aria-label="${appName}，返回订阅列表" onclick="goTab('list')">${brand}</button>
   <nav aria-label="主要功能">
     ${tab("list", "订阅")}
     ${tab("llm", pages.llm)}
@@ -94,5 +94,5 @@ export const utilityDialogs = `
     </div>
   </form>
 </dialog>
-<div id="sub-menu" class="sub-menu" hidden></div>
+<div id="sub-menu" class="sub-menu" role="group" tabindex="-1" hidden></div>
 <div id="toast" role="status" aria-live="polite"></div>`;

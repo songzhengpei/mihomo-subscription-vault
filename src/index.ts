@@ -1,6 +1,7 @@
 import type { Env } from "./types.ts";
 import { handleApi } from "./routes/api.ts";
 import { handleProvider } from "./routes/provider.ts";
+import { mark } from "./ui/identity.ts";
 import { handleAdmin } from "./routes/admin.ts";
 import { handleConfig, handleMainConfig } from "./routes/config.ts";
 import {
@@ -22,6 +23,18 @@ export default {
     const path = url.pathname;
 
     try {
+      if (
+        path === "/favicon.svg" &&
+        (request.method === "GET" || request.method === "HEAD")
+      ) {
+        return new Response(request.method === "HEAD" ? null : mark, {
+          headers: {
+            "Content-Type": "image/svg+xml",
+            "Cache-Control": "public, max-age=86400",
+            "X-Content-Type-Options": "nosniff",
+          },
+        });
+      }
       if (path === "/internal/relay-health")
         return await relayHealth(request, env);
       const setupResponse = await handleSetupRoute(request, env, path);

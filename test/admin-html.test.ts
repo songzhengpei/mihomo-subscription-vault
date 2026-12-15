@@ -75,7 +75,10 @@ describe("admin unified import UI", () => {
     const tabs = Array.from(html.matchAll(/data-tab="(\w+)"/g), (m) => m[1]);
     expect(tabs).toEqual(["list", "llm", "backup", "activity"]);
     expect(ids).toContain("tab-history");
-    expect(html).toContain('<span class="wordmark">保管库</span>');
+    expect(html).toContain('aria-label="收藏馆，返回订阅列表"');
+    expect(html).toContain('<link rel="icon" href="/favicon.svg"');
+    expect(html.match(/class="brand-mark"/g)).toHaveLength(2);
+    expect(html).not.toContain("保管库");
     expect(html).not.toContain("使用指南");
     for (const tab of tabs) expect(ids).toContain("tab-" + tab);
     for (const match of html.matchAll(
@@ -120,7 +123,8 @@ describe("admin unified import UI", () => {
     expect(html).toContain("/api/auth/session");
     expect(html).toContain("/api/auth/logout");
     expect(html).toContain("显示密码");
-    expect(html).toContain("<h1>保管库</h1>");
+    expect(html).toContain("收藏馆</span></h1>");
+    expect(html).toContain("<title>收藏馆</title>");
     expect(html).toContain("<h2>登录</h2>");
     expect(html).toContain('placeholder="请输入用户名"');
     expect(html).toContain('placeholder="请输入密码"');
@@ -153,12 +157,10 @@ describe("admin unified import UI", () => {
 
     expect(html).toContain("拖动排序");
     expect(html).toContain("/api/providers/order");
-    // The everyday action is the primary button; the long description moved to
-    // the title attribute so it is still discoverable.
-    expect(html).toContain("复制链接<span");
-    expect(html).toContain("复制 Clash 完整配置链接");
-    expect(html).toContain("小火箭 / Shadowrocket");
-    expect(html).toContain("复制节点订阅 · 试用");
+    expect(html).toContain("复制链接，选择");
+    expect(html).toContain("完整配置 · 适用于 Mihomo");
+    expect(html).toContain("Shadowrocket · 小火箭");
+    expect(html).toContain("节点订阅试用 · 不含规则、DNS 和 hosts");
     expect(html).toContain("kind === 'provider' || kind === 'shadowrocket'");
     expect(html).toContain(
       "nodesOnly ? res.data?.providerUrl : res.data?.configUrl",
@@ -182,11 +184,32 @@ describe("admin unified import UI", () => {
     expect(html).toContain('class="register"');
   });
 
-  it("offers copy and update directly, with distinct link choices and secondary actions", () => {
+  it("offers an equal client choice before copying and keeps additional downloads in more", () => {
     const html = getAdminHtml();
-    for (const key of ["copy", "links", "update", "edit", "more"])
+    for (const key of ["copy", "update", "edit", "more"])
       expect(html).toContain('data-sub="' + key + '"');
-    expect(html).toContain("复制完整配置链接");
+    expect(html).not.toContain('data-sub="links"');
+    expect(html).not.toContain('class="copy-for"');
+    const rowHandler = workspaceScript.slice(
+      workspaceScript.indexOf(
+        "byId('providers-list').addEventListener('click'",
+      ),
+      workspaceScript.indexOf("subMenu.addEventListener('click'"),
+    );
+    expect(rowHandler).toContain(
+      "openMenu(btn, slug, btn.dataset.sub === 'copy')",
+    );
+    expect(rowHandler).not.toMatch(/exportLink|clipboard|copyConfigLink/);
+    const options = workspaceScript.slice(
+      workspaceScript.indexOf("const options = links"),
+      workspaceScript.indexOf("subMenu.innerHTML = options"),
+    );
+    const [clients, other] = options.split(/\]\s*:\s*\[/);
+    expect(clients).toContain("'Clash'");
+    expect(clients).toContain("'Shadowrocket · 小火箭'");
+    expect(clients).not.toMatch(/provider|download/);
+    expect(other).toContain("'provider'");
+    expect(other).toContain("'download'");
     expect(html).toContain("下载完整配置");
     expect(html).toContain("手动复制链接");
     expect(html).not.toContain("上移一位");
@@ -198,7 +221,7 @@ describe("admin unified import UI", () => {
   it("copies the selected feed and downloads the original full configuration", async () => {
     const block = workspaceScript.slice(
       workspaceScript.indexOf("async function exportLink"),
-      workspaceScript.indexOf("function copyProviderLink"),
+      workspaceScript.indexOf("async function runUpdate"),
     );
     const configUrl = "https://example.invalid/config/main/demo";
     const providerUrl = "https://example.invalid/provider/main/demo";

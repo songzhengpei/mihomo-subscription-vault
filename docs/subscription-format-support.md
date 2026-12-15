@@ -5,7 +5,7 @@
 本文记录 Mihomo Subscription Vault 对机场订阅内容的识别和转换范围。判断依据是
 响应内容，不依赖 URL 后缀或 `Content-Type`。
 
-本页说明保管库可接收的上游格式。将保管库里的订阅导入小火箭，见[Shadowrocket 节点订阅试用与验证](shadowrocket.md)。
+本页说明收藏馆可接收的上游格式。将收藏馆里的订阅导入小火箭，见[Shadowrocket 节点订阅试用与验证](shadowrocket.md)。
 
 ## 文件和在线更新
 

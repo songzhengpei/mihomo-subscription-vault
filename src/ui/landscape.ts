@@ -1,34 +1,29 @@
-// Original contours, rendered only on the sign-in screen. Repeated strokes
-// share a path rather than embedding a bitmap or fetching a remote asset.
-function ridge(
-  id: string,
-  path: string,
-  count: number,
-  shift: number,
-  fall: number,
-) {
-  const contours = Array.from({ length: count }, (_, i) => {
-    const y = i * fall + 0.045 * i * i;
-    return `<use href="#${id}" transform="translate(${(i * shift).toFixed(1)} ${y.toFixed(1)})" opacity="${(1 - i / count).toFixed(2)}"/>`;
-  });
-  return `<defs><path id="${id}" d="${path}"/></defs>${contours.join("")}`;
-}
-
+// Sweeping edges echo the offset pages in the mark. The artwork stays behind
+// the form, scales without bitmaps and inherits the theme's accent color.
 export const landscape = `
 <div class="landscape" aria-hidden="true">
-  <div class="sun"></div>
-  <svg width="100%" height="100%" viewBox="0 0 1440 540" preserveAspectRatio="none" fill="none" stroke="currentColor" stroke-width="1">
-    <g opacity=".28">
-      ${ridge("far", "M-160 281 Q-34 270 47 226 T195 165 Q236 159 286 183 C377 207 385 241 480 258 S610 304 754 310 S889 285 991 268 Q1066 255 1172 198 C1263 143 1280 173 1397 111 Q1465 74 1580 100", 26, 0.7, 4)}
-    </g>
-    <g opacity=".53">
-      ${ridge("west", "M-200 55 C-69 84 28 35 167 140 S306 186 445 278 Q518 329 655 343 T944 340 C1177 290 1258 246 1371 252 T1730 131", 36, -3.4, 4.5)}
-    </g>
-    <g opacity=".75">
-      ${ridge("east", "M-215 230 C-69 134 33 167 151 237 S276 262 416 333 S632 407 813 363 Q936 334 1089 264 C1184 224 1220 247 1325 186 Q1461 83 1629 117", 39, 4.2, 4.3)}
-    </g>
-    <g opacity=".98">
-      ${ridge("shore", "M-220 212 C-18 264 66 211 225 326 S417 368 579 429 C780 503 906 410 1024 388 S1176 370 1297 308 Q1394 257 1650 266", 31, -2.2, 5.5)}
+  <svg width="100%" height="100%" viewBox="0 0 1440 560" preserveAspectRatio="none" fill="none">
+    <defs>
+      <linearGradient id="leaf-back" x1="0" y1="0" x2=".9" y2="1">
+        <stop stop-color="#f4af69" stop-opacity=".27"/>
+        <stop offset=".54" stop-color="#ea9a57" stop-opacity=".03"/>
+        <stop offset="1" stop-color="#f9ae60" stop-opacity=".4"/>
+      </linearGradient>
+      <linearGradient id="leaf-middle" x1="1" y1=".1" x2=".2" y2="1">
+        <stop stop-color="#ef8b48" stop-opacity=".32"/>
+        <stop offset=".7" stop-color="#e38f51" stop-opacity=".03"/>
+        <stop offset="1" stop-color="#f7ae57" stop-opacity=".46"/>
+      </linearGradient>
+      <linearGradient id="leaf-front" x1="0" y1=".65" x2="1" y2=".25">
+        <stop stop-color="currentColor" stop-opacity=".26"/>
+        <stop offset=".5" stop-color="#ffae5e" stop-opacity=".06"/>
+        <stop offset="1" stop-color="currentColor" stop-opacity=".37"/>
+      </linearGradient>
+    </defs>
+    <g stroke="currentColor" stroke-opacity=".16" stroke-width="1">
+      <path fill="url(#leaf-back)" d="M-2 26 C280 93 312 382 853 410 S1310 321 1442 260 V562 H-2 Z"/>
+      <path fill="url(#leaf-middle)" d="M1442 0 C1230 236 1006 315 610 413 S150 412 -2 246 V562 H1442 Z"/>
+      <path fill="url(#leaf-front)" d="M-2 193 C459 686 929 568 1442 180 V562 H-2 Z"/>
     </g>
   </svg>
 </div>`;

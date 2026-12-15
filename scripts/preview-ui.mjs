@@ -255,7 +255,7 @@ function installPreview(zip) {
 
   function yamlText(slug, versionId, full = true) {
     return (
-      "# 保管库演示文件，仅供预览，无实际节点\n# " +
+      "# 收藏馆演示文件，仅供预览，无实际节点\n# " +
       slug +
       " / " +
       versionId +
@@ -278,7 +278,7 @@ function installPreview(zip) {
       {
         path: "DEMO.txt",
         data: encoder.encode(
-          "保管库离线演示。仅能在生成它的预览页中模拟恢复。此文件不能导入正式环境。",
+          "收藏馆离线演示。仅能在生成它的预览页中模拟恢复。此文件不能导入正式环境。",
         ),
       },
     ];
@@ -728,7 +728,16 @@ async function buildHtml() {
   });
   const { getAdminHtml } = await import(pathToFileURL(modulePath).href);
 
-  const html = getAdminHtml();
+  // Embed the same icon for the self-contained, offline preview.
+  const admin = getAdminHtml();
+  const mark = admin.match(
+    /<svg [^>]*class="brand-mark"[^>]*>[\s\S]*?<\/svg>/,
+  )?.[0];
+  if (!mark) throw Error("Missing brand mark");
+  const html = admin.replace(
+    "/favicon.svg",
+    "data:image/svg+xml," + encodeURIComponent(mark),
+  );
   const zip = await build({
     entryPoints: [join(root, "src/services/zip.ts")],
     bundle: true,
@@ -748,7 +757,7 @@ async function buildHtml() {
   if (head < 0) throw new Error("admin html has no UTF-8 declaration");
   const injected =
     html.slice(0, head + charset.length) +
-    "\n<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'\">\n<script>\n" +
+    "\n<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'\">\n<script>\n" +
     fixture +
     "\n</script>\n" +
     html.slice(head + charset.length);

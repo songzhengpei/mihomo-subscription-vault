@@ -1,7 +1,10 @@
+import { appName } from "./identity.ts";
 import { pages } from "./workspace.ts";
 
 export const workspaceScript =
-  "const pages = " +
+  "const appName = " +
+  JSON.stringify(appName) +
+  ";const pages = " +
   JSON.stringify(pages) +
   ";" +
   String.raw`
@@ -33,7 +36,7 @@ function goTab(name, push = true) {
   document
     .querySelectorAll('.tab-content')
     .forEach((el) => el.classList.toggle('active', el.id === 'tab-' + name));
-  document.title = pages[name] + ' · 保管库';
+  document.title = pages[name] + ' · ' + appName;
   byId('page-title').textContent = pages[name];
   byId('add-provider').hidden = name !== 'list';
   byId('llm-add-trigger').hidden = name !== 'llm';
@@ -259,15 +262,12 @@ function renderSubscriptionRows() {
         '">' +
         localDate(updated) +
         '</time></td>' +
-        '<td class="action-cell"><div class="row-tools"><div class="copy-group">' +
-        '<button data-sub="copy" title="复制 Clash 完整配置链接" aria-label="复制 ' +
+        '<td class="action-cell"><div class="row-tools">' +
+        '<button data-sub="copy" aria-label="复制链接，选择 ' +
         name +
-        ' 的 Clash 完整配置链接">复制链接<span class="copy-for">Clash</span></button>' +
-        '<button data-sub="links" title="小火箭订阅、Clash 节点与下载" aria-label="' +
-        name +
-        ' 的小火箭订阅、其他链接与下载" aria-expanded="false" aria-controls="sub-menu">' +
-        icon('chevron-down', 14) +
-        '</button></div>' +
+        ' 的客户端" aria-expanded="false" aria-controls="sub-menu">复制链接' +
+        icon('chevron-down', 15) +
+        '</button>' +
         '<button data-sub="update" ' +
         (busy ? 'disabled' : '') +
         '>' +
@@ -276,7 +276,7 @@ function renderSubscriptionRows() {
         '<button data-sub="edit" ' +
         (busy ? 'disabled' : '') +
         '>编辑</button>' +
-        '<button data-sub="more" title="历史版本与更多" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" aria-controls="sub-menu" aria-expanded="false" aria-label="' +
+        '<button data-sub="more" title="下载、历史版本与更多" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" aria-controls="sub-menu" aria-expanded="false" aria-label="' +
         name +
         ' 更多操作">' +
         icon('ellipsis', 20) +
@@ -317,19 +317,15 @@ function openMenu(btn, slug, links) {
   closeMenu();
   trigger = btn;
   btn.setAttribute('aria-expanded', 'true');
+  subMenu.setAttribute('aria-label', links ? '选择客户端' : '更多操作');
   const options = links
     ? [
-        ['copy', 'copy', 'Clash / Mihomo', '复制完整配置链接'],
-        [
-          'shadowrocket',
-          'list',
-          '小火箭 / Shadowrocket',
-          '复制节点订阅 · 试用，不含规则、DNS 和 hosts',
-        ],
-        ['provider', 'network', '复制 Clash 节点链接', '仅节点，供已有配置中的 Provider 使用'],
-        ['download', 'download', '下载完整配置', '保存为 YAML 文件'],
+        ['copy', 'copy', 'Clash', '完整配置 · 适用于 Mihomo'],
+        ['shadowrocket', 'copy', 'Shadowrocket · 小火箭', '节点订阅试用 · 不含规则、DNS 和 hosts'],
       ]
     : [
+        ['provider', 'network', '复制 Clash 节点链接', '供已有配置中的 Provider 使用'],
+        ['download', 'download', '下载完整配置'],
         ['history', 'history', '历史版本'],
         ...(pending.has(slug) ? [] : [['delete', 'trash-2', '移除订阅']]),
       ];
@@ -342,7 +338,7 @@ function openMenu(btn, slug, links) {
         '" class="' +
         (key === 'delete' ? 'danger' : '') +
         '">' +
-        icon(glyph, 16) +
+        icon(glyph, links ? 18 : 16) +
         '<span>' +
         label +
         (note ? '<small>' + note + '</small>' : '') +
@@ -355,14 +351,16 @@ function openMenu(btn, slug, links) {
     h = subMenu.offsetHeight,
     w = subMenu.offsetWidth;
   triggerY = r.top;
-  subMenu.style.left = Math.max(12, Math.min(innerWidth - w - 12, r.right - w)) + 'px';
+  const left = links && innerWidth <= 760 ? r.left : r.right - w;
+  subMenu.style.left = Math.max(12, Math.min(innerWidth - w - 12, left)) + 'px';
   subMenu.style.top =
     Math.max(
       8,
       Math.min(innerHeight - h - 8, r.bottom + h + 8 > innerHeight - 8 ? r.top - h - 7 : r.bottom + 7)
     ) + 'px';
   subMenu.dataset.slug = slug;
-  subMenu.querySelector('button').focus({ preventScroll: true });
+  // Opening the chooser must not preselect a client.
+  subMenu.focus({ preventScroll: true });
 }
 document.addEventListener('click', (e) => {
   if (!trigger || e.target.closest('#sub-menu') || trigger.contains(e.target)) return;
@@ -381,32 +379,43 @@ subMenu.addEventListener('focusout', (e) => {
   if (e.relatedTarget && !subMenu.contains(e.relatedTarget) && trigger !== e.relatedTarget) closeMenu();
 });
 subMenu.addEventListener('keydown', (e) => {
-  if (!['ArrowUp', 'ArrowDown'].includes(e.key)) return;
-  e.preventDefault();
   const buttons = [...subMenu.querySelectorAll('button')];
-  buttons[
-    (buttons.indexOf(document.activeElement) + (e.key === 'ArrowDown' ? 1 : -1) + buttons.length) %
-      buttons.length
-  ].focus();
+  const current = buttons.indexOf(document.activeElement);
+  const last = buttons.length - 1;
+  if (e.key === 'Tab') {
+    if (e.shiftKey && current <= 0) {
+      e.preventDefault();
+      closeMenu(true);
+    } else if (!e.shiftKey && current === last) {
+      // Continue tabbing from the original row, not the end of the document.
+      closeMenu(true);
+    }
+    return;
+  }
+  const keys = {
+    Home: 0,
+    End: last,
+    ArrowUp: current <= 0 ? last : current - 1,
+    ArrowDown: (current + 1) % buttons.length,
+  };
+  if (!Object.hasOwn(keys, e.key)) return;
+  e.preventDefault();
+  buttons[keys[e.key]].focus();
 });
 byId('providers-list').addEventListener('click', (e) => {
   const btn = e.target.closest('button[data-sub]');
   if (!btn) return;
   const slug = btn.closest('tr').dataset.providerSlug;
-  if (btn.dataset.sub === 'copy') return copyConfigLink(slug);
   if (btn.dataset.sub === 'update') return quickUpdate(slug);
   if (btn.dataset.sub === 'edit') return openEditModal(slug);
-  openMenu(btn, slug, btn.dataset.sub === 'links');
+  openMenu(btn, slug, btn.dataset.sub === 'copy');
 });
 subMenu.addEventListener('click', (e) => {
   const key = e.target.closest('button')?.dataset.action;
   if (!key) return;
   const slug = subMenu.dataset.slug;
   closeMenu(true);
-  if (key === 'copy') return copyConfigLink(slug);
-  if (key === 'provider') return copyProviderLink(slug);
-  if (key === 'shadowrocket') return exportLink(slug, key);
-  if (key === 'download') return exportLink(slug, 'download');
+  if (['copy', 'shadowrocket', 'provider', 'download'].includes(key)) return exportLink(slug, key);
   if (key === 'history') {
     backToRow = { slug, y: scrollY };
     byId('history-slug').value = slug;
@@ -472,12 +481,6 @@ async function exportLink(slug, kind) {
   } catch {
     if (active()) showToast(kind === 'download' ? '下载失败，请稍后重试' : '获取链接失败，请稍后重试');
   }
-}
-function copyProviderLink(slug) {
-  return exportLink(slug, 'provider');
-}
-function copyConfigLink(slug) {
-  return exportLink(slug, 'copy');
 }
 async function runUpdate(prefix, slug, name, url, userAgent, fetchMode) {
   if (pending.has(slug)) return showToast('此订阅正在更新，请稍候');
