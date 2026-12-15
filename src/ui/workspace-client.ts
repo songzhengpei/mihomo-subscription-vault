@@ -367,7 +367,7 @@ function openMenu(btn, slug, links) {
     ? [
         ['copy', 'copy', 'Clash'],
         ['shadowrocket', 'copy', 'Shadowrocket · 小火箭'],
-        ['provider', 'network', '复制 Provider 节点链接'],
+        ['provider', 'copy', 'Provider 节点链接'],
         ['download', 'download', '下载完整配置'],
       ]
     : [

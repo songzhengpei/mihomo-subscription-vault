@@ -168,7 +168,7 @@ describe("admin unified import UI", () => {
     );
     expect(html).toContain("<span>订阅链接</span>");
     expect(html).not.toContain("<span>Clash / 小火箭</span>");
-    expect(html).toContain("复制 Provider 节点链接");
+    expect(html).toContain("['provider', 'copy', 'Provider 节点链接']");
     expect(html).toContain("顺序已保存");
     expect(html).toContain("touchstart");
     expect(html).toContain(

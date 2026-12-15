@@ -106,7 +106,7 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 2. 使用初始化时设置的用户名和密码登录；
 3. 添加订阅名称、Slug 和上游订阅地址；
 4. 点击“测试并添加”；
-5. 点「复制链接」后选择「Clash」，将完整配置链接粘贴到客户端。要使用下方的 Mihomo 示例，点「复制链接」选择「复制 Provider 节点链接」。
+5. 点「复制链接」后选择「Clash」，将完整配置链接粘贴到客户端。要使用下方的 Mihomo 示例，选择「复制链接 → Provider 节点链接」。
 
 ### Mihomo 配置示例
 
