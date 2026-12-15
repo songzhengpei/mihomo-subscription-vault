@@ -139,7 +139,7 @@ function sizeSheet(reveal = false) {
     }
     const field = document.activeElement;
     if (!adjust || !panel.contains(field) || !field.matches('input,textarea,select')) return;
-    const sheet = panel.querySelector('.modal');
+    const sheet = panel.querySelector('.sheet-body') || panel.querySelector('.modal');
     const bounds = sheet.getBoundingClientRect();
     const rect = field.getBoundingClientRect();
     const padding = Math.min(36, Math.max(0, (bounds.height - rect.height) / 2));
@@ -170,6 +170,8 @@ document.querySelectorAll('.modal-overlay').forEach((panel) => {
           (x) => x.getClientRects().length
         ) || node.querySelector('button');
       node.scrollTop = 0;
+      const body = node.querySelector('.sheet-body');
+      if (body) body.scrollTop = 0;
       const deferKeyboard =
         smallScreen.matches &&
         ['add-subscription-section', 'edit-modal', 'llm-add-panel', 'llm-modal'].includes(panel.id);

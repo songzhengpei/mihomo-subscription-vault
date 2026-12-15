@@ -58,49 +58,51 @@ export function getAdminHtml(): string {
         <div id="add-subscription-section" class="modal-overlay">
           <form id="add-form" class="modal" onsubmit="event.preventDefault();doUpdate()">
             <div class="sheet-heading"><h3>添加订阅</h3><button type="button" class="icon-btn" aria-label="关闭" onclick="closeAdd()">${svg("x")}</button></div>
-          <div class="form-grid">
-            <div class="form-group">
-              <label for="update-name">订阅名称</label>
-              <input id="update-name" placeholder="主订阅">
+            <div class="sheet-body">
+              <div class="form-grid">
+                <div class="form-group">
+                  <label for="update-name">订阅名称</label>
+                  <input id="update-name" placeholder="主订阅">
+                </div>
+                <div class="form-group">
+                  <label for="update-slug">固定标识</label>
+                  <input id="update-slug" autocapitalize="none" spellcheck="false" maxlength="63" placeholder="例如 main" autocomplete="off">
+                </div>
+                <div class="form-group">
+                  <label for="update-mode">获取方式</label>
+                  <select id="update-mode" onchange="changeSourceMode('update')">
+                    <option value="auto">自动（直连遇到 403 时回退）</option>
+                    <option value="direct">仅直连</option>
+                    <option value="browser">仅浏览器</option>
+                    <option value="relay">仅私有中继</option>
+                    <option value="upload">上传订阅文件</option>
+                  </select>
+                </div>
+                <div class="form-group" id="update-upload" style="display:none;grid-column:1 / -1">
+                  <label for="update-file">Mihomo 配置或节点文件</label>
+                  <input type="file" id="update-file" accept=".yaml,.yml,.txt,text/plain,application/yaml">
+                  <p class="sync-hint">上传后沿用固定链接，保留已有上游地址。下次可再次上传，或改用在线获取。文件不含上游响应头，流量与到期信息可能缺失。ZIP 请到备份页导入。</p>
+                </div>
+                <div class="form-group" data-online="update">
+                  <label for="update-url">订阅地址</label>
+                  <input id="update-url" inputmode="url" autocapitalize="none" spellcheck="false" placeholder="https://…" autocomplete="off">
+                </div>
+                <div class="form-group" data-online="update">
+                  <label for="update-user-agent-select">客户端标识</label>
+                  <select id="update-user-agent-select" onchange="changeUserAgentMode('update')">
+                    <option value="clash-verge/v2.4.5">clash-verge/v2.4.5</option>
+                    <option value="clash.meta/1.19.20">clash.meta/1.19.20</option>
+                    <option value="SlClash clash-verge Platform/android">SlClash clash-verge Platform/android</option>
+                    <option value="__custom__">自定义</option>
+                  </select>
+                  <input id="update-user-agent-custom" maxlength="256" placeholder="输入自定义客户端标识" style="display:none;margin-top:8px">
+                </div>
+              </div>
+              <p class="sync-hint">固定标识用在订阅链接中。限 63 个字符，可用小写字母、数字和短横线，首尾不能是短横线。保存后不能修改。</p>
+              <div class="modal-actions"><button type="button" class="btn btn-outline" onclick="closeAdd()">取消</button>
+              <button id="update-save" type="submit" class="btn btn-primary">测试并添加</button></div>
+              <div id="update-status" class="status-msg" role="status"></div>
             </div>
-            <div class="form-group">
-              <label for="update-slug">固定标识</label>
-              <input id="update-slug" autocapitalize="none" spellcheck="false" maxlength="63" placeholder="例如 main" autocomplete="off">
-            </div>
-            <div class="form-group">
-              <label for="update-mode">获取方式</label>
-              <select id="update-mode" onchange="changeSourceMode('update')">
-                <option value="auto">自动（直连遇到 403 时回退）</option>
-                <option value="direct">仅直连</option>
-                <option value="browser">仅浏览器</option>
-                <option value="relay">仅私有中继</option>
-                <option value="upload">上传订阅文件</option>
-              </select>
-            </div>
-            <div class="form-group" id="update-upload" style="display:none;grid-column:1 / -1">
-              <label for="update-file">Mihomo 配置或节点文件</label>
-              <input type="file" id="update-file" accept=".yaml,.yml,.txt,text/plain,application/yaml">
-              <p class="sync-hint">上传后沿用固定链接，保留已有上游地址。下次可再次上传，或改用在线获取。文件不含上游响应头，流量与到期信息可能缺失。ZIP 请到备份页导入。</p>
-            </div>
-            <div class="form-group" data-online="update">
-              <label for="update-url">订阅地址</label>
-              <input id="update-url" inputmode="url" autocapitalize="none" spellcheck="false" placeholder="https://…" autocomplete="off">
-            </div>
-            <div class="form-group" data-online="update">
-              <label for="update-user-agent-select">客户端标识</label>
-              <select id="update-user-agent-select" onchange="changeUserAgentMode('update')">
-                <option value="clash-verge/v2.4.5">clash-verge/v2.4.5</option>
-                <option value="clash.meta/1.19.20">clash.meta/1.19.20</option>
-                <option value="SlClash clash-verge Platform/android">SlClash clash-verge Platform/android</option>
-                <option value="__custom__">自定义</option>
-              </select>
-              <input id="update-user-agent-custom" maxlength="256" placeholder="输入自定义客户端标识" style="display:none;margin-top:8px">
-            </div>
-          </div>
-            <p class="sync-hint">固定标识用在订阅链接中。限 63 个字符，可用小写字母、数字和短横线，首尾不能是短横线。保存后不能修改。</p>
-            <div class="modal-actions"><button type="button" class="btn btn-outline" onclick="closeAdd()">取消</button>
-            <button id="update-save" type="submit" class="btn btn-primary">测试并添加</button></div>
-            <div id="update-status" class="status-msg" role="status"></div>
           </form>
         </div>
       </div>

@@ -11,23 +11,25 @@ export const libraryHtml = `
       <div id="llm-add-panel" class="modal-overlay">
         <form class="modal" role="dialog" aria-modal="true" aria-labelledby="llm-add-title" onsubmit="event.preventDefault(); submitLlmAdd(this)">
           <div class="sheet-heading"><h3 id="llm-add-title">添加大模型密钥</h3><button type="button" class="icon-btn brief" aria-label="关闭" onclick="closeLlmAdd()">${svg("x")}</button></div>
-          <div class="form-group">
-            <label for="llm-add-name">名称</label>
-            <input id="llm-add-name" required maxlength="64" placeholder="例如 DeepSeek 工作账号" autocomplete="off">
-          </div>
-          <div class="form-group">
-            <label for="llm-add-slug">唯一标识</label>
-            <input id="llm-add-slug" required maxlength="63" autocapitalize="none" spellcheck="false" autocomplete="off" placeholder="deepseek-work" pattern="[a-z0-9]([a-z0-9\\-]*[a-z0-9])?" aria-describedby="llm-slug-help">
-            <p class="lib-hint" id="llm-slug-help">使用小写字母、数字或中间的短横线。保存后不可修改。</p>
-          </div>
-          <div class="form-group">
-            <label for="llm-add-key">API 密钥</label>
-            <input id="llm-add-key" required type="password" minlength="8" maxlength="512" autocomplete="new-password" placeholder="粘贴完整密钥">
-          </div>
-          <div id="llm-add-status" class="status-msg" role="status" aria-live="polite"></div>
-          <div class="lib-form-actions">
-            <button class="btn btn-outline" type="button" onclick="closeLlmAdd()">取消</button>
-            <button class="btn btn-primary" type="submit">保存并添加</button>
+          <div class="sheet-body">
+            <div class="form-group">
+              <label for="llm-add-name">名称</label>
+              <input id="llm-add-name" required maxlength="64" placeholder="例如 DeepSeek 工作账号" autocomplete="off">
+            </div>
+            <div class="form-group">
+              <label for="llm-add-slug">唯一标识</label>
+              <input id="llm-add-slug" required maxlength="63" autocapitalize="none" spellcheck="false" autocomplete="off" placeholder="deepseek-work" pattern="[a-z0-9]([a-z0-9\\-]*[a-z0-9])?" aria-describedby="llm-slug-help">
+              <p class="lib-hint" id="llm-slug-help">使用小写字母、数字或中间的短横线。保存后不可修改。</p>
+            </div>
+            <div class="form-group">
+              <label for="llm-add-key">API 密钥</label>
+              <input id="llm-add-key" required type="password" minlength="8" maxlength="512" autocomplete="new-password" placeholder="粘贴完整密钥">
+            </div>
+            <div id="llm-add-status" class="status-msg" role="status" aria-live="polite"></div>
+            <div class="lib-form-actions">
+              <button class="btn btn-outline" type="button" onclick="closeLlmAdd()">取消</button>
+              <button class="btn btn-primary" type="submit">保存并添加</button>
+            </div>
           </div>
         </form>
       </div>

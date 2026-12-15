@@ -307,6 +307,22 @@ describe("admin unified import UI", () => {
     expect(html).toContain("e.shiftKey");
   });
 
+  it("keeps the heading and close button outside the scroll area of both add forms", () => {
+    const html = getAdminHtml();
+    for (const [panel, field] of [
+      ["add-subscription-section", "update-name"],
+      ["llm-add-panel", "llm-add-name"],
+    ] as const) {
+      const form = html.split('id="' + panel + '"')[1]!.split("</form>")[0]!;
+      expect(form).toMatch(
+        /class="sheet-heading">.*aria-label="关闭".*<\/div>\s*<div class="sheet-body">/,
+      );
+      expect(form.indexOf('id="' + field + '"')).toBeGreaterThan(
+        form.indexOf('class="sheet-body"'),
+      );
+    }
+  });
+
   it("keeps focused fields above the phone keyboard without undoing a manual scroll", () => {
     const code = workspaceScript.slice(
       workspaceScript.indexOf("const smallScreen ="),
@@ -327,10 +343,12 @@ describe("admin unified import UI", () => {
       scrollTop: 0,
       getBoundingClientRect: () => ({ top: 32, bottom: 324, height: 292 }),
     };
+    const outer = { ...sheet };
     const panel = {
       style: { setProperty: vi.fn() },
       contains: () => true,
-      querySelector: () => sheet,
+      querySelector: (selector: string) =>
+        selector === ".sheet-body" ? sheet : outer,
     };
     new Function("document", "window", "requestAnimationFrame", code)(
       { querySelector: () => panel, activeElement: field },
@@ -347,14 +365,17 @@ describe("admin unified import UI", () => {
       "300px",
     );
     expect(sheet.scrollTop).toBeGreaterThanOrEqual(70);
+    // The title and close button live in the outer container.
+    expect(outer.scrollTop).toBe(0);
     sheet.scrollTop = 50;
     viewport.dispatchEvent(new Event("scroll"));
     frame.shift()!();
     expect(sheet.scrollTop).toBe(50);
-    top = 15;
+    top = 39;
     viewport.dispatchEvent(new Event("resize"));
     frame.shift()!();
     expect(sheet.scrollTop).toBeLessThan(50);
+    expect(outer.scrollTop).toBe(0);
     narrow.matches = false;
     sheet.scrollTop = 30;
     viewport.dispatchEvent(new Event("resize"));

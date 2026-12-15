@@ -978,6 +978,7 @@ dialog p {
 }
 .modal .form-grid,
 .modal > .form-group,
+.sheet-body > .form-group,
 .modal form > .form-group,
 .modal > input {
   margin-top: 20px;
@@ -1584,8 +1585,32 @@ textarea {
     padding: 18px var(--pad) calc(18px + env(safe-area-inset-bottom));
   }
   .modal .form-grid,
-  .modal > .form-group {
+  .modal > .form-group,
+  .sheet-body > .form-group {
     margin-top: 16px;
+  }
+  /* Keep the title and close control out of the keyboard's scroll area. */
+  #add-form,
+  #llm-add-panel .modal {
+    display: flex;
+    flex-direction: column;
+    overflow: clip;
+    padding: 0;
+  }
+  .modal > .sheet-heading:has(+ .sheet-body) {
+    flex: none;
+    padding: 10px var(--pad) 6px;
+    border-bottom: 1px solid var(--line);
+  }
+  .sheet-body {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scroll-padding-block: 36px 18px;
+    padding: 0 var(--pad) calc(18px + env(safe-area-inset-bottom));
+  }
+  .sheet-body .form-group {
+    scroll-margin-block: 8px;
   }
   .modal button,
   .modal .btn,
