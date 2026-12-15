@@ -263,9 +263,9 @@ function renderSubscriptionRows() {
         localDate(updated) +
         '</time></td>' +
         '<td class="action-cell"><div class="row-tools">' +
-        '<button data-sub="copy" aria-label="复制链接，选择 ' +
+        '<button data-sub="copy" aria-label="复制链接或下载配置，' +
         name +
-        ' 的客户端" aria-expanded="false" aria-controls="sub-menu">复制链接' +
+        '" aria-expanded="false" aria-controls="sub-menu">复制链接' +
         icon('chevron-down', 15) +
         '</button>' +
         '<button data-sub="update" ' +
@@ -276,7 +276,7 @@ function renderSubscriptionRows() {
         '<button data-sub="edit" ' +
         (busy ? 'disabled' : '') +
         '>编辑</button>' +
-        '<button data-sub="more" title="下载、历史版本与更多" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" aria-controls="sub-menu" aria-expanded="false" aria-label="' +
+        '<button data-sub="more" title="历史版本与移除订阅" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" aria-controls="sub-menu" aria-expanded="false" aria-label="' +
         name +
         ' 更多操作">' +
         icon('ellipsis', 20) +
@@ -317,22 +317,22 @@ function openMenu(btn, slug, links) {
   closeMenu();
   trigger = btn;
   btn.setAttribute('aria-expanded', 'true');
-  subMenu.setAttribute('aria-label', links ? '选择客户端' : '更多操作');
+  subMenu.setAttribute('aria-label', links ? '复制链接或下载配置' : '更多操作');
   const options = links
     ? [
         ['copy', 'copy', 'Clash', '完整配置 · 适用于 Mihomo'],
         ['shadowrocket', 'copy', 'Shadowrocket · 小火箭', '节点订阅试用 · 不含规则、DNS 和 hosts'],
+        ['provider', 'network', '复制 Provider 节点链接'],
+        ['download', 'download', '下载完整配置'],
       ]
     : [
-        ['provider', 'network', '复制 Clash 节点链接', '供已有配置中的 Provider 使用'],
-        ['download', 'download', '下载完整配置'],
         ['history', 'history', '历史版本'],
         ...(pending.has(slug) ? [] : [['delete', 'trash-2', '移除订阅']]),
       ];
   subMenu.innerHTML = options
     .map(
       ([key, glyph, label, note]) =>
-        (key === 'delete' ? '<hr>' : '') +
+        (key === 'provider' || key === 'delete' ? '<hr>' : '') +
         '<button data-action="' +
         key +
         '" class="' +

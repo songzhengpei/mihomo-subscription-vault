@@ -29,8 +29,8 @@ export function getAdminHtml(): string {
     ${landscape}
     <div class="auth-box">
       <h1>${brand}</h1>
-      <h2>登录</h2>
-      <form id="auth-form" onsubmit="doAuth(event)">
+      <h2 id="auth-title">账号登录</h2>
+      <form id="auth-form" aria-labelledby="auth-title" onsubmit="doAuth(event)">
         <div class="auth-field">
           <label class="sr" for="username-input">用户名</label>
           <input type="text" id="username-input" name="username" placeholder="请输入用户名" autocomplete="username" autofocus required>

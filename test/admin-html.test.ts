@@ -125,7 +125,8 @@ describe("admin unified import UI", () => {
     expect(html).toContain("显示密码");
     expect(html).toContain("收藏馆</span></h1>");
     expect(html).toContain("<title>收藏馆</title>");
-    expect(html).toContain("<h2>登录</h2>");
+    expect(html).toContain('<h2 id="auth-title">账号登录</h2>');
+    expect(html).toContain('id="auth-form" aria-labelledby="auth-title"');
     expect(html).toContain('placeholder="请输入用户名"');
     expect(html).toContain('placeholder="请输入密码"');
     expect(html).not.toContain("登录状态最长保留");
@@ -157,7 +158,7 @@ describe("admin unified import UI", () => {
 
     expect(html).toContain("拖动排序");
     expect(html).toContain("/api/providers/order");
-    expect(html).toContain("复制链接，选择");
+    expect(html).toContain("复制链接或下载配置");
     expect(html).toContain("完整配置 · 适用于 Mihomo");
     expect(html).toContain("Shadowrocket · 小火箭");
     expect(html).toContain("节点订阅试用 · 不含规则、DNS 和 hosts");
@@ -167,7 +168,7 @@ describe("admin unified import UI", () => {
     );
     expect(html).toContain("<span>订阅链接</span>");
     expect(html).not.toContain("<span>Clash / 小火箭</span>");
-    expect(html).toContain("复制 Clash 节点链接");
+    expect(html).toContain("复制 Provider 节点链接");
     expect(html).toContain("顺序已保存");
     expect(html).toContain("touchstart");
     expect(html).toContain(
@@ -184,7 +185,7 @@ describe("admin unified import UI", () => {
     expect(html).toContain('class="register"');
   });
 
-  it("offers an equal client choice before copying and keeps additional downloads in more", () => {
+  it("groups links and downloads together and limits more to history and removal", () => {
     const html = getAdminHtml();
     for (const key of ["copy", "update", "edit", "more"])
       expect(html).toContain('data-sub="' + key + '"');
@@ -204,12 +205,20 @@ describe("admin unified import UI", () => {
       workspaceScript.indexOf("const options = links"),
       workspaceScript.indexOf("subMenu.innerHTML = options"),
     );
-    const [clients, other] = options.split(/\]\s*:\s*\[/);
-    expect(clients).toContain("'Clash'");
-    expect(clients).toContain("'Shadowrocket · 小火箭'");
-    expect(clients).not.toMatch(/provider|download/);
-    expect(other).toContain("'provider'");
-    expect(other).toContain("'download'");
+    const menu = new Function(
+      "links",
+      "pending",
+      "slug",
+      options + ";return options.map(item => item[0]);",
+    );
+    expect(menu(true, new Set(), "main")).toEqual([
+      "copy",
+      "shadowrocket",
+      "provider",
+      "download",
+    ]);
+    expect(menu(false, new Set(), "main")).toEqual(["history", "delete"]);
+    expect(menu(false, new Set(["main"]), "main")).toEqual(["history"]);
     expect(html).toContain("下载完整配置");
     expect(html).toContain("手动复制链接");
     expect(html).not.toContain("上移一位");

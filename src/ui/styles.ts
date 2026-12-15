@@ -766,6 +766,12 @@ dt {
   line-height: 1.4;
   font-weight: 600;
 }
+.sub-menu.client-options hr ~ button {
+  font-size: 14px;
+  font-weight: 500;
+  padding-block: 10px;
+  min-height: 44px;
+}
 .sub-menu.client-options .icon {
   color: var(--muted);
 }
@@ -1072,36 +1078,22 @@ textarea {
 .auth-box {
   width: min(358px, 100% - 56px);
 }
-.auth-box h1,
-.auth-box h2 {
+.auth-box h1 {
   text-align: center;
+  line-height: 1;
 }
 .auth-box h1 .wordmark {
   font-size: 36px;
   gap: 14px;
   letter-spacing: 0.035em;
 }
-.auth-box h1 {
-  line-height: 1;
-}
 .auth-box h2 {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 14px;
-  font-size: 17px;
-  letter-spacing: 0.15em;
-  text-indent: 0.15em;
-  font-weight: 500;
-  color: var(--sub);
-  margin: 21px 0 34px;
-}
-.auth-box h2::before,
-.auth-box h2::after {
-  content: '';
-  height: 1px;
-  width: 36px;
-  background: color-mix(in srgb, var(--muted) 45%, transparent);
+  text-align: left;
+  font-size: 18px;
+  line-height: 1.4;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  margin: clamp(28px, 5svh, 42px) 0 15px;
 }
 .auth-field + .auth-field {
   margin-top: 16px;
