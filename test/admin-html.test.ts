@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { getAdminHtml } from "../src/ui/admin-html.ts";
+import { workspaceScript } from "../src/ui/workspace-client.ts";
 
 describe("admin unified import UI", () => {
   it("emits syntactically valid inline JavaScript", () => {
@@ -30,7 +31,7 @@ describe("admin unified import UI", () => {
   it("requires confirmation and renders success, errors, and partial commits", () => {
     const html = getAdminHtml();
 
-    expect(html).toContain("confirm('确认导入“'");
+    expect(html).toContain("ask('导入订阅备份','确认导入“'");
     expect(html).toContain("result.data?.providers");
     expect(html).toContain("result.data?.committedProviders");
     expect(html).toContain("部分订阅已提交，随后发生并发冲突");
@@ -52,7 +53,7 @@ describe("admin unified import UI", () => {
   it("exposes unified export and WebDAV sync without the obsolete R2 export", () => {
     const html = getAdminHtml();
 
-    expect(html).toContain("导出通用母包");
+    expect(html).toContain("下载订阅 ZIP");
     expect(html).toContain("/api/unified-export");
     expect(html).toContain("WebDAV 同步");
     expect(html).toContain("/api/webdav/push");
@@ -67,33 +68,38 @@ describe("admin unified import UI", () => {
     expect(html).not.toContain("无需维护主配置");
   });
 
-  it("keeps history actions local and backup cards concise", () => {
-    const html = getAdminHtml();
-    const backup = html.slice(
-      html.indexOf('id="tab-backup"'),
-      html.indexOf("<!-- Add subscription"),
+  it("connects each navigation control to a unique panel and uses the same navigation on narrow screens", () => {
+    const html = getAdminHtml().split("<script>")[0]!;
+    const ids = Array.from(html.matchAll(/\sid="([^"]+)"/g), (m) => m[1]);
+    expect(new Set(ids).size).toBe(ids.length);
+    const tabs = Array.from(html.matchAll(/data-tab="(\w+)"/g), (m) => m[1]);
+    expect(tabs).toEqual(["list", "llm", "backup", "activity"]);
+    expect(ids).toContain("tab-history");
+    expect(html).toMatch(
+      /class="wordmark">\s*<svg[^>]*aria-hidden="true"[\s\S]*?<\/svg>\s*保管库/,
     );
+    expect(html).not.toContain("使用指南");
+    for (const tab of tabs) expect(ids).toContain("tab-" + tab);
+    for (const match of html.matchAll(
+      /\s(?:for|aria-controls|aria-labelledby|aria-describedby)="([^"]+)"/g,
+    )) {
+      for (const ref of match[1]!.split(" "))
+        expect(ids.includes(ref), ref).toBe(true);
+    }
+  });
 
-    expect(html).toContain("下载完整配置");
-    expect(html).toContain(
-      "cachedHistoryEntries = cachedHistoryEntries.filter",
+  it("keeps uploads, cloud sync, and historical rollbacks separate", () => {
+    const html = getAdminHtml();
+    const local = html.slice(
+      html.indexOf("async function doUnifiedImport"),
+      html.indexOf("const ESC_MAP"),
     );
-    expect(html).toContain("loadHistory({ silent: true })");
-    expect(backup.indexOf("WebDAV 同步")).toBeLessThan(
-      backup.indexOf("本地同步"),
-    );
-    // Export and import share one card, split into two labelled directions.
-    expect(backup).toContain("从云端导出");
-    expect(backup).toContain(
-      "导出可与 SlClash 互导的订阅 ZIP。恢复到云端仍需原 R2 中的版本原文，请另备份存储桶。",
-    );
-    expect(backup).toContain("从本地导入");
-    expect(backup).toContain(
-      "选一个 ZIP 校验后写入云端，会创建可回滚的新版本。",
-    );
-    expect(backup.indexOf("导出通用母包")).toBeLessThan(
-      backup.indexOf("验证并导入"),
-    );
+    expect(local).toContain("导入订阅备份");
+    expect(local).toContain("'确认导入'");
+    expect(local).not.toContain("恢复版本");
+    expect(html).toContain("ask('恢复历史版本'");
+    expect(html).toContain("ask('推送到 WebDAV'");
+    expect(html).toContain("renderVersionDetails(entry)");
   });
 
   it("updates provider views without replacing them with a loading screen", () => {
@@ -123,6 +129,22 @@ describe("admin unified import UI", () => {
     expect(html).not.toContain("admin_token");
   });
 
+  it("shows the slug once in its own column and keeps source filtering", () => {
+    expect(workspaceScript).toContain(
+      "<th>订阅名称</th><th>Slug</th><th>节点数</th>",
+    );
+    expect(workspaceScript).toMatch(
+      /class="slug-cell"[^>]*>'\s*\+\s*slug\s*\+/,
+    );
+    const list = workspaceScript.slice(
+      workspaceScript.indexOf("function filterSubscriptions()"),
+      workspaceScript.indexOf("function clearSearch()"),
+    );
+    expect(list).not.toContain("</b><small>");
+    expect(workspaceScript).not.toContain("mode-cell");
+    expect(workspaceScript).toContain("sourceMode(p) === mode");
+  });
+
   it("supports ordered subscriptions and the final copy wording", () => {
     const html = getAdminHtml();
 
@@ -130,9 +152,9 @@ describe("admin unified import UI", () => {
     expect(html).toContain("/api/providers/order");
     // The everyday action is the primary button; the long description moved to
     // the title attribute so it is still discoverable.
-    expect(html).toContain(">复制完整配置</button>");
-    expect(html).toContain("复制完整配置链接（Clash / Shadowrocket 通用配置）");
-    expect(html).toContain("复制 Provider 链接（mihomo proxy-providers 用）");
+    expect(html).toContain("复制链接<span");
+    expect(html).toContain("Clash / Shadowrocket（小火箭）完整配置链接");
+    expect(html).toContain("复制 Clash 节点链接");
     expect(html).toContain("顺序已保存");
     expect(html).toContain("touchstart");
     expect(html).toContain(
@@ -143,72 +165,35 @@ describe("admin unified import UI", () => {
     );
     expect(html).toContain("target.parentElement.insertBefore");
     expect(html).toContain("window.matchMedia('(pointer: fine)').matches");
-    expect(html).toContain("max-width: 1200px");
-    expect(html).toContain("padding: 24px 32px");
     // Touch reordering is armed by a long press on the row itself, so a plain
     // swipe still scrolls; the desktop drag handle stays as the visible grip.
     expect(html).toContain("TOUCH_HOLD_MS");
-    expect(html).toContain("drag-handle");
-    expect(html).toContain(".table .order-cell { display: none; }");
-    expect(html).toContain(
-      "#history-list .btn-group { justify-content: flex-end; }",
-    );
+    expect(html).toContain('class="grip"');
     expect(html).toContain("elementFromPoint");
-    expect(html).toContain("subscription-card");
-    expect(html).not.toContain("width: fit-content");
+    expect(html).toContain('class="register"');
   });
 
-  it("keeps row actions inline with one primary action per row", () => {
+  it("offers copy and update directly, with distinct link choices and secondary actions", () => {
     const html = getAdminHtml();
-
-    // No overflow menu: every action stays one click away.
-    expect(html).not.toContain("overflow-menu");
-    // Destructive actions are no longer the loudest thing in the row.
-    expect(html).not.toContain("btn btn-danger btn-sm");
-    const providers = html.slice(
-      html.indexOf("function renderProviders"),
-      html.indexOf("function bindProviderSorting"),
-    );
-    expect(providers.match(/btn-primary/g)).toHaveLength(1);
-    const keys = html.slice(
-      html.indexOf("function renderLlmKeys"),
-      html.indexOf("async function loadLlmKeys"),
-    );
-    expect(keys.match(/btn-primary/g)).toHaveLength(1);
+    for (const key of ["copy", "links", "update", "more"])
+      expect(html).toContain('data-sub="' + key + '"');
+    expect(html).toContain("复制完整配置链接");
+    expect(html).toContain("下载完整配置");
+    expect(html).toContain("手动复制链接");
+    expect(html).toContain("上移一位");
+    expect(html).toContain("下移一位");
+    expect(html).toContain('id="find-value"');
+    expect(html).toContain('id="sub-filter"');
   });
 
-  it("scrolls wide tables sideways on narrow screens instead of squeezing them", () => {
+  it("supports keyboard navigation and keeps modal focus inside the active dialog", () => {
     const html = getAdminHtml();
-
-    // Phone widths keep the real table and scroll it: no synthetic labels, no
-    // card stacking, and no squeezing of the name column.
-    expect(html).toContain("#providers-list > table,");
-    expect(html).toContain("#history-list > table,");
-    expect(html).toContain(
-      "#llm-keys-list > table { min-width: max-content; }",
-    );
-    expect(html).toContain(
-      "#providers-list, #history-list { overflow-x: auto; }",
-    );
-    // Fields share a row instead of one full-width input per line.
-    expect(html).toContain(".form-grid {");
-    expect(html).toContain(
-      "grid-template-columns: repeat(auto-fit, minmax(200px, 1fr))",
-    );
-  });
-
-  it("gives the leftover table width to the data columns, not the buttons", () => {
-    const html = getAdminHtml();
-    const desktop = html.slice(
-      html.indexOf("@media (min-width: 641px)"),
-      html.indexOf("/* Forms lay their fields"),
-    );
-
-    // Only the action column shrinks to its content, so the buttons keep their
-    // own spacing while every data column shares the remaining width.
-    expect(desktop).toContain("td:last-child");
-    expect(desktop).toContain("{ width: 1%; white-space: nowrap; }");
-    expect(desktop).not.toContain("td:not(:last-child)");
+    expect(html).toContain('id="confirm-dialog"');
+    expect(html).toContain("Escape");
+    expect(html).toContain("ArrowDown");
+    expect(html).toContain("aria-modal");
+    expect(html).toContain("previous.focus(");
+    expect(html).toContain("e.shiftKey");
   });
 
   it("uses the shared User-Agent presets without exposing slug in edit", () => {
@@ -227,6 +212,74 @@ describe("admin unified import UI", () => {
   });
 });
 
+describe("global search", () => {
+  function searchFixture() {
+    const click = vi.fn();
+    const input = { value: "" };
+    const results = {
+      innerHTML: "",
+      addEventListener: vi.fn(),
+      querySelector: () => ({ click }),
+    };
+    const doc = { addEventListener: vi.fn() };
+    const script = workspaceScript.slice(
+      workspaceScript.indexOf("let searching"),
+    );
+    const find = new Function(
+      "document",
+      "byId",
+      "cachedProviders",
+      "llmKeys",
+      "esc",
+      "icon",
+      "const providersLoaded=true,llmLoaded=true;" +
+        script +
+        "\nreturn findItems;",
+    )(
+      doc,
+      (id: string) => (id === "find-value" ? input : results),
+      [{ name: "示例订阅", slug: "main", sourceUrl: "https://hidden.invalid" }],
+      [{ name: "Demo Model", slug: "my-key", hint: { last4: "1234" } }],
+      String,
+      () => "",
+    );
+    const search = (value: string) => {
+      input.value = value;
+      find();
+      return results.innerHTML;
+    };
+    return {
+      search,
+      input,
+      click,
+      keydown: doc.addEventListener.mock.calls[0]![1],
+    };
+  }
+
+  it("matches names and identifiers only, without exposing URL or key hints", () => {
+    const { search } = searchFixture();
+    expect(search("示例")).toContain('data-found="main"');
+    expect(search("MAIN")).toContain('data-type="list"');
+    expect(search("demo")).toContain('data-found="my-key"');
+    expect(search("my-key")).toContain('data-type="llm"');
+    for (const hidden of ["hidden.invalid", "1234"]) {
+      expect(search("")).not.toContain(hidden);
+      expect(search(hidden)).toContain("没有匹配");
+    }
+  });
+
+  it("lets IME composition finish and consumes Enter before returning focus", () => {
+    const { input, click, keydown } = searchFixture();
+    const event = { key: "Enter", target: input, preventDefault: vi.fn() };
+    keydown({ ...event, isComposing: true });
+    expect(click).not.toHaveBeenCalled();
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    keydown(event);
+    expect(click).toHaveBeenCalledTimes(1);
+    expect(event.preventDefault).toHaveBeenCalledBefore(click);
+  });
+});
+
 describe("admin LLM credential UI", () => {
   it("adds a separate tab without disturbing the subscription table", () => {
     const html = getAdminHtml();
@@ -238,218 +291,38 @@ describe("admin LLM credential UI", () => {
     expect(html).toContain('id="llm-modal"');
     expect(html).toContain('id="llm-store-note"');
     // The subscription list keeps its own markup and tab.
-    expect(html).toContain("subscription-card");
+    expect(html).toContain('class="register"');
     expect(html).toContain('data-tab="list"');
   });
 
-  it("orders the credential tab directly after the subscription list", () => {
+  it("collects only a name, identifier and secret, with a separate explicit add action", () => {
     const html = getAdminHtml();
-    const tabs = html.slice(
-      html.indexOf('<div class="tabs">'),
-      html.indexOf("</div>", html.indexOf('<div class="tabs">')),
-    );
-
-    expect(tabs.indexOf('data-tab="list"')).toBeGreaterThan(-1);
-    expect(tabs.indexOf('data-tab="llm"')).toBeGreaterThan(
-      tabs.indexOf('data-tab="list"'),
-    );
-    expect(tabs.indexOf('data-tab="llm"')).toBeLessThan(
-      tabs.indexOf('data-tab="history"'),
-    );
-    expect(tabs.indexOf('data-tab="llm"')).toBeLessThan(
-      tabs.indexOf('data-tab="backup"'),
-    );
-    // 大模型密钥 tab content is placed right after the subscription list pane.
-    expect(html.indexOf('id="tab-llm"')).toBeGreaterThan(
-      html.indexOf('id="tab-list"'),
-    );
-    expect(html.indexOf('id="tab-llm"')).toBeLessThan(
-      html.indexOf('id="tab-history"'),
-    );
+    const form = html
+      .slice(html.indexOf('id="llm-add-panel"'))
+      .split("</form>")[0]!;
+    expect(form.match(/<input /g)).toHaveLength(3);
+    expect(form).toContain('id="llm-add-name"');
+    expect(form).toContain('id="llm-add-slug"');
+    expect(form).toContain('id="llm-add-key" required type="password"');
+    expect(html).toContain('id="llm-add-trigger"');
   });
 
-  it("keeps the credential form down to name, slug and API key", () => {
+  it("drops transient data and results on logout", () => {
     const html = getAdminHtml();
-    const pane = html.slice(
-      html.indexOf('id="tab-llm"'),
-      html.indexOf('id="tab-history"'),
+    const reset = html.slice(
+      html.indexOf("function showAuthScreen"),
+      html.indexOf("function togglePassword"),
     );
-
-    // Mirrors the 添加订阅 panel: same title + card + form markup.
-    expect(pane).toContain('<div class="section-title">添加大模型密钥</div>');
-    expect(pane).toContain('class="form-group"');
-    expect(pane).toContain('id="llm-add-name"');
-    expect(pane).toContain('id="llm-add-slug"');
-    expect(pane).toContain('id="llm-add-key"');
-    expect(pane).toContain(">保存并添加</button>");
-    expect(pane).toContain('<div class="card-header">');
-    expect(pane).toContain('id="llm-keys-list"');
-    // The removed fields must not come back.
-    expect(pane).not.toContain("平台标识");
-    expect(pane).not.toContain("Base URL");
-    expect(pane).not.toContain("llm-add-provider");
-    expect(pane).not.toContain("llm-add-models");
-    // Subscription add panel lives in the list tab, not here.
-    expect(pane).not.toContain('id="add-subscription-section"');
-  });
-
-  it("keeps each add form visible inside its own tab", () => {
-    const html = getAdminHtml();
-    const listPane = html.slice(
-      html.indexOf('id="tab-list"'),
-      html.indexOf('id="tab-llm"'),
-    );
-
-    // The list tab owns its own add form — it used to sit outside the tab panes
-    // and therefore showed up under 历史版本 and 导入与导出 too. It stays expanded
-    // (no <details>), so the inputs are one glance away.
-    expect(listPane).toContain('id="add-subscription-section"');
-    expect(listPane).toContain('<div class="section-title">添加订阅</div>');
-    expect(listPane).toContain('id="update-url"');
-    expect(listPane).toContain('id="update-user-agent-select"');
-    expect(listPane).not.toContain("<summary>");
-    expect(listPane).not.toContain("add-panel");
-    // Nothing outside the tab panes renders add forms any more.
-    const afterTabs = html.slice(html.indexOf('id="tab-backup"'));
-    expect(afterTabs).not.toContain('id="add-subscription-section"');
-    expect(afterTabs).not.toContain('id="llm-add-panel"');
-  });
-
-  it("centres the header title and subtitle", () => {
-    const html = getAdminHtml();
-    const header = html.slice(
-      html.indexOf("<header>"),
-      html.indexOf("</header>"),
-    );
-
-    expect(header).toContain('class="topbar-title"');
-    expect(header).toContain("退出登录");
-    // Big centred title over its subtitle, the way the original page looked.
-    expect(header).toContain('class="subtitle">Mihomo Subscription Vault — ');
-    expect(html).toContain("flex-direction: column;");
-    expect(html).toContain(".topbar-logout {");
-    // The logout control is taken out of the centred flow instead of adding a row.
-    expect(html).toContain(".topbar-logout {");
-    expect(html).toContain("position: absolute;");
-  });
-
-  it("lays the backup tab out in two columns", () => {
-    const html = getAdminHtml();
-
-    expect(html).toContain(".backup-grid {");
-    expect(html).toContain("grid-template-columns: 1.15fr 1fr;");
-    expect(html).toContain('class="backup-col"');
-    // Local export and import share one card instead of two stacked ones.
-    const backup = html.slice(
-      html.indexOf('id="tab-backup"'),
-      html.indexOf("<!-- Add subscription panel"),
-    );
-    expect(backup.match(/card-title/g)).toHaveLength(2);
-    expect(backup).toContain("本地同步");
-    expect(backup).toContain("doUnifiedExport()");
-    expect(backup).toContain("doUnifiedImport()");
-    expect(backup).toContain('class="backup-actions"');
-    // Address + remote path on the first row, username + password on the second.
-    expect(backup).toContain('class="form-grid webdav-fields"');
-    expect(html).toContain(
-      ".webdav-fields { grid-template-columns: 1fr 1fr; }",
-    );
-    expect(backup.indexOf('id="webdav-url"')).toBeLessThan(
-      backup.indexOf('id="webdav-remote-path"'),
-    );
-    expect(backup.indexOf('id="webdav-remote-path"')).toBeLessThan(
-      backup.indexOf('id="webdav-username"'),
-    );
-    expect(backup.indexOf('id="webdav-username"')).toBeLessThan(
-      backup.indexOf('id="webdav-password"'),
-    );
-    // 保存配置 leads as the only blue button; the three behind it stay quiet
-    // outlines.
-    const webdavActions = backup.slice(
-      backup.indexOf('class="webdav-actions"'),
-      backup.indexOf('id="webdav-status"'),
-    );
-    expect(
-      webdavActions.indexOf(
-        'class="btn btn-primary" onclick="saveWebDAVConfig()"',
-      ),
-    ).toBeLessThan(webdavActions.indexOf('class="btn btn-outline"'));
-    expect(backup.indexOf("saveWebDAVConfig()")).toBeLessThan(
-      backup.indexOf("testWebDAV()"),
-    );
-    expect(webdavActions.match(/btn-primary/g)).toHaveLength(1);
-    expect(webdavActions.match(/btn-outline/g)).toHaveLength(3);
-    // Export and import stay short: they must never span the whole card.
-    expect(html).toContain("justify-items: start;");
-    expect(html).not.toContain(".backup-actions > .btn { width: 100%; }");
-    // 验证并导入 is the card's second blue action, so it is not an outline.
-    expect(backup).toContain(
-      'class="btn btn-primary" onclick="doUnifiedImport()"',
-    );
-    // Import is disabled until a ZIP is actually chosen, and the dashed drop zone
-    // is a real drop target rather than decoration.
-    expect(backup).toContain(
-      'class="btn btn-primary" onclick="doUnifiedImport()" disabled',
-    );
-    expect(backup).toContain('<label id="import-drop" class="file-drop"');
-    expect(html).toContain("syncImportPick()");
-    expect(html).toContain("addEventListener('drop'");
-    expect(html).toContain("bindImportDrop()");
-    // Phone widths keep the WebDAV button grid even.
-    expect(html).toContain(
-      ".webdav-actions { display: grid; grid-template-columns: 1fr 1fr; }",
-    );
-  });
-
-  it("keeps the phone lists as scrolling tables, not cards", () => {
-    const html = getAdminHtml();
-
-    // The stacked-card experiment is gone: no role classes, no synthetic labels.
-    expect(html).not.toContain("table-stack");
-    expect(html).not.toContain("data-label");
-    expect(html).not.toContain("cell-primary");
-    expect(html).not.toContain(".cell-actions");
-    expect(html).toContain('class="table"');
-  });
-
-  it("tightens the phone chrome: centred logout and a single-row tab strip", () => {
-    const html = getAdminHtml();
-
-    // Logout drops out of the corner and is centred under the title block.
-    expect(html).toContain("position: static;");
-    expect(html).toContain("margin-top: 12px;");
-    // Four equal columns keep every tab on one line, even at 375px.
-    expect(html).toContain("grid-template-columns: repeat(4, 1fr);");
-    // The short labels are what make that fit.
-    expect(html).toContain('data-tab="llm">API Key</button>');
-    expect(html).toContain('data-tab="backup">导入导出</button>');
-    expect(html).not.toContain("导入与导出</button>");
-    // The phone action buttons match the local-sync buttons in size.
-    expect(html).toContain(
-      ".webdav-actions .btn { width: 100%; padding: 10px 10px; white-space: nowrap; }",
-    );
-  });
-
-  it("mirrors the subscription table's mobile horizontal scroll", () => {
-    const html = getAdminHtml();
-
-    // The subscription list scrolls sideways inside its card; the credential
-    // list must use the exact same three rules or the columns get squeezed.
-    expect(html).toContain(
-      "#providers-list, #history-list { overflow-x: auto; }",
-    );
-    expect(html).toContain("#llm-keys-list { overflow-x: auto; }");
-    expect(html).toContain(
-      "#providers-list .btn, #history-list .btn { white-space: nowrap; }",
-    );
-    expect(html).toContain("#llm-keys-list .btn { white-space: nowrap; }");
-    expect(html).toContain("#llm-keys-list th:last-child,");
-    expect(html).toContain(
-      "#llm-keys-list td:last-child { text-align: right; }",
-    );
-    expect(html).toContain(
-      "#llm-keys-list .btn-group { justify-content: flex-end; }",
-    );
+    for (const part of [
+      "sessionGeneration++",
+      "pending.clear()",
+      "resetActivity()",
+      "llmKeys=[]",
+      "pendingImportFile=null",
+      "dismissModal",
+      "webdav-password",
+    ])
+      expect(reset).toContain(part);
   });
 
   it("keeps the sealed credential rules in the inline script", () => {
@@ -457,7 +330,7 @@ describe("admin LLM credential UI", () => {
 
     expect(html).toContain("'/api/llm/keys'");
     expect(html).toContain("navigator.clipboard");
-    expect(html).toContain("confirm('确认删除“'");
+    expect(html).toContain("ask('确认删除','确认删除“'");
     expect(html).not.toContain("localStorage");
     expect(html).not.toContain("Authorization");
     expect(html).not.toContain("sessionStorage");
@@ -487,7 +360,7 @@ describe("admin LLM credential UI", () => {
     );
 
     expect(modal).toContain('id="llm-view-title"');
-    expect(modal).toContain('class="modal-subtitle">API Key<');
+    expect(modal).toContain('class="modal-subtitle">API 密钥<');
     expect(modal).toContain('id="llm-view-secret"');
     expect(modal).toContain('onclick="copyLlmPlain()"');
     expect(modal).toContain('onclick="closeLlmView()"');
@@ -502,12 +375,12 @@ describe("admin LLM credential UI", () => {
 
     // Row action opens the viewer; naming matches what it does.
     expect(html).toContain("openLlmView(");
-    expect(html).toContain(">查看/复制</button>");
+    expect(html).toContain("查看与复制</button>");
     expect(html).not.toContain("查看并复制");
     expect(html).not.toContain("copyLlmKey");
   });
 
-  it("verifies the session before revealing the shell, then prefetches", () => {
+  it("verifies the session before revealing the shell, then loads secondary data on demand", () => {
     const html = getAdminHtml();
     const check = html.slice(
       html.indexOf("async function checkSession"),
@@ -520,17 +393,19 @@ describe("admin LLM credential UI", () => {
       check.indexOf("showMainScreen()"),
     );
     expect(check).toContain("showLoadingPlaceholders()");
-    expect(check).toContain("await loadAllViews()");
+    expect(check).toContain("openInitialPage()");
 
-    // One up-front pass fills every tab so switching is instant.
+    // Keep credential metadata, history and WebDAV settings out of the default visit.
     const all = html.slice(
-      html.indexOf("async function loadAllViews"),
+      html.indexOf("function openInitialPage"),
       html.indexOf("async function checkSession"),
     );
-    expect(all).toContain("loadProviders()");
-    expect(all).toContain("loadLlmKeys({ silent: true })");
-    expect(all).toContain("loadHistory({ silent: true })");
-    expect(all).toContain("loadWebDAVConfig()");
+    expect(all).toContain("goTab(");
+    expect(html).toMatch(
+      /name === 'list' && !providersLoaded\)\s*loadProviders\(/,
+    );
+    expect(all).not.toMatch(/loadLlmKeys|loadHistory|loadWebDAVConfig/);
+    expect(html).toContain("name === 'llm' && !llmLoaded");
     expect(html).toContain("function showLoadingPlaceholders()");
     expect(html).toContain("加载中...");
   });
@@ -560,25 +435,27 @@ describe("admin LLM credential UI", () => {
     expect(remove).not.toContain("loadLlmKeys({ silent: true })");
   });
 
-  it("reflects subscription updates locally too", () => {
+  it("routes edit, upload, add and quick refresh through one recorded operation", () => {
     const html = getAdminHtml();
-    expect(html).toContain("function upsertProviderLocal");
-
-    const quiet = html.slice(
+    const update = html.slice(
+      html.indexOf("async function runUpdate"),
       html.indexOf("async function quickUpdate"),
-      html.indexOf("// --- Copy links ---"),
     );
-    expect(quiet).toContain("upsertProviderLocal");
-
-    const form = html.slice(
-      html.indexOf("async function doUpdate"),
-      html.indexOf("// --- History ---"),
-    );
-    expect(form).toContain("upsertProviderLocal");
-
-    // The reconcile still runs, just without blocking the render.
-    expect(quiet).toContain("loadProviders({ silent: true })");
-    expect(form).toContain("loadProviders({ silent: true })");
+    for (const action of [
+      "pending.has(",
+      "startUpdate(",
+      "publishSubscription(",
+      "finishUpdate(",
+      "upsertProviderLocal(",
+      "loadProviders(",
+      "pending.delete(",
+    ])
+      expect(update).toContain(action);
+    expect(html).toMatch(/runUpdate\(\s*'quick',\s*slug/);
+    expect(html).toMatch(/submitProvider\('edit',/);
+    expect(html).toMatch(/submitProvider\('update',/);
+    expect(html).toContain("application/octet-stream");
+    expect(html).toContain("X-Vault-Name");
   });
 
   it("inserts the new credential before the server confirms, and rolls back", () => {
@@ -640,6 +517,54 @@ describe("admin LLM credential UI", () => {
     expect(block).not.toContain("+ llmViewSecret");
   });
 
+  it("ignores late reveal results even when the same key has been reopened", async () => {
+    const html = getAdminHtml();
+    const script = html.slice(
+      html.indexOf("let llmViewSlug"),
+      html.indexOf("async function removeLlmKey"),
+    );
+    const createElement = () => ({
+      textContent: "",
+      disabled: false,
+      classList: { add: vi.fn(), remove: vi.fn() },
+    });
+    const nodes = new Map<string, ReturnType<typeof createElement>>();
+    const byId = (id: string) => {
+      if (!nodes.has(id)) nodes.set(id, createElement());
+      return nodes.get(id)!;
+    };
+    let complete!: (data: unknown) => void;
+    const first = new Promise((resolve) => {
+      complete = resolve;
+    });
+    const api = vi
+      .fn()
+      .mockReturnValueOnce(first)
+      .mockResolvedValueOnce({ ok: true, data: { apiKey: "second" } });
+    const view = new Function(
+      "api",
+      "byId",
+      "document",
+      "const loggedIn=true,llmKeys=[];" +
+        script +
+        ";return {openLlmView,closeLlmView,copyLlmPlain,read:()=>llmViewSecret}",
+    )(api, byId, { getElementById: byId });
+    const pending = view.openLlmView("sample");
+    expect(byId("llm-copy").disabled).toBe(true);
+    await view.copyLlmPlain();
+    expect(api).toHaveBeenCalledTimes(1);
+    view.closeLlmView();
+    await view.openLlmView("sample");
+    complete({ ok: true, data: { apiKey: "first" } });
+    await pending;
+    expect(view.read()).toBe("second");
+    expect(byId("llm-view-secret").textContent).toBe("second");
+    expect(byId("llm-copy").disabled).toBe(false);
+    view.closeLlmView();
+    expect(view.read()).toBeNull();
+    expect(byId("llm-view-secret").textContent).toBe("");
+  });
+
   it("drops the plaintext when the viewer closes", () => {
     const html = getAdminHtml();
     const closeStart = html.indexOf("function closeLlmView");
@@ -661,9 +586,5 @@ describe("admin LLM credential UI", () => {
     expect(html).toContain("overflow-wrap: anywhere;");
     expect(html).toContain("user-select: all;");
     expect(html).toContain(".modal-sm {");
-    // Modal action row must be able to wrap on small screens.
-    expect(html).toContain(
-      "justify-content:flex-end;margin-top:14px;flex-wrap:wrap",
-    );
   });
 });

@@ -1,3 +1,4 @@
+import { brand, theme } from "../ui/identity.ts";
 import type { Env } from "../types.ts";
 import {
   createInstanceConfiguration,
@@ -35,22 +36,36 @@ function setupPageResponse(secretAvailable: boolean): Response {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>初始化 · Mihomo Subscription Vault</title>
+  <title>初始化 · 保管库</title>
   <style>
-    :root{color-scheme:light;--bg:#f4f7fb;--card:#fff;--text:#172033;--muted:#64748b;--line:#dbe3ef;--primary:#2563eb;--danger:#b91c1c}
-    *{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:linear-gradient(135deg,#eef4ff,#f8fafc 55%,#ecfeff);font:15px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--text)}
-    main{width:min(520px,calc(100% - 32px));background:var(--card);border:1px solid var(--line);border-radius:18px;padding:32px;box-shadow:0 20px 60px rgba(15,23,42,.10)}
-    h1{font-size:25px;margin:0 0 8px}p{color:var(--muted);margin:0 0 24px}.field{margin:16px 0}label{display:block;font-weight:650;margin-bottom:7px}input{width:100%;border:1px solid var(--line);border-radius:10px;padding:11px 12px;font:inherit}input:focus{outline:3px solid #dbeafe;border-color:var(--primary)}button{width:100%;border:0;border-radius:10px;padding:12px 16px;background:var(--primary);color:#fff;font:inherit;font-weight:700;cursor:pointer}button:disabled{opacity:.5;cursor:not-allowed}.message{min-height:24px;margin-top:14px;color:var(--danger);white-space:pre-wrap}.result{display:none;margin-top:20px;padding:16px;background:#f8fafc;border:1px solid var(--line);border-radius:12px}.result code{display:block;overflow-wrap:anywhere;margin:6px 0 14px;color:#0f172a}.result a{color:var(--primary);font-weight:700}
+    ${theme}
+    *{box-sizing:border-box}
+    body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--paper);font:15px/1.55 "Segoe UI",-apple-system,"PingFang SC","Microsoft YaHei UI",sans-serif;padding-block:32px;color:var(--ink)}
+    main{overflow-wrap:anywhere;width:min(420px,calc(100% - 48px))}
+    header{padding-bottom:20px;border-bottom:1px solid var(--line)}
+    h1{font-size:24px;margin:32px 0 8px}
+    p{color:var(--muted);margin:0 0 24px}
+    .field{margin:16px 0}
+    label{display:block;font-weight:550;margin-bottom:7px}
+    input{width:100%;border:1px solid var(--line);background:var(--menu);color:inherit;border-radius:6px;padding:10px 12px;font:inherit;font-size:16px}
+    input:focus{outline:2px solid var(--ink);outline-offset:2px}
+    button{margin-top:10px;width:100%;border:0;border-radius:6px;padding:12px 16px;background:var(--strong);color:var(--paper);font:inherit;font-weight:600;cursor:pointer}
+    button:disabled{opacity:.5;cursor:not-allowed}
+    .message{min-height:24px;margin-top:14px;color:var(--bad);white-space:pre-wrap}
+    .result{display:none;margin-top:20px;padding-top:16px;border-top:1px solid var(--line)}
+    .result code{display:block;overflow-wrap:anywhere;margin:6px 0 14px}
+    .result a{color:var(--ink);font-weight:600}
   </style>
 </head>
 <body>
   <main>
-    <h1>初始化 Vault</h1>
+    <header>${brand}</header>
+    <h1>初始化保管库</h1>
     <p>${notice}</p>
     <form id="setup-form">
       <div class="field"><label for="instance-secret">INSTANCE_SECRET</label><input id="instance-secret" type="password" autocomplete="off" required${disabled}></div>
       <div class="field"><label for="username">管理员用户名</label><input id="username" value="admin" minlength="3" maxlength="64" autocomplete="username" required${disabled}></div>
-      <div class="field"><label for="password">管理员密码</label><input id="password" type="password" minlength="12" maxlength="128" autocomplete="new-password" required${disabled}></div>
+      <div class="field"><label for="password">管理员密码</label><input id="password" placeholder="至少 12 个字符" type="password" minlength="12" maxlength="128" autocomplete="new-password" required${disabled}></div>
       <div class="field"><label for="password-confirm">确认密码</label><input id="password-confirm" type="password" minlength="12" maxlength="128" autocomplete="new-password" required${disabled}></div>
       <button id="submit" type="submit"${disabled}>完成初始化</button>
     </form>
