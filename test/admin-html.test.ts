@@ -156,7 +156,15 @@ describe("admin unified import UI", () => {
     // The everyday action is the primary button; the long description moved to
     // the title attribute so it is still discoverable.
     expect(html).toContain("复制链接<span");
-    expect(html).toContain("Clash / Shadowrocket（小火箭）完整配置链接");
+    expect(html).toContain("复制 Clash 完整配置链接");
+    expect(html).toContain("小火箭 / Shadowrocket");
+    expect(html).toContain("复制节点订阅 · 试用");
+    expect(html).toContain("kind === 'provider' || kind === 'shadowrocket'");
+    expect(html).toContain(
+      "nodesOnly ? res.data?.providerUrl : res.data?.configUrl",
+    );
+    expect(html).toContain("<span>订阅链接</span>");
+    expect(html).not.toContain("<span>Clash / 小火箭</span>");
     expect(html).toContain("复制 Clash 节点链接");
     expect(html).toContain("顺序已保存");
     expect(html).toContain("touchstart");
@@ -185,6 +193,70 @@ describe("admin unified import UI", () => {
     expect(html).not.toContain("下移一位");
     expect(html).toContain('id="find-value"');
     expect(html).not.toContain('id="sub-filter"');
+  });
+
+  it("copies the selected feed and downloads the original full configuration", async () => {
+    const block = workspaceScript.slice(
+      workspaceScript.indexOf("async function exportLink"),
+      workspaceScript.indexOf("function copyProviderLink"),
+    );
+    const configUrl = "https://example.invalid/config/main/demo";
+    const providerUrl = "https://example.invalid/provider/main/demo";
+    const api = vi
+      .fn()
+      .mockResolvedValue({ ok: true, data: { configUrl, providerUrl } });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const fetch = vi.fn().mockResolvedValue(new Response("proxies: []"));
+    const anchor = { click: vi.fn(), download: "", href: "" };
+    const send = new Function(
+      "api",
+      "navigator",
+      "document",
+      "fetch",
+      "showToast",
+      "ClipboardItem",
+      "URL",
+      "setTimeout",
+      "const loggedIn=true,sessionGeneration=0,sessionRequests=new AbortController();" +
+        block +
+        ";return exportLink",
+    )(
+      api,
+      { clipboard: { writeText } },
+      { createElement: () => anchor },
+      fetch,
+      vi.fn(),
+      undefined,
+      { createObjectURL: () => "blob:test" },
+      vi.fn(),
+    );
+    for (const action of ["copy", "provider", "shadowrocket", "download"])
+      await send("main", action);
+    expect(writeText.mock.calls).toEqual([
+      [configUrl],
+      [providerUrl],
+      [providerUrl],
+    ]);
+    expect(fetch).toHaveBeenCalledWith(
+      configUrl,
+      expect.objectContaining({ redirect: "error" }),
+    );
+    expect(anchor.download).toBe("main.yaml");
+    expect(anchor.click).toHaveBeenCalledOnce();
+  });
+
+  it("performs routine updates and logout without a confirmation", () => {
+    const html = getAdminHtml();
+    expect(html).toContain('onclick="doLogout()"');
+    expect(html).not.toContain("ask('退出登录'");
+    const quick = workspaceScript.slice(
+      workspaceScript.indexOf("function quickUpdate"),
+      workspaceScript.indexOf("function saveEdit"),
+    );
+    expect(quick).toContain("runUpdate(");
+    expect(quick).not.toContain("ask(");
+    expect(workspaceScript).toContain("loadActivity()");
+    expect(html).toContain("ask('移除订阅'");
   });
 
   it("supports keyboard navigation and keeps modal focus inside the active dialog", () => {
@@ -331,7 +403,7 @@ describe("admin LLM credential UI", () => {
 
     expect(html).toContain("'/api/llm/keys'");
     expect(html).toContain("navigator.clipboard");
-    expect(html).toContain("ask('确认删除','确认删除“'");
+    expect(html).toContain("ask('确认删除','删除密钥“'");
     expect(html).not.toContain("localStorage");
     expect(html).not.toContain("Authorization");
     expect(html).not.toContain("sessionStorage");

@@ -1,5 +1,6 @@
 import { iconSprite, svg } from "./icons.ts";
 import { sortingScript } from "./sorting.ts";
+import { landscape } from "./landscape.ts";
 import { styles } from "./styles.ts";
 import {
   masthead,
@@ -23,6 +24,7 @@ export function getAdminHtml(): string {
 <body>
   ${iconSprite}
   <div id="auth-screen">
+    ${landscape}
     <div class="auth-box">
       <h1>保管库</h1>
       <h2>登录</h2>
@@ -332,6 +334,9 @@ export function getAdminHtml(): string {
     }
 
     async function doLogout() {
+      const button=byId('user-actions');
+      if(button.disabled)return;
+      button.disabled=true;
       let signedOut=false;
       try {
         const response=await fetch('/api/auth/logout', {
@@ -342,6 +347,7 @@ export function getAdminHtml(): string {
       } catch {
         // Even when offline, erase all in-page secrets.
       } finally {
+        button.disabled=false;
         showAuthScreen();
         byId('auth-error').textContent=signedOut?'':'页面已锁定，未能确认服务器退出。请关闭浏览器或联网后重新退出。';
       }
@@ -1291,7 +1297,7 @@ export function getAdminHtml(): string {
     }
 
     async function removeLlmKey(slug) {
-      if (!await ask('确认删除','确认删除“' + slug + '”的凭据？该凭据的密文会被一并删除，且无法恢复。','删除',true)) return;
+      if (!await ask('确认删除','删除密钥“' + slug + '”？此操作无法撤销。','删除',true)) return;
       try {
         const result = await api('/api/llm/keys/' + encodeURIComponent(slug), { method: 'DELETE' });
         if (!result.ok) {

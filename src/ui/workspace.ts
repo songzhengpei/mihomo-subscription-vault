@@ -39,7 +39,7 @@ export const masthead = `
         <path d="M10 2a8 8 0 0 1 0 16z" fill="currentColor"/>
       </svg>
     </button>
-    <button id="user-actions" class="icon-btn" aria-label="退出登录" title="退出登录" onclick="requestLogout()">${svg("log-out")}</button>
+    <button id="user-actions" class="icon-btn" aria-label="退出登录" title="退出登录" onclick="doLogout()">${svg("log-out")}</button>
   </div>
 </header>`;
 

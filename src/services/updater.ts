@@ -285,7 +285,7 @@ async function fetchWithPrivateRelay(
   };
 }
 
-function generateRequestId(): string {
+export function generateRequestId(): string {
   const rand = crypto.getRandomValues(new Uint8Array(8));
   return Array.from(rand)
     .map((b) => b.toString(16).padStart(2, "0"))
@@ -700,6 +700,7 @@ export async function updateProvider(
   requestedUserAgent?: string,
   waitUntil?: (promise: Promise<unknown>) => void,
   requestedMode?: FetchMode,
+  requestId = generateRequestId(),
 ): Promise<{
   meta: ProviderMeta;
   isNew: boolean;
@@ -708,7 +709,6 @@ export async function updateProvider(
   elapsedMs: number;
   settingsSaved: boolean;
 }> {
-  const requestId = generateRequestId();
   const started = Date.now();
   const timings: Record<string, number> = {};
   let phase = "metadata";

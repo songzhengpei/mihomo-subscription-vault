@@ -51,6 +51,9 @@ function activityPage(...slugs: string[]) {
   const clearTimer = vi.fn();
   const setTimer = vi.fn(() => 7);
   const confirm = vi.fn(() => true);
+  const api = vi.fn().mockResolvedValue({ ok: true, data: [] });
+  const showToast = vi.fn();
+  const providers: { slug: string; name: string }[] = [];
   const goTab = vi.fn((tab) => {
     active = tab === "activity";
     if (active) page.renderActivity();
@@ -67,8 +70,13 @@ function activityPage(...slugs: string[]) {
     "byId",
     "rememberRow",
     "historyLoaded",
+    "cachedProviders",
+    "loggedIn",
+    "sessionGeneration",
+    "api",
+    "showToast",
     activityScript +
-      ";return {startUpdate,finishUpdate,renderActivity,renderActivityNotice,clearActivity,toggleDetail,hideResult,openActivityHistory,resetActivity,historyCached:()=>historyLoaded};",
+      ";return {startUpdate,finishUpdate,renderActivity,renderActivityNotice,loadActivity,clearActivity,toggleDetail,hideResult,openActivityHistory,resetActivity,historyCached:()=>historyLoaded,logout(){loggedIn=false;sessionGeneration++;resetActivity()},login(){loggedIn=true}};",
   )(
     doc,
     clock,
@@ -81,6 +89,11 @@ function activityPage(...slugs: string[]) {
     get,
     () => restoreFocus,
     true,
+    providers,
+    true,
+    0,
+    api,
+    showToast,
   );
   return {
     ...page,
@@ -89,6 +102,9 @@ function activityPage(...slugs: string[]) {
     clearTimer,
     setTimer,
     confirm,
+    api,
+    showToast,
+    providers,
     goTab,
     restoreFocus,
     advance: (ms: number) => (now += ms),
@@ -112,7 +128,7 @@ describe("subscription update activity", () => {
         fetchMethod: "relay",
         nodeCount: 108,
         elapsedMs: 12930,
-        versionId: "20261215T123411Z-aabbccdd",
+        versionId: "20261215T123411Z-aabbccdd-123456789abcdef0",
         mainConfigSync: { status: "updated" },
       },
     });
@@ -133,7 +149,7 @@ describe("subscription update activity", () => {
     }
     page.hideResult(id);
     expect(page.notice()).toBe("");
-    expect(page.list()).toContain("20261215T123411Z-aabbccdd");
+    expect(page.list()).toContain("20261215T123411Z-aabbccdd-123456789abcdef0");
     expect(page.badge.hidden).toBe(true);
     expect(page.clearTimer).toHaveBeenCalledWith(7);
   });
@@ -286,5 +302,209 @@ describe("subscription update activity", () => {
     expect(page.get("history-type").value).toBe("all");
     expect(page.historyCached()).toBe(false);
     expect(page.goTab).toHaveBeenCalledWith("history");
+  });
+});
+
+function deferredResponse() {
+  let resolve!: (value: unknown) => void;
+  const promise = new Promise((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+describe("saved activity", () => {
+  const legacy = {
+    id: "legacy-id",
+    slug: "old-sub",
+    started: 900_000,
+    state: "success",
+    legacy: true,
+  };
+
+  it("loads history after login without treating old records as new inline results or inventing details", async () => {
+    const page = activityPage("old-sub");
+    page.providers.push({ slug: "old-sub", name: "历史订阅" });
+    page.api.mockResolvedValue({ ok: true, data: [legacy] });
+    await page.loadActivity();
+    expect(page.api).toHaveBeenCalledWith("/api/activity");
+    expect(page.list()).toContain("历史订阅");
+    expect(page.list()).not.toMatch(
+      /NaN|undefined|已保存|版本号|完成时间|节点|秒|获取方式/,
+    );
+    expect(page.badge.hidden).toBe(true);
+    expect(page.notice()).toBe("");
+    expect(page.live()).toBe("");
+    expect(page.get("activity-clear").disabled).toBe(false);
+    page.logout();
+    expect(page.list()).not.toContain("历史订阅");
+    page.login();
+    await page.loadActivity();
+    expect(page.list()).toContain("历史订阅");
+  });
+
+  it("merges live and persisted results by activityId, keeps unsaved results and sorts by start", async () => {
+    const page = activityPage("main");
+    const pending = page.startUpdate("main", "Main");
+    page.api.mockResolvedValue({
+      ok: true,
+      data: [
+        legacy,
+        legacy,
+        {
+          id: "server-main",
+          slug: "main",
+          started: 1_000_000,
+          state: "success",
+          nodes: 1,
+        },
+        {
+          id: "server-partial",
+          slug: "partial-sub",
+          started: 950_000,
+          state: "partial",
+          sync: "failed",
+          isNew: false,
+          elapsed: 1250,
+          method: "upload",
+          nodes: 0,
+          settingsFailed: true,
+          version: "v1",
+          reason: "DNS 超时",
+        },
+      ],
+    });
+    await page.loadActivity();
+    page.finishUpdate(pending, {
+      ok: true,
+      activityId: "server-main",
+      data: { nodeCount: 2 },
+    });
+    page.advance(10);
+    page.finishUpdate(page.startUpdate("unsaved", "Local"), {
+      ok: false,
+      error: { message: "离线" },
+    });
+    await page.loadActivity();
+    expect(page.get("activity-total").textContent).toBe("4 条");
+    expect(page.list()).toMatch(
+      /Local[\s\S]+Main[\s\S]+partial-sub[\s\S]+old-sub/,
+    );
+    expect(page.list()).not.toContain("1 个节点");
+    expect(page.badge.textContent).toBe("2");
+    expect(page.notice()).toContain("2 个节点");
+    page.get("activity-filter").value = "partial";
+    page.renderActivity();
+    for (const value of [
+      "0 个节点",
+      "内容未变化",
+      "文件上传",
+      "1.25 秒",
+      "主配置未同步",
+      "来源设置未保存",
+      "v1",
+      "DNS 超时",
+    ]) {
+      expect(page.list()).toContain(value);
+    }
+  });
+
+  it("redacts URLs and credentials in returned records, escaping markup and keeping ids out of the DOM", async () => {
+    const page = activityPage();
+    page.providers.push({ slug: "test", name: "https://example.invalid/name" });
+    page.api.mockResolvedValue({
+      ok: true,
+      data: [
+        {
+          id: "<script>private-id",
+          slug: "test",
+          started: 5,
+          state: "failure",
+          reason:
+            '<img> HTTP 403 https://example.invalid/api?token=abcd "token":"short" bearer credential',
+          version: "token=hiddenValue",
+        },
+        {
+          id: "test2",
+          slug: "https://example.invalid/path",
+          started: 4,
+          state: "success",
+        },
+        { id: "bad", slug: "broken", started: 1e30, state: "success" },
+      ],
+    });
+    await page.loadActivity();
+    expect(page.list()).not.toMatch(
+      /example\.invalid|abcd|short|credential|private-id|hiddenValue|<img>|broken/,
+    );
+    expect(page.list()).toContain("&lt;img&gt; HTTP 403");
+  });
+
+  it("ignores superseded loads and responses arriving after logout", async () => {
+    const page = activityPage();
+    const stale = deferredResponse();
+    page.api
+      .mockReturnValueOnce(stale.promise)
+      .mockResolvedValueOnce({ ok: true, data: [legacy] });
+    const first = page.loadActivity();
+    await page.loadActivity();
+    stale.resolve({ ok: true, data: [] });
+    await first;
+    expect(page.list()).toContain("old-sub");
+    page.api.mockResolvedValueOnce({ ok: true, data: [legacy] });
+    const last = page.loadActivity();
+    page.logout();
+    page.login();
+    await last;
+    expect(page.list()).not.toContain("old-sub");
+  });
+
+  it("offers retry after a failed load, preserving existing results on errors", async () => {
+    const page = activityPage();
+    page.goTab("activity");
+    page.api
+      .mockRejectedValueOnce(new Error("secret"))
+      .mockResolvedValueOnce({ ok: true, data: [legacy] })
+      .mockResolvedValueOnce({ ok: false });
+    await page.loadActivity();
+    expect(page.list()).toContain("重试");
+    expect(page.list()).not.toContain("secret");
+    await page.loadActivity();
+    await page.loadActivity();
+    expect(page.list()).toContain("old-sub");
+    expect(page.showToast).toHaveBeenCalledOnce();
+  });
+
+  it("clears only after DELETE succeeds and preserves updates completed during the request", async () => {
+    const page = activityPage("new");
+    page.api
+      .mockResolvedValueOnce({ ok: true, data: [legacy] })
+      .mockResolvedValueOnce({ ok: false });
+    await page.loadActivity();
+    await page.clearActivity();
+    expect(page.api).toHaveBeenLastCalledWith("/api/activity", {
+      method: "DELETE",
+    });
+    expect(page.list()).toContain("old-sub");
+    expect(page.showToast).toHaveBeenCalledOnce();
+    const stale = deferredResponse(),
+      deletion = deferredResponse();
+    page.api
+      .mockReturnValueOnce(stale.promise)
+      .mockReturnValueOnce(deletion.promise);
+    const loading = page.loadActivity();
+    const id = page.startUpdate("new", "Fresh");
+    const clearing = page.clearActivity();
+    await Promise.resolve();
+    expect(page.get("activity-clear").disabled).toBe(true);
+    expect(page.list()).toContain("old-sub");
+    page.finishUpdate(id, { ok: true, data: {} });
+    deletion.resolve({ ok: true });
+    await clearing;
+    stale.resolve({ ok: true, data: [legacy] });
+    await loading;
+    expect(page.list()).not.toContain("old-sub");
+    expect(page.list()).toContain("Fresh");
+    expect(page.notice()).toContain("更新完成");
   });
 });

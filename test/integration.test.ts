@@ -1,5 +1,6 @@
 import type { Env } from "../src/types.ts";
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { updateActivityLog } from "../src/services/activity-log.ts";
 import * as storage from "../src/services/storage.ts";
 import {
   getMainConfig,
@@ -830,6 +831,138 @@ describe("update flow", () => {
       ))!,
     );
   };
+
+  async function activity(method = "GET", token = testEnv.ADMIN_TOKEN) {
+    const path = "/api/activity";
+    return (await handleApi(
+      makeRequest(path, { method, token }),
+      testEnv,
+      path,
+    ))!;
+  }
+
+  it("restricts reading and clearing the activity log to admins", async () => {
+    for (const method of ["GET", "DELETE"]) {
+      expect((await activity(method, "")).status).toBe(401);
+    }
+    expect((await activity("POST")).status).toBe(405);
+    expect((await activity()).headers.get("cache-control")).toContain(
+      "no-store",
+    );
+  });
+
+  it("recovers only terminal results once and never exposes raw staging fields", async () => {
+    const prefix = "providers/demo/staging/";
+    for (const [index, status] of [
+      "completed",
+      "failed",
+      "fetched",
+    ].entries()) {
+      await mockBucket.put(
+        prefix + String(index).padStart(16, "0") + ".json",
+        JSON.stringify({
+          status,
+          sourceUrl,
+          fetchedAt: new Date(1700000000000 + index).toISOString(),
+          error: "HTTP 403 " + sourceUrl,
+        }),
+      );
+    }
+    const response = await (await activity()).text();
+    expect(response).not.toContain("private-subscription-token");
+    expect(JSON.parse(response).data).toMatchObject([
+      {
+        slug: "demo",
+        legacy: true,
+        state: "failure",
+        reason: "上游返回 HTTP 403",
+      },
+      { slug: "demo", legacy: true, state: "success" },
+    ]);
+    expect(await readJson(await activity("DELETE"))).toMatchObject({
+      ok: true,
+      data: [],
+    });
+    expect(await readJson(await activity())).toMatchObject({
+      ok: true,
+      data: [],
+    });
+    expect(
+      await mockBucket.head(prefix + "0000000000000000.json"),
+    ).toBeTruthy();
+    const old = {
+      id: "late",
+      slug: "demo",
+      started: 1,
+      done: 3,
+      state: "success",
+    } as const;
+    expect(await updateActivityLog(testEnv.SUBSCRIPTION_BUCKET, old)).toEqual(
+      [],
+    );
+  });
+
+  it("deduplicates the first update against staging and retains later failures", async () => {
+    mockFetch(yaml);
+    const first = await runUpdate("direct");
+    expect(first.ok).toBe(true);
+    mockFetch("failed", 403);
+    expect((await runUpdate("direct")).ok).toBe(false);
+    const body = await (await activity()).text();
+    expect(body).not.toContain("private-subscription-token");
+    const results = JSON.parse(body).data;
+    expect(results).toHaveLength(2);
+    expect(results).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          state: "success",
+          id: expect.stringMatching(/^[a-f0-9]{16}$/),
+          nodes: 1,
+          method: "direct",
+        }),
+        expect.objectContaining({ state: "failure", slug: "demo" }),
+      ]),
+    );
+    expect(first).toMatchObject({
+      activityId: results.find(
+        (row: { state: string }) => row.state === "success",
+      ).id,
+    });
+  });
+
+  it("merges concurrent writes and keeps the newest hundred entries", async () => {
+    const bucket = testEnv.SUBSCRIPTION_BUCKET;
+    const add = (started: number) =>
+      updateActivityLog(bucket, {
+        id: String(started),
+        slug: "demo",
+        started,
+        state: "success",
+      });
+    await Promise.all([add(1), add(2)]);
+    expect(
+      (await updateActivityLog(bucket, "read")).map((row) => row.id),
+    ).toEqual(["2", "1"]);
+    for (let i = 3; i <= 101; i++) await add(i);
+    const rows = await updateActivityLog(bucket, "read");
+    expect(rows).toHaveLength(100);
+    expect(rows.at(-1)?.id).toBe("2");
+    expect(rows[0]?.id).toBe("101");
+  });
+
+  it("keeps the published update available if activity storage fails", async () => {
+    mockFetch(yaml);
+    const put = mockBucket.put.bind(mockBucket);
+    vi.spyOn(mockBucket, "put").mockImplementation(
+      async (key, value, options) => {
+        if (key.startsWith("vault/activity/")) throw Error("storage failure");
+        return put(key, value, options);
+      },
+    );
+    expect((await runUpdate("direct")).ok).toBe(true);
+    expect(await mockBucket.head("providers/demo/latest.json")).toBeTruthy();
+    expect((await activity()).status).toBe(503);
+  });
 
   it("persists dedicated relay routing without trying direct or browser", async () => {
     const relay = vi.fn(

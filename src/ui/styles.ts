@@ -190,8 +190,8 @@ nav {
   height: 100%;
   position: relative;
   gap: 4px;
-  font-size: 15px;
-  color: var(--muted);
+  font-size: 17px;
+  color: var(--sub);
   font-weight: 500;
 }
 .tab.active {
@@ -229,7 +229,7 @@ nav {
   min-width: 34px;
 }
 .search-trigger {
-  font-size: 14px;
+  font-size: 16px;
   padding: 0 6px;
   color: var(--muted);
 }
@@ -296,10 +296,9 @@ kbd {
   align-items: center;
   column-gap: 18px;
   border-bottom: 1px solid var(--line);
-  grid-template-columns: minmax(0, 1.36fr) minmax(92px, 1fr) minmax(66px, 0.82fr) minmax(
-      132px,
-      1.28fr
-    ) 264px;
+  grid-template-columns:
+    minmax(0, 1.36fr) minmax(92px, 1fr) minmax(66px, 0.82fr) minmax(132px, 1.28fr)
+    264px;
   position: relative;
 }
 .register thead tr,
@@ -429,6 +428,20 @@ footer button:hover {
 }
 .copy-group {
   gap: 1px;
+}
+.row-tools [data-sub='copy'] {
+  flex-direction: column;
+  gap: 0;
+  line-height: 1.45;
+}
+.copy-for {
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 400;
+}
+.tools .icon {
+  width: 20px;
+  height: 20px;
 }
 .sortable {
   cursor: grab;
@@ -1010,40 +1023,122 @@ textarea {
 #auth-screen {
   min-height: 100vh;
   min-height: 100svh;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
   place-items: center;
-  padding: 32px 0 max(32px, 8svh);
+  padding: 44px 0 max(60px, 13svh);
+  background: linear-gradient(175deg, var(--paper) 25%, color-mix(in srgb, var(--paper) 83%, #bba989));
+}
+.landscape {
+  position: absolute;
+  inset: auto 0 0;
+  height: min(62%, 44vw);
+  z-index: -1;
+  pointer-events: none;
+  color: color-mix(in srgb, var(--sub) 40%, transparent);
+}
+.sun {
+  position: absolute;
+  left: 79%;
+  top: 3%;
+  width: clamp(44px, 5vw, 84px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: linear-gradient(#c27557, #da9c71);
+  opacity: 0.85;
 }
 .auth-box {
-  width: min(360px, 100% - 48px);
+  width: min(358px, 100% - 56px);
 }
 .auth-box h1,
 .auth-box h2 {
   text-align: center;
 }
 .auth-box h1 {
-  font-size: 30px;
-  font-weight: 650;
-  letter-spacing: 0.06em;
+  font:
+    600 38px/1.35 'Songti SC',
+    'Noto Serif CJK SC',
+    'STZhongsong',
+    'Microsoft YaHei UI',
+    serif;
+  letter-spacing: 0.16em;
+  text-indent: 0.16em;
 }
 .auth-box h2 {
-  font-size: 18px;
-  letter-spacing: 0.06em;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  font-size: 17px;
+  letter-spacing: 0.15em;
+  text-indent: 0.15em;
   font-weight: 500;
   color: var(--sub);
-  margin: 10px 0 30px;
+  margin: 16px 0 34px;
+}
+.auth-box h2::before,
+.auth-box h2::after {
+  content: '';
+  height: 1px;
+  width: 36px;
+  background: color-mix(in srgb, var(--muted) 45%, transparent);
 }
 .auth-field + .auth-field {
   margin-top: 16px;
 }
 .auth-field input {
-  min-height: 48px;
+  min-height: 50px;
+  padding: 10px 16px;
   font-size: 16px;
+  border-radius: 7px;
   background: var(--menu);
+}
+.auth-field input:focus {
+  outline: none;
+  border-color: var(--muted);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ink) 5%, transparent);
 }
 #login-button {
   width: 100%;
-  min-height: 46px;
+  min-height: 48px;
   margin-top: 24px;
+  border-radius: 7px;
+  font-size: 16px;
+  letter-spacing: 0.12em;
+  text-indent: 0.12em;
+}
+@media (max-width: 760px) {
+  .landscape {
+    height: min(32svh, 54vw);
+  }
+  .landscape svg {
+    width: 145%;
+    margin-left: -22%;
+  }
+  .sun {
+    width: 36px;
+    left: 80%;
+    top: -8%;
+  }
+  .auth-box h1 {
+    font-size: 34px;
+  }
+  #auth-screen {
+    padding: 36px 0 max(60px, 16svh);
+  }
+}
+@media (max-height: 600px) {
+  .landscape {
+    opacity: 0.38;
+    height: 30%;
+  }
+  .sun {
+    display: none;
+  }
+  #auth-screen {
+    padding: 28px 0;
+  }
 }
 .auth-error:not(:empty) {
   font-size: 14px;
@@ -1112,7 +1207,7 @@ textarea {
     --pad: 4vw;
   }
   .mast {
-    gap: 32px;
+    gap: 30px;
     height: 86px;
   }
   .tools {
@@ -1123,10 +1218,9 @@ textarea {
     column-gap: 10px;
   }
   .register tr {
-    grid-template-columns: minmax(0, 1.25fr) minmax(76px, 0.97fr) minmax(54px, 0.68fr) minmax(
-        125px,
-        1.19fr
-      ) 230px;
+    grid-template-columns:
+      minmax(0, 1.25fr) minmax(76px, 0.97fr) minmax(54px, 0.68fr) minmax(125px, 1.19fr)
+      230px;
   }
   .row-tools,
   .lib-actions {
@@ -1493,7 +1587,7 @@ textarea {
     font-size: 21px;
   }
   .tab {
-    font-size: 14px;
+    font-size: 16px;
   }
   .headline-actions {
     gap: 9px;

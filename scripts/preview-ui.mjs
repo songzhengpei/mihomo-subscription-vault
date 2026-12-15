@@ -299,6 +299,42 @@ function installPreview(zip) {
       },
     });
   }
+  const activities = [];
+  function logUpdate(slug, started, data) {
+    const id = String(activities.length + 1);
+    const done = Date.now();
+    activities.unshift({
+      id,
+      slug,
+      started,
+      done,
+      elapsed: done - started,
+      version: data?.versionId,
+      state: !data
+        ? "failure"
+        : data.mainConfigSync?.status === "failed"
+          ? "partial"
+          : "success",
+      nodes: data?.nodeCount,
+      method: data?.fetchMethod,
+      sync: data?.mainConfigSync?.status,
+      isNew: data?.isNew,
+      reason: data ? data.mainConfigSync?.message : "上游返回 HTTP 403",
+    });
+    return data
+      ? reply({ ok: true, data, activityId: id })
+      : reply(
+          {
+            ok: false,
+            activityId: id,
+            error: {
+              code: "DEMO",
+              message: "上游返回 HTTP 403，请检查授权或更换订阅地址。",
+            },
+          },
+          400,
+        );
+  }
   // No real fetch fallback, including for fixed links and unrecognized requests.
   window.fetch = async function (input, options = {}) {
     const u = new URL(
@@ -322,6 +358,10 @@ function installPreview(zip) {
       return ok({ authenticated: true });
     }
     if (!signedIn) return fail("请先登录演示账号", 401);
+    if (path === "/api/activity") {
+      if (method === "DELETE") activities.length = 0;
+      return ok(activities.slice(0, 100));
+    }
     if (path === "/api/providers") return ok(providers);
     if (path === "/api/providers/order" && method === "PUT") {
       const rows = body.slugs.map((slug) =>
@@ -352,6 +392,7 @@ function installPreview(zip) {
       let p = providers.find((item) => item.slug === slug);
       const rows = versions.get(slug) || [];
       if ((action === "update" || action === "upload") && method === "POST") {
+        const started = Date.now();
         const upload = action === "upload";
         const data = upload
           ? {
@@ -366,7 +407,7 @@ function installPreview(zip) {
           );
         if (!upload && slug === "hk") {
           await new Promise((resolve) => setTimeout(resolve, 900));
-          return fail("上游返回 HTTP 403，请检查授权或更换订阅地址。");
+          return logUpdate(slug, started, null);
         }
         const elapsedMs = slug === "main" ? 1600 : 650;
         await new Promise((resolve) => setTimeout(resolve, elapsedMs));
@@ -390,7 +431,7 @@ function installPreview(zip) {
             fetchMode: data.fetchMode || "auto",
           });
         const result = publish(p);
-        return ok({
+        return logUpdate(slug, started, {
           ...result,
           nodeCount: p.nodeCount,
           sourceHost: p.sourceHost,

@@ -46,7 +46,14 @@ function goTab(name, push = true) {
     loadWebDAVConfig();
   }
   if (name === 'llm' && !llmLoaded) loadLlmKeys();
-  if (name === 'activity') renderActivity();
+  if (name === 'activity') {
+    renderActivity();
+    loadActivity();
+    if (!providersLoaded)
+      loadProviders({ silent: true }).then(() => {
+        if (loggedIn && currentTab === 'activity') renderActivity();
+      });
+  }
   if (previous === 'history' && name === 'list' && backToRow) {
     window.scrollTo(0, backToRow.y);
     const target = document.querySelector(
@@ -76,10 +83,6 @@ function ask(title, message, label = '确认', danger = false) {
   return new Promise((resolve) =>
     d.addEventListener('close', () => resolve(d.returnValue === 'ok'), { once: true })
   );
-}
-async function requestLogout() {
-  if (await ask('退出登录', '本页的更新记录会一起清空，已保存的订阅和版本不会删除。', '退出登录'))
-    await doLogout();
 }
 let addRevision = 0;
 function openAdd() {
@@ -257,12 +260,12 @@ function renderSubscriptionRows() {
         localDate(updated) +
         '</time></td>' +
         '<td class="action-cell"><div class="row-tools"><div class="copy-group">' +
-        '<button data-sub="copy" title="复制 Clash / Shadowrocket（小火箭）完整配置链接" aria-label="复制 ' +
+        '<button data-sub="copy" title="复制 Clash 完整配置链接" aria-label="复制 ' +
         name +
-        ' 的 Clash / Shadowrocket（小火箭）完整配置链接">复制链接<span class="brief copy-for">Clash / 小火箭</span></button>' +
-        '<button data-sub="links" title="完整配置、Clash 节点链接与下载" aria-label="' +
+        ' 的 Clash 完整配置链接">复制链接<span class="copy-for">Clash</span></button>' +
+        '<button data-sub="links" title="小火箭订阅、Clash 节点与下载" aria-label="' +
         name +
-        ' 的其他链接与下载" aria-expanded="false" aria-controls="sub-menu">' +
+        ' 的小火箭订阅、其他链接与下载" aria-expanded="false" aria-controls="sub-menu">' +
         icon('chevron-down', 14) +
         '</button></div>' +
         '<button data-sub="update" ' +
@@ -283,7 +286,7 @@ function renderSubscriptionRows() {
     })
     .join('');
   rows.innerHTML =
-    '<table class="register" aria-label="我的订阅"><thead><tr><th>订阅名称</th><th>Slug</th><th>节点数</th><th>最近更新</th><th><div class="purpose"><span>Clash / 小火箭</span><span>操作</span></div></th></tr></thead><tbody>' +
+    '<table class="register" aria-label="我的订阅"><thead><tr><th>订阅名称</th><th>Slug</th><th>节点数</th><th>最近更新</th><th><div class="purpose"><span>订阅链接</span><span>操作</span></div></th></tr></thead><tbody>' +
     rowsHtml +
     '</tbody></table>';
   if (sortable) bindProviderSorting();
@@ -316,7 +319,13 @@ function openMenu(btn, slug, links) {
   btn.setAttribute('aria-expanded', 'true');
   const options = links
     ? [
-        ['copy', 'copy', 'Clash / Shadowrocket（小火箭）', '复制完整配置链接 · 小火箭兼容性待验证'],
+        ['copy', 'copy', 'Clash / Mihomo', '复制完整配置链接'],
+        [
+          'shadowrocket',
+          'list',
+          '小火箭 / Shadowrocket',
+          '复制节点订阅 · 试用，不含规则、DNS 和 hosts',
+        ],
         ['provider', 'network', '复制 Clash 节点链接', '仅节点，供已有配置中的 Provider 使用'],
         ['download', 'download', '下载完整配置', '保存为 YAML 文件'],
       ]
@@ -396,6 +405,7 @@ subMenu.addEventListener('click', (e) => {
   closeMenu(true);
   if (key === 'copy') return copyConfigLink(slug);
   if (key === 'provider') return copyProviderLink(slug);
+  if (key === 'shadowrocket') return exportLink(slug, key);
   if (key === 'download') return exportLink(slug, 'download');
   if (key === 'history') {
     backToRow = { slug, y: scrollY };
@@ -409,13 +419,22 @@ subMenu.addEventListener('click', (e) => {
 });
 async function exportLink(slug, kind) {
   const generation = sessionGeneration;
+  const active = () => loggedIn && generation === sessionGeneration;
+  const nodesOnly = kind === 'provider' || kind === 'shadowrocket';
+  const linkPromise = api('/api/providers/' + encodeURIComponent(slug) + '/links').then((res) => {
+    const value = nodesOnly ? res.data?.providerUrl : res.data?.configUrl;
+    if (!active() || !res.ok || !value) throw Error('获取链接失败');
+    return value;
+  });
   try {
-    const res = await api('/api/providers/' + encodeURIComponent(slug) + '/links');
-    if (!loggedIn || generation !== sessionGeneration) return;
-    const value = kind === 'provider' ? res.data?.providerUrl : res.data?.configUrl;
-    if (!res.ok || !value) throw Error('获取链接失败');
+    const title =
+      kind === 'shadowrocket'
+        ? '小火箭节点订阅链接'
+        : nodesOnly
+          ? 'Clash 节点链接（Provider）'
+          : 'Clash 完整配置链接';
     if (kind === 'download') {
-      const response = await fetch(value, {
+      const response = await fetch(await linkPromise, {
         redirect: 'error',
         cache: 'no-store',
         signal: sessionRequests.signal,
@@ -433,21 +452,25 @@ async function exportLink(slug, kind) {
       return;
     }
     try {
-      await navigator.clipboard.writeText(value);
-      showToast(
-        kind === 'provider'
-          ? '已复制 Clash 节点链接（Provider）'
-          : '已复制完整配置链接 · Clash / 小火箭'
-      );
+      // Keep the clipboard write in the original tap on iOS, even with a slow links API.
+      if (typeof ClipboardItem === 'function' && navigator.clipboard?.write) {
+        const data = linkPromise.then((value) => new Blob([value], { type: 'text/plain' }));
+        data.catch(() => {});
+        await navigator.clipboard.write([new ClipboardItem({ 'text/plain': data })]);
+      } else {
+        const value = await linkPromise;
+        await navigator.clipboard.writeText(value);
+      }
+      if (active()) showToast(title + '已复制');
     } catch {
-      if (!loggedIn || generation !== sessionGeneration) return;
-      byId('manual-copy').querySelector('h3').textContent =
-        kind === 'provider' ? 'Clash 节点链接（Provider）' : 'Clash / 小火箭完整配置链接';
+      const value = await linkPromise;
+      if (!active()) return;
+      byId('manual-copy').querySelector('h3').textContent = title;
       byId('copy-text').value = value;
       byId('manual-copy').classList.add('show');
     }
   } catch {
-    if (loggedIn) showToast(kind === 'download' ? '下载失败，请稍后重试' : '获取链接失败，请稍后重试');
+    if (active()) showToast(kind === 'download' ? '下载失败，请稍后重试' : '获取链接失败，请稍后重试');
   }
 }
 function copyProviderLink(slug) {
@@ -518,14 +541,6 @@ async function runUpdate(prefix, slug, name, url, userAgent, fetchMode) {
 async function quickUpdate(slug) {
   const p = cachedProviders.find((p) => p.slug === slug);
   if (!p || !p.sourceUrl) return openEditModal(slug);
-  if (
-    !(await ask(
-      '更新订阅',
-      '从已保存的来源获取「' + (p.name || slug) + '」的新内容。更新失败时会保留原版本。',
-      '开始更新'
-    ))
-  )
-    return;
   return runUpdate(
     'quick',
     slug,

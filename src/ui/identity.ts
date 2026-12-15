@@ -41,7 +41,7 @@ export const theme = `
 }
 
 .wordmark {
-  font-size: 20px;
+  font-size: 24px;
   font-weight: 600;
   letter-spacing: 0.035em;
   line-height: 1.25;
@@ -49,7 +49,7 @@ export const theme = `
 }
 @media (max-width: 760px) {
   .wordmark {
-    font-size: 19px;
+    font-size: 22px;
   }
 }
 `;

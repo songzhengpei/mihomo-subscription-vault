@@ -29,6 +29,12 @@ export const activityScript = String.raw`
     let updateEntries = [];
     let updateTimer = null;
     let completionSequence = 0;
+    // Server history never drives inline feedback, notifications or running timers.
+    let savedActivity = new Map();
+    let activityRequest = 0;
+    let activityLoading = false;
+    let activityClearing = false;
+    let activityFailed = false;
     const activityLabels = {
       success: { title: '已完成', inline: '更新完成', icon: 'circle-check' },
       partial: { title: '部分成功', inline: '部分成功', icon: 'circle-alert' },
@@ -38,8 +44,8 @@ export const activityScript = String.raw`
 
     function activityText(value) {
       return String(value || '')
-        .replace(/(?:https?|ss|ssr|vmess|vless|trojan|tuic|hysteria2?):\/\/[^\s"'<>，。；、]+/gi, '[链接已隐藏]')
-        .replace(/\b(?:token|api[_-]?key|password|secret|bearer)\s*(?:=|:|\s)\s*[^\s"'<>，。；、]+/gi, '[凭据已隐藏]')
+        .replace(/(?:[a-z][\w+.-]{0,30}:)?\/\/[^\s"'<>，。；、]+/gi, '[链接已隐藏]')
+        .replace(/\b(?:(?:access[_-]?|refresh[_-]?)?token|api[_-]?key|password|secret|bearer)["']?\s*(?:=|:|\s)\s*["']?[^\s"'<>，。；、]+/gi, '[凭据已隐藏]')
         .replace(/[A-Za-z0-9_-]{32,}/g, '[已隐藏]');
     }
 
@@ -52,6 +58,88 @@ export const activityScript = String.raw`
         case 'relay': return '私有中继';
         default: return '';
       }
+    }
+
+    function activitySync(status) {
+      switch (status) {
+        case 'updated': return '主配置已同步';
+        case 'unchanged': return '主配置无需变更';
+        case 'failed': return '主配置未同步';
+        default: return '';
+      }
+    }
+
+    function activityChange(isNew) {
+      return isNew === false ? '内容未变化' : isNew === true ? '已发布新版本' : '';
+    }
+
+    function activityVersion(value) {
+      if (typeof value !== 'string') return '';
+      // Generated snapshot ids are longer than the generic credential cutoff.
+      return /^\d{8}T\d{6}Z-[a-f\d]{8}-[a-f\d]{16}$/i.test(value) ? value : activityText(value);
+    }
+
+    function activityDateValid(ms) {
+      return Number.isFinite(ms) && Math.abs(ms) <= 8640000000000000;
+    }
+
+    function readSavedActivity(records) {
+      const next = new Map();
+      for (const row of records) {
+        if (!row || typeof row.id !== 'string' || !row.id || next.has(row.id) ||
+            typeof row.slug !== 'string' || !activityDateValid(row.started) ||
+            !['success', 'partial', 'failure'].includes(row.state)) continue;
+        const reason = [];
+        if (row.settingsFailed === true && row.reason !== '来源设置未保存') reason.push('来源设置未保存。');
+        if (typeof row.reason === 'string') reason.push(activityText(row.reason));
+        next.set(row.id, {
+          // Keep the DOM id stable across refreshes without injecting a server id.
+          id: savedActivity.get(row.id)?.id ?? ++updateSequence,
+          slug: row.slug, state: row.state, started: row.started,
+          done: activityDateValid(row.done) ? row.done : null,
+          elapsed: Number.isFinite(row.elapsed) && row.elapsed >= 0 ? row.elapsed : null,
+          nodes: Number.isInteger(row.nodes) && row.nodes >= 0 ? row.nodes : null,
+          method: activityMethod(row.method), sync: activitySync(row.sync),
+          version: activityVersion(row.version),
+          change: activityChange(row.isNew), reason: reason.join(' '),
+        });
+      }
+      return next;
+    }
+
+    async function loadActivity() {
+      if (!loggedIn || activityClearing) return;
+      const request = ++activityRequest;
+      activityLoading = true;
+      activityFailed = false;
+      renderActivity();
+      const res = await api('/api/activity').catch(() => null);
+      if (!loggedIn || request !== activityRequest) return;
+      activityLoading = false;
+      activityFailed = !res?.ok || !Array.isArray(res.data);
+      if (!activityFailed) savedActivity = readSavedActivity(res.data);
+      else if ((savedActivity.size || updateEntries.length) && byId('tab-activity').classList.contains('active')) {
+        showToast('更新记录加载失败，请稍后重试');
+      }
+      renderActivity();
+    }
+
+    function mergedActivity() {
+      const entries = [];
+      const ids = new Set();
+      for (const item of updateEntries) {
+        if (item.activityId && ids.has(item.activityId)) continue;
+        if (item.activityId) ids.add(item.activityId);
+        entries.push(item);
+      }
+      for (const [activityId, item] of savedActivity) {
+        if (!ids.has(activityId)) entries.push(item);
+      }
+      // Limit by completion, then display chronologically by start time.
+      entries.sort((a, b) => (b.done ?? b.started) - (a.done ?? a.started));
+      let completed = 0;
+      return entries.filter(row => row.state === 'running' || ++completed <= 100)
+        .sort((a, b) => b.started - a.started);
     }
 
     function startUpdate(slug, name, fetchMode) {
@@ -72,6 +160,7 @@ export const activityScript = String.raw`
       if (!item || item.state !== 'running') return;
       const data = res?.data;
       const published = res?.ok === true && !!data;
+      item.activityId = typeof res?.activityId === 'string' ? res.activityId : '';
       item.done = Date.now();
       item.elapsed = published && Number.isFinite(data.elapsedMs) && data.elapsedMs >= 0
         ? data.elapsedMs : Math.max(0, item.done - item.started);
@@ -82,15 +171,13 @@ export const activityScript = String.raw`
         item.state = partial ? 'partial' : 'success';
         item.method = activityMethod(data.fetchMethod) || item.method;
         item.nodes = Number.isInteger(data.nodeCount) && data.nodeCount >= 0 ? data.nodeCount : null;
-        item.version = typeof data.versionId === 'string' ? data.versionId : '';
-        item.change = data.isNew === false ? '内容未变化' : data.isNew === true ? '已发布新版本' : '已保存';
+        item.version = activityVersion(data.versionId);
+        item.change = activityChange(data.isNew) || '已保存';
         const notes = [];
         item.settingsFailed = data.settingsSaved === false;
         if (item.settingsFailed) notes.push('订阅已发布，但来源设置未保存。请在编辑中重新保存。');
-        if (sync?.status === 'updated') item.sync = '主配置已同步';
-        if (sync?.status === 'unchanged') item.sync = '主配置无需变更';
+        item.sync = activitySync(sync?.status);
         if (sync?.status === 'failed') {
-          item.sync = '主配置未同步';
           notes.push('订阅已保存，主配置未同步。' + activityText(sync.message || '请稍后重试。'));
         }
         item.reason = notes.join('\n');
@@ -132,11 +219,11 @@ export const activityScript = String.raw`
       } else {
         if (item.change) fields.push(item.change);
         if (item.nodes != null) fields.push(item.nodes + ' 个节点');
-        fields.push(activityDuration(item.elapsed));
+        if (item.elapsed != null) fields.push(activityDuration(item.elapsed));
       }
       if (item.method) fields.push(item.method);
       if (item.sync) fields.push(item.sync);
-      if (item.state === 'failure') fields.unshift(esc(item.reason));
+      if (item.state === 'failure' && item.reason) fields.unshift(esc(item.reason));
       return fields.join(' · ');
     }
 
@@ -150,7 +237,7 @@ export const activityScript = String.raw`
 
     function activityDetails(item) {
       const info = [
-        ['订阅标识', item.slug],
+        ['订阅标识', activityText(item.slug)],
         ['开始时间', activityTime(item.started)],
         ['完成时间', item.done != null && activityTime(item.done)],
         ['获取方式', item.method],
@@ -158,15 +245,17 @@ export const activityScript = String.raw`
         ['主配置', item.sync],
         ['版本号', item.version],
       ].filter(pair => pair[1]).map(pair => '<dt>' + pair[0] + '</dt><dd>' + esc(pair[1]) + '</dd>').join('');
-      const note = item.state === 'partial' ? '<p class="activity-description">' + esc(item.reason) + '</p>' : '';
+      const note = item.reason && item.state !== 'failure' ? '<p class="activity-description">' + esc(item.reason) + '</p>' : '';
       return note + '<dl>' + info + '</dl>';
     }
 
     function activityRow(item) {
+      const name = item.name || activityText(cachedProviders.find(p => p.slug === item.slug)?.name || item.slug);
+      const summary = activitySummary(item);
       return '<details class="activity-item activity-' + item.state + '" id="activity-item-' + item.id + '">' +
         '<summary class="activity-head">' + activityGlyph(item) +
-        '<span class="activity-copy"><span class="activity-title">' + esc(item.name) + '</span>' +
-        '<span class="activity-meta">' + activitySummary(item) + '</span></span>' +
+        '<span class="activity-copy"><span class="activity-title">' + esc(name) + '</span>' +
+        (summary ? '<span class="activity-meta">' + summary + '</span>' : '') + '</span>' +
         '<span class="activity-time">' + activityTime(item.started) + '</span>' +
         '<span class="activity-result">' + activityLabels[item.state].title + '</span>' +
         '<span class="activity-chevron" aria-hidden="true">' + icon('chevron-down', 16) + '</span></summary>' +
@@ -241,9 +330,21 @@ export const activityScript = String.raw`
       goTab('history');
     }
 
+    function emptyActivity(hasEntries) {
+      if (!hasEntries && activityLoading) return '<div class="activity-empty" role="status">正在加载记录…</div>';
+      if (!hasEntries && activityFailed) {
+        return '<div class="activity-empty"><strong role="alert">更新记录加载失败</strong>' +
+          '<button type="button" class="history-link" onclick="loadActivity()">重试</button></div>';
+      }
+      return '<div class="activity-empty">' + icon('history', 32) + '<strong>' +
+        (hasEntries ? '暂无符合条件的记录' : '还没有更新记录') +
+        '</strong><p class="activity-subtitle">' + (hasEntries ? '换个状态查看其他更新。' : '添加或更新订阅后，在这里查看进度和结果。') + '</p></div>';
+    }
+
     function renderActivity() {
       const filter = byId('activity-filter').value;
-      const visible = updateEntries.filter(row => filter === 'all' || row.state === filter);
+      const entries = mergedActivity();
+      const visible = entries.filter(row => filter === 'all' || row.state === filter);
       if (byId('tab-activity').classList.contains('active')) {
         visible.forEach(row => { row.seen = true; });
       }
@@ -251,13 +352,10 @@ export const activityScript = String.raw`
       const expanded = Array.from(list.querySelectorAll('details[open]'), el => el.id);
       const focused = list.contains(document.activeElement) ? document.activeElement.closest('details')?.id : '';
       const clear = byId('activity-clear');
-      clear.disabled = !updateEntries.some(row => row.state !== 'running');
+      clear.disabled = activityClearing || !entries.some(row => row.state !== 'running');
       clear.innerHTML = icon('trash-2', 15) + '清空记录';
       byId('activity-total').textContent = visible.length + ' 条';
-      list.innerHTML = visible.length ? visible.map(activityRow).join('') :
-        '<div class="activity-empty">' + icon('history', 32) + '<strong>' +
-        (updateEntries.length ? '暂无符合条件的记录' : '还没有更新记录') +
-        '</strong><p class="activity-subtitle">' + (updateEntries.length ? '换个状态查看其他更新。' : '添加或更新订阅后，在这里查看进度和结果。') + '</p></div>';
+      list.innerHTML = visible.length ? visible.map(activityRow).join('') : emptyActivity(entries.length > 0);
       for (const id of expanded) {
         const item = byId(id);
         if (item) item.open = true;
@@ -267,14 +365,34 @@ export const activityScript = String.raw`
     }
 
     async function clearActivity() {
-      if (!await ask('清空更新记录','清空本页所有已结束的更新记录？进行中的任务和历史版本不受影响。','清空记录',true)) return;
-      updateEntries = updateEntries.filter(row => row.state === 'running');
-      byId('activity-live').textContent = '';
+      const session = sessionGeneration;
+      if (!loggedIn || activityClearing || !await ask('清空更新记录','仅删除更新记录，保留历史版本。','清空记录',true)) return;
+      if (!loggedIn || session !== sessionGeneration || activityClearing) return;
+      const request = ++activityRequest;
+      const cutoff = completionSequence;
+      activityClearing = true;
+      activityLoading = false;
+      renderActivity();
+      const res = await api('/api/activity', { method: 'DELETE' }).catch(() => null);
+      if (!loggedIn || request !== activityRequest) return;
+      activityClearing = false;
+      if (!res?.ok) {
+        showToast('清空记录失败，请稍后重试');
+        renderActivity();
+        return;
+      }
+      savedActivity = readSavedActivity(Array.isArray(res.data) ? res.data : []);
+      activityFailed = false;
+      updateEntries = updateEntries.filter(row => row.state === 'running' || row.completed > cutoff);
+      if (completionSequence === cutoff) byId('activity-live').textContent = '';
       byId('activity-filter').value = 'all';
       renderActivity();
     }
 
     function resetActivity() {
+      ++activityRequest;
+      activityLoading = activityClearing = activityFailed = false;
+      savedActivity.clear();
       clearInterval(updateTimer);
       updateTimer = null;
       updateEntries = [];

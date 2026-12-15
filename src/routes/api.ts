@@ -8,7 +8,12 @@ import type {
 import { verifyAdminAuth } from "../security/auth.ts";
 import { validateUrl, validateSlug } from "../security/ssrf.ts";
 import * as storage from "../services/storage.ts";
-import { updateProvider } from "../services/updater.ts";
+import { generateRequestId, updateProvider } from "../services/updater.ts";
+import {
+  failureSummary,
+  updateActivityLog,
+  type UpdateActivity,
+} from "../services/activity-log.ts";
 import * as mcStorage from "../services/main-config-storage.ts";
 import {
   buildUnifiedExport,
@@ -83,6 +88,22 @@ export async function handleApi(
   // the provider subscription routes below.
   const llmResponse = await handleLlmApi(request, env, path);
   if (llmResponse) return llmResponse;
+
+  if (path === "/api/activity") {
+    if (!verifyAdminAuth(request, env))
+      return errorResponse("UNAUTHORIZED", "管理员身份验证失败", 401);
+    if (request.method !== "GET" && request.method !== "DELETE")
+      return errorResponse("METHOD_NOT_ALLOWED", "请求方法无效", 405);
+    try {
+      const data = await updateActivityLog(
+        env.SUBSCRIPTION_BUCKET,
+        request.method === "DELETE" ? "clear" : "read",
+      );
+      return json({ ok: true, data });
+    } catch {
+      return errorResponse("ACTIVITY_UNAVAILABLE", "更新记录暂时不可用", 503);
+    }
+  }
 
   // POST /api/unified-import — raw Worker v1 ZIP body.
   if (path === "/api/unified-import") {
@@ -375,6 +396,18 @@ export async function handleApi(
     if (typeof name !== "string" || !name.trim())
       return errorResponse("INVALID_NAME", "请提供订阅名称");
 
+    const activityId = generateRequestId();
+    const started = Date.now();
+    function record(entry: UpdateActivity) {
+      // Logging is isolated from publication and never changes its outcome.
+      const save = updateActivityLog(env.SUBSCRIPTION_BUCKET, entry).catch(
+        () => {
+          console.warn("activity:write-failed", { activityId });
+        },
+      );
+      if (ctx) ctx.waitUntil(save);
+      return save;
+    }
     try {
       const result = await updateProvider(
         env.SUBSCRIPTION_BUCKET,
@@ -386,9 +419,33 @@ export async function handleApi(
         // Version pruning runs after the response instead of delaying it.
         ctx ? (promise) => ctx.waitUntil(promise) : undefined,
         fetchMode,
+        activityId,
       );
+      const sync = result.mainConfigSync?.status;
+      await record({
+        id: activityId,
+        slug,
+        started,
+        done: Date.now(),
+        elapsed: result.elapsedMs,
+        method: result.fetchMethod,
+        state:
+          sync === "failed" || !result.settingsSaved ? "partial" : "success",
+        version: result.meta.versionId,
+        nodes: result.meta.nodeCount,
+        isNew: result.isNew,
+        sync,
+        settingsFailed: !result.settingsSaved,
+        reason:
+          sync === "failed"
+            ? "主配置同步失败"
+            : !result.settingsSaved
+              ? "来源设置未保存"
+              : undefined,
+      });
       return json({
         ok: true,
+        activityId,
         data: {
           versionId: result.meta.versionId,
           isNew: result.isNew,
@@ -403,9 +460,27 @@ export async function handleApi(
         },
       });
     } catch (e) {
-      return errorResponse(
-        "UPDATE_FAILED",
-        e instanceof Error ? e.message : "更新失败",
+      const done = Date.now();
+      await record({
+        id: activityId,
+        slug,
+        started,
+        done,
+        elapsed: done - started,
+        state: "failure",
+        method: typeof source === "string" ? fetchMode : "upload",
+        reason: failureSummary(e),
+      });
+      return json(
+        {
+          ok: false,
+          activityId,
+          error: {
+            code: "UPDATE_FAILED",
+            message: e instanceof Error ? e.message : "更新失败",
+          },
+        },
+        400,
       );
     }
   }
