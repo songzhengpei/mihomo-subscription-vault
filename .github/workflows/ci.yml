@@ -28,5 +28,8 @@ jobs:
       - name: Test
         run: npm test
 
+      - name: Exercise relay recovery with mocked networking and Docker
+        run: sh test/relay-watch.sh deploy/relay-watch.sh
+
       - name: Wrangler dry-run
         run: npx wrangler deploy --dry-run --outdir=.wrangler/dist

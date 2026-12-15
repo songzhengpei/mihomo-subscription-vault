@@ -1,5 +1,7 @@
 # 大模型凭据保管（LLM Credential Vault）设计文档
 
+2026-12-15 后端定版没有改变本文涉及的凭据格式或权限。家庭隧道探测使用单独的 Worker Secret，不能用于读取、导出或恢复保管库。运维密钥管理见 [SECURITY.md](../SECURITY.md)。
+
 > 本文档定义在 Mihomo Subscription Vault 中新增"大模型 API 凭据保管"能力的完整设计。
 > 本文保留原设计背景。现行订阅交换 ZIP 不携带 LLM 凭据。若凭据与订阅共用一个桶，[整桶快照](vault-recovery.md)也会复制凭据对象，恢复时须保留其对应的密钥。
 >

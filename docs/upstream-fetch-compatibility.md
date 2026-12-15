@@ -45,6 +45,18 @@ A raw upload replaces content while preserving any existing online route. A file
 
 ## Home relay
 
+For each update, correlate `provider-fetch:completed` (response headers)
+with `provider-update:finished` (final outcome) by request ID. The final
+event reports `completed`, `partial` or `failed`, the last stage and
+`timingsMs` for stages reached. Fetch includes reading the body. DNS
+verification is part of sync, so do not add its duration twice.
+`imm-dns:verified` reports reuse and target count. A failed DNS check
+can leave a newly saved source paired with the previous managed profile.
+
+The optional [router check](private-upstream-relay.md#隧道自动恢复)
+uses no airport credentials. An upstream HTTP 403, subscription expiry or
+manual authorization window cannot trigger a tunnel restart.
+
 The [home deployment](private-upstream-relay.md) runs cloudflared and the relay on a single host. Keep the VPC origin fixed at IPv4 loopback port 8788. Using `localhost` can cause failed IPv6 connection attempts when only IPv4 is listening. Tailscale may provide administrative access independently.
 
 1. The binding reaches a non-public relay through an account-owned Tunnel.

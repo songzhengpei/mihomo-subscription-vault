@@ -1,5 +1,7 @@
 # 订阅格式支持矩阵
 
+2026-12-15 稳定版沿用既有格式。在线和文件更新都保留原始配置。Flower 和 Imm 的 Provider 可根据上游 hosts 改写入口并保留 TLS 身份。只有符合 [main 联动条件](../README.md#手搓主配置中的-imm-dns-同步) 的 Imm 完整配置才生成配套 DNS 快照。节点列表缺少 DNS 时不会用空策略替换原配置。验证缓存不会写入下发的 YAML。
+
 本文记录 Mihomo Subscription Vault 对机场订阅内容的识别和转换范围。判断依据是
 响应内容，不依赖 URL 后缀或 `Content-Type`。
 

@@ -3,6 +3,7 @@ export interface Env {
   INSTANCE_SECRET?: string;
   BROWSER?: Fetcher;
   UPSTREAM_RELAY?: Fetcher;
+  RELAY_HEALTH_TOKEN?: string;
   ADMIN_TOKEN: string;
   ADMIN_USERNAME?: string;
   ADMIN_PASSWORD_HASH?: string;

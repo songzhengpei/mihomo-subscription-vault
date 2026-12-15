@@ -1,5 +1,7 @@
 # VPS 中继和 Tailscale 出口兼容部署
 
+2026-12-15 稳定版的[隧道自动恢复](private-upstream-relay.md#隧道自动恢复)针对家庭单机拓扑。旧 VPS 桥接部署不直接套用该脚本。切换连接器前先暂停旧的探测任务，确认生产绑定只指向预期设备后再启用。
+
 这份手册只适用于仍需保留 VPS 的旧环境。使用 [iStoreOS 家庭直连](private-upstream-relay.md) 时跳过本页，无需开启出口节点。
 
 ## VPS 部署结果

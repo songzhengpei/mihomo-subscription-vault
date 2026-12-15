@@ -1,5 +1,24 @@
 # 订阅兼容性验收记录
 
+## 2026-12-15 后端稳定版
+
+### 生产只读验收
+
+- 在部署前后请求三个完整配置、两个普通 Provider、独立主配置及 main 引用的版本化 Imm 快照。七个入口均返回 200，响应正文的 SHA-256、长度和条件 HEAD 状态与基线相同。未轮换订阅令牌，未修改代理、DNS 监听或管理接口配置。
+- 使用 Mihomo v1.19.33 在隔离目录执行 `-t`，通过且无警告。30 个策略组没有循环引用。两个分订阅的 108 和 90 个节点与原始 hosts 映射后的入口、TLS 身份一致。验收未逐个连接节点。
+- 对三条生产配置发送 `Accept: application/vnd.mihomo-unified-backup+zip; version=1`，将响应在内存中交给 `parseUnifiedImport`。全部通过，main 包含两个依赖。未向生产桶回灌。
+- 家庭设备使用独立密钥经 Worker → VPC → 隧道 → Relay 探测成功，未认证访问返回 404。已观察到 cron 定时执行。断线、冷却、连续失败上限和恢复使用模拟 Docker 验证，没有人为中断线上隧道。
+
+### 同步与性能
+
+同一生产快照在云端预演两次，读取真实 R2，验证记录只写入临时内存。首次同步 4582 ms，其中 DNS 4332 ms。第二次复用有效验证记录，同步 275 ms。两次结果均为 `unchanged`。这是同一份内容的单组测量，不能推算机场下载速度或长期分位数。结果变化或超过 10 分钟后仍会重新验证。
+
+### 回归方法
+
+1. 执行 `npm run typecheck`、`npm run format:check`、`npm test` 和生产配置的 Wrangler dry-run。本轮 24 个文件、726 项通过，21 项既有用例跳过。
+2. 在 SlClash 目录执行 `flutter test --no-pub test/services/backup test/services/unified_backup_export`，69 项通过。再用 `pwsh -File scripts/test-slclash.ps1 -Client <SlClash目录>` 执行跨项目 ZIP 往返。两轮 Worker 各通过 12 项，Flutter 导出、恢复和再次导出通过。覆盖本地数据库和模拟缓存，不包含真机与真实 WebDAV 覆盖恢复。
+3. 执行 `sh test/relay-watch.sh deploy/relay-watch.sh`。使用生产探测时遵循[家庭部署手册](private-upstream-relay.md#隧道自动恢复)，不要在命令行或日志里输出凭据。
+
 ## 2026-12-14 家庭直连与双向备份
 
 - 生产 Worker 已发布。管理页返回 200，包含新增和编辑的文件入口。未认证的列表与上传请求返回 401，错误的配置和 Provider 下载凭据返回 403。

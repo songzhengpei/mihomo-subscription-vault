@@ -497,6 +497,20 @@ export async function readStoredLatestPointer(
   return { pointer, etag: obj.etag };
 }
 
+export async function readPinnedClientPolicy(
+  bucket: R2Bucket,
+  slug: string,
+  pointer: LatestVersionPointer,
+) {
+  const { meta } = await resolveV1Version(
+    bucket,
+    slug,
+    pointer.versionId,
+    pointer,
+  );
+  return meta.distribution.clientUpdatePolicy;
+}
+
 export async function getProviderMeta(
   bucket: R2Bucket,
   slug: string,
@@ -2115,7 +2129,7 @@ async function sha256HexBytes(data: ArrayBuffer): Promise<string> {
  * Returns the V1 pointer, validated meta, and the standard profile key.
  * Throws PublicProviderError on any failure.
  */
-async function resolveProfileCore(
+export async function resolveProfileCore(
   bucket: R2Bucket,
   slug: string,
 ): Promise<{
@@ -2188,8 +2202,16 @@ export async function resolveAndVerifyProfileBytes(
   bucket: R2Bucket,
   slug: string,
 ): Promise<ResolvedProfileBytes> {
-  const { pointer, meta, profileKey } = await resolveProfileCore(bucket, slug);
+  return readVerifiedProfileBytes(
+    bucket,
+    await resolveProfileCore(bucket, slug),
+  );
+}
 
+export async function readVerifiedProfileBytes(
+  bucket: R2Bucket,
+  { pointer, meta, profileKey }: Awaited<ReturnType<typeof resolveProfileCore>>,
+): Promise<ResolvedProfileBytes> {
   const obj = await bucket.get(profileKey);
   if (!obj) {
     throw publicErr("CONFIG_CORRUPTED", `profile.yaml 缺失: ${profileKey}`);

@@ -94,6 +94,29 @@ npx wrangler vpc service update <SERVICE_ID> --name <CURRENT_NAME> --type http -
 4. 家庭路径独立通过后再移除旧容器、专用镜像和旧主机的 Tunnel Token。不要清空 Docker，不要移除仍在使用的 Tunnel 或 VPC Service。Tailscale 设备状态和历史配置按私密回退资料单独保护。若要轮换共享 Tunnel Token，先准备好新连接器的切换窗口。
 5. 有效授权窗口内用真实来源验收。中继能下载测试文件不代表机场会接受过期链接。旧方案的完整操作另见 [VPS 兼容手册](vps-relay-legacy.md)。
 
+## 隧道自动恢复
+
+只在运行专用家庭隧道的主机上启用。路由器每两分钟向 Worker 发送一次带独立凭据的 POST。Worker 通过生产 VPC 绑定访问固定的 `GET /health`。整个过程不读取订阅、不调用机场、不开放公网代理。Docker 的重启策略只处理进程退出，这个检查另行覆盖容器仍在运行但隧道无法转发的情况。
+
+1. 准备 curl、flock、logger、Docker CLI 和 cron。使用密码管理器生成独立的 32 字节随机值，编码为 64 个十六进制字符。运行 `npx wrangler secret put RELAY_HEALTH_TOKEN --config wrangler.production.jsonc` 并在提示中填入。至少 32 个字符，不得复用管理员、下载或隧道凭据。
+2. 在家庭设备上建立仅 root 可访问的持久目录，例如 `/mnt/mydisk/docker-maintenance/vault-watch`，权限 0700。放入 [relay-watch.sh](../deploy/relay-watch.sh)，权限 0700。在同目录用本机编辑器建立权限 0600 的 `probe.curl`，将下列两处占位符换成实际值。不要把密钥放在命令行、Git、请求 URL 或日志里。
+
+   ```text
+   url = "https://<Worker 域名>/internal/relay-health"
+   header = "Authorization: Bearer <独立探测密钥>"
+   ```
+
+3. 进入该目录，执行 `curl -q -sS --max-time 18 --proto '=https' -X POST -K probe.curl -w ' %{http_code}'`，应得到 `relay:ok 200`。未认证、未配置密钥或误用 GET 返回 404，缺少中继绑定返回 503。再手动执行一次 `sh relay-watch.sh`。
+4. 保留其他任务，在 root 的 crontab 增加以下一行。目录可调整。脚本默认使用本项目 Compose 的隧道容器名及回环端口 8788。
+
+   ```cron
+   */2 * * * * /bin/sh /mnt/mydisk/docker-maintenance/vault-watch/relay-watch.sh
+   ```
+
+只有连续三次收到 `relay:failed 502`、本机 Relay 正常且指定隧道容器正在运行，才重启该隧道。超过 5 分钟的探测间隔会重置连续计数。认证失败、普通网络超时、其他 5xx 等不确定响应打断计数。冷却 30 分钟，每次持续故障最多重启两次，成功后恢复额度。脚本使用文件锁防止重入。异常时查看 `logread -e vault-relay`、`watch.state` 及隧道日志。不要手工删除状态来连续重启。
+
+验证恢复逻辑可在仓库根目录运行 `sh test/relay-watch.sh deploy/relay-watch.sh`，使用模拟时钟、网络和 Docker。停用时先移除这一条 cron，确认无运行任务，再撤销专用密钥和本机凭据。回滚到不提供探测接口的 Worker 前也应暂停该任务。
+
 ## 日常维护
 
 点击「更新」沿用已保存的地址和方式。「仅私有中继」跳过直连和浏览器。中继不会代登录、生成 Token 或打开机场的下载窗口。家庭路由器其他代理插件也可能改变出口，遇到 403 要分别检查官网授权、UA 和网络。

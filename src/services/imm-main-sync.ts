@@ -9,7 +9,8 @@ import { verifyDownloadAuth } from "../security/auth.ts";
 import { validateMainConfigYaml } from "./main-config-storage.ts";
 import {
   getLatest,
-  getVersionYaml,
+  PublicProviderError,
+  sha256Hex,
   resolveAndVerifyProfileBytes,
 } from "./storage.ts";
 import { generateProviderYaml, parseAndValidateProvider } from "./validator.ts";
@@ -193,10 +194,59 @@ function hasPublicAnswer(answer: ReturnType<typeof decode>, host: string) {
   return false;
 }
 
-async function verifyDns(targets: Map<string, string[]>) {
-  // Avoid starting an unbounded number of fetches when an upstream changes format.
+// One bounded, optional receipt per bucket. No URLs, tokens or node names.
+const receiptKey = "vault/main-config/managed/dns-check-v1.json";
+const reuseMs = 10 * 60_000;
+
+interface DnsReceipt {
+  digest: string;
+  checked: number;
+  preferred: string[];
+}
+
+async function readReceipt(bucket: R2Bucket): Promise<DnsReceipt | undefined> {
+  try {
+    const receipt = await (await bucket.get(receiptKey))?.json<DnsReceipt>();
+    if (
+      receipt &&
+      Number.isSafeInteger(receipt.checked) &&
+      digestPattern.test(receipt.digest) &&
+      Array.isArray(receipt.preferred) &&
+      receipt.preferred.length <= 24 &&
+      receipt.preferred.every(
+        (v) => typeof v === "string" && digestPattern.test(v),
+      )
+    )
+      return receipt;
+  } catch {
+    /* Optional optimization. Verify live on a cache miss. */
+  }
+}
+
+async function verifyDns(targets: Map<string, string[]>, preferred: string[]) {
+  if (targets.size > 24)
+    throw new ImmSyncError("待验证的 imm DNS 请求过多，主配置未发布");
   let remaining = 24;
-  for (const [host, endpoints] of targets) {
+  const successes = new Set<string>();
+  const entries = [...targets];
+  const names = new Map<string, string>();
+  // Hash only a bounded number of endpoints. Hints only reorder the current allowlist.
+  const candidates = [
+    ...new Set(entries.flatMap(([, list]) => list.slice(0, 24))),
+  ].slice(0, 24);
+  await Promise.all(
+    candidates.map(async (endpoint) => {
+      names.set(endpoint, await sha256Hex(endpoint));
+    }),
+  );
+  async function resolveOne([host, endpoints]: [string, string[]]) {
+    const order = endpoints
+      .slice(0, 24)
+      .sort(
+        (a, b) =>
+          Number(preferred.includes(names.get(b) ?? "")) -
+          Number(preferred.includes(names.get(a) ?? "")),
+      );
     const payload = encode({
       type: "query",
       id: 0,
@@ -204,7 +254,7 @@ async function verifyDns(targets: Map<string, string[]>) {
       questions: [{ name: host, type: "A" }],
     });
     let resolved = false;
-    for (const endpoint of endpoints) {
+    for (const endpoint of order) {
       if (remaining-- <= 0)
         throw new ImmSyncError("待验证的 imm DNS 请求过多，主配置未发布");
       try {
@@ -217,7 +267,9 @@ async function verifyDns(targets: Map<string, string[]>) {
             Accept: "application/dns-message",
           },
           body: new Uint8Array(payload),
-          redirect: "error",
+          // Older Workers compatibility dates reject "error" before sending.
+          // A manual 3xx fails the response.ok check without forwarding the query.
+          redirect: "manual",
           signal: AbortSignal.timeout(3000),
         });
         if (
@@ -231,7 +283,11 @@ async function verifyDns(targets: Map<string, string[]>) {
           continue;
         }
         resolved = hasPublicAnswer(await readDnsResponse(response), host);
-        if (resolved) break;
+        if (resolved) {
+          const hint = names.get(endpoint);
+          if (hint) successes.add(hint);
+          break;
+        }
       } catch {
         // A different endpoint advertised by the same subscription may still work.
       }
@@ -240,6 +296,29 @@ async function verifyDns(targets: Map<string, string[]>) {
       throw new ImmSyncError(
         "imm 专用 DNS 未返回可用的 IPv4 地址，主配置未发布",
       );
+  }
+
+  // Limit simultaneous lookups and drain both before reporting a failure.
+  for (let i = 0; i < entries.length; i += 2) {
+    const results = await Promise.allSettled(
+      entries.slice(i, i + 2).map(resolveOne),
+    );
+    for (const result of results)
+      if (result.status === "rejected") throw result.reason;
+  }
+  return [...successes];
+}
+
+async function currentProfile(bucket: R2Bucket, slug: string) {
+  try {
+    return await resolveAndVerifyProfileBytes(bucket, slug);
+  } catch (error) {
+    if (
+      error instanceof PublicProviderError &&
+      error.code === "CONFIG_NOT_FOUND"
+    )
+      return;
+    throw error;
   }
 }
 
@@ -324,11 +403,12 @@ export async function syncImmMainConfig(
     upstream?: Record<string, unknown>;
     proxies: ProxyNode[];
   },
+  requestId?: string,
 ): Promise<ImmMainSyncResult | undefined> {
   try {
     const bucket = env.SUBSCRIPTION_BUCKET;
-    if (!(await getLatest(bucket, "main"))) return;
-    const active = await resolveAndVerifyProfileBytes(bucket, "main");
+    const active = await currentProfile(bucket, "main");
+    if (!active) return;
     const baseVersion = active.pointer.versionId;
     const source = await readVerifiedSource(bucket, active.meta.artifacts.raw);
     const doc = parseDocument(source);
@@ -352,15 +432,15 @@ export async function syncImmMainConfig(
       return;
 
     if (!updatedImm) {
-      if (!(await getLatest(bucket, "imm"))) return;
-      const immVersion = await resolveAndVerifyProfileBytes(bucket, "imm");
-      const raw = parseAndValidateProvider(
-        await readVerifiedSource(bucket, immVersion.meta.artifacts.raw),
-      );
-      const proxies = parseAndValidateProvider(
-        (await getVersionYaml(bucket, "imm", immVersion.pointer.versionId)) ??
-          "",
-      );
+      const immVersion = await currentProfile(bucket, "imm");
+      if (!immVersion) return;
+      const { raw: rawRef, provider: providerRef } = immVersion.meta.artifacts;
+      const [rawText, nodeText] = await Promise.all([
+        readVerifiedSource(bucket, rawRef),
+        readVerifiedSource(bucket, providerRef),
+      ]);
+      const raw = parseAndValidateProvider(rawText);
+      const proxies = parseAndValidateProvider(nodeText);
       if (!raw.valid || !proxies.valid || !proxies.proxies)
         throw new ImmSyncError("无法读取 imm 当前快照");
       updatedImm = {
@@ -427,18 +507,58 @@ export async function syncImmMainConfig(
     const yaml = doc.toString({ lineWidth: 0 });
     validateMainConfigYaml(yaml);
     const profileKey = managedProfileKey(baseVersion);
-    const previous = await bucket.get(profileKey);
-    if (previous && (await previous.text()) === yaml)
-      return { status: "unchanged" };
-
-    await verifyDns(imm.targets);
     const key = artifactKey(digest);
-    const written = await bucket.put(key, bytes, {
-      onlyIf: { etagDoesNotMatch: "*" },
-      httpMetadata: { contentType: "text/yaml; charset=utf-8" },
+    // Rendered bytes include the node digest, all DNS policies and the parent config.
+    const [previous, receipt, fingerprint, snapshot] = await Promise.all([
+      bucket.get(profileKey),
+      readReceipt(bucket),
+      sha256Hex(yaml),
+      bucket.get(key),
+    ]);
+    const unchanged = previous && (await previous.text()) === yaml;
+    if (snapshot && (await snapshot.text()) !== providerYaml)
+      throw new ImmSyncError("imm 节点快照完整性校验失败");
+    const age = receipt ? Date.now() - receipt.checked : -1;
+    const reuse = receipt?.digest === fingerprint && age >= 0 && age < reuseMs;
+    const started = Date.now();
+    if (!reuse) {
+      const preferred = await verifyDns(
+        imm.targets,
+        age >= 0 && age < 86400000 ? (receipt?.preferred ?? []) : [],
+      ).catch((error) => {
+        console.warn("imm-dns:failed", {
+          requestId,
+          targets: imm.targets.size,
+          elapsedMs: Date.now() - started,
+        });
+        throw error;
+      });
+      await bucket
+        .put(
+          receiptKey,
+          JSON.stringify({
+            digest: fingerprint,
+            checked: Date.now(),
+            preferred,
+          }),
+        )
+        .catch(() => console.warn("imm-dns:receipt-write-failed"));
+    }
+    console.info("imm-dns:verified", {
+      requestId,
+      reused: reuse,
+      targets: imm.targets.size,
+      elapsedMs: Date.now() - started,
     });
-    if (!written && (await (await bucket.get(key))?.text()) !== providerYaml)
-      throw new ImmSyncError("imm 节点快照保存失败");
+    if (!snapshot) {
+      const written = await bucket.put(key, bytes, {
+        onlyIf: { etagDoesNotMatch: "*" },
+        httpMetadata: { contentType: "text/yaml; charset=utf-8" },
+      });
+      if (!written && (await (await bucket.get(key))?.text()) !== providerYaml)
+        throw new ImmSyncError("imm 节点快照保存失败");
+    }
+    if (unchanged) return { status: "unchanged" };
     const [latestImm, latestMain] = await Promise.all([
       getLatest(bucket, "imm"),
       getLatest(bucket, "main"),

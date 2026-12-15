@@ -10,6 +10,7 @@ import {
 import { handleSetupRoute } from "./routes/setup.ts";
 import { resolveRuntimeEnv } from "./services/instance-config.ts";
 import { handleManagedImm } from "./services/imm-main-sync.ts";
+import { relayHealth } from "./routes/relay-health.ts";
 
 export default {
   async fetch(
@@ -21,6 +22,8 @@ export default {
     const path = url.pathname;
 
     try {
+      if (path === "/internal/relay-health")
+        return await relayHealth(request, env);
       const setupResponse = await handleSetupRoute(request, env, path);
       if (setupResponse) return setupResponse;
 

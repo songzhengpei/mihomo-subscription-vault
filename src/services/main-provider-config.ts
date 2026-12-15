@@ -70,14 +70,22 @@ interface Profile {
   contentLength: number;
 }
 
+// Only remember the digest of a verified no-op. Never cache bytes or decisions
+// depending on a mutable imm provider, and never skip R2 integrity checks.
+let unchangedFingerprint: string | undefined;
+
 export async function prepareMainProviderConfig(
   profile: Profile,
   env: Env,
   requestUrl: string,
 ): Promise<Profile> {
+  const origin = new URL(env.PUBLIC_BASE_URL || requestUrl).origin;
+  const fingerprint = await sha256Hex(
+    JSON.stringify([profile.sha256, origin, env.DOWNLOAD_TOKEN]),
+  );
+  if (unchangedFingerprint === fingerprint) return profile;
   const doc = parseDocument(new TextDecoder().decode(profile.bytes));
   if (doc.errors.length) return profile;
-  const origin = new URL(env.PUBLIC_BASE_URL || requestUrl).origin;
   const hosts = doc.get("hosts", true);
   const flower = doc.getIn(["proxy-providers", "Flower"], true);
   let changed = false;
@@ -122,6 +130,8 @@ export async function prepareMainProviderConfig(
           ) || changed;
       }
     }
+  } else if (!changed) {
+    unchangedFingerprint = fingerprint;
   }
   if (!changed) return profile;
   const yaml = doc.toString({ lineWidth: 0 });

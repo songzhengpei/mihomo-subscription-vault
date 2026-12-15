@@ -4,7 +4,8 @@ import { prepareMainProviderConfig } from "../services/main-provider-config.ts";
 import { validateSlug } from "../security/ssrf.ts";
 import { verifyDownloadAuth } from "../security/auth.ts";
 import {
-  resolveAndVerifyProfileBytes,
+  resolveProfileCore,
+  readVerifiedProfileBytes,
   resolveProfileMetadata,
   PublicProviderError,
   VersionPublishError,
@@ -241,17 +242,18 @@ export async function handleConfig(
       }
 
       // main HEAD also needs the rendered content to compute the correct ETag.
-      const resolved = await resolveAndVerifyProfileBytes(
-        env.SUBSCRIPTION_BUCKET,
-        slug,
-      );
+      const bucket = env.SUBSCRIPTION_BUCKET;
+      const core = await resolveProfileCore(bucket, slug);
+      const [resolved, managed] = await Promise.all([
+        readVerifiedProfileBytes(bucket, core),
+        slug === "main"
+          ? readManagedMainProfile(bucket, core.pointer.versionId)
+          : undefined,
+      ]);
       const profile =
         slug === "main"
           ? await prepareMainProviderConfig(
-              (await readManagedMainProfile(
-                env.SUBSCRIPTION_BUCKET,
-                resolved.pointer.versionId,
-              )) ?? resolved,
+              managed ?? resolved,
               env,
               request.url,
             )

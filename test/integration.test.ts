@@ -5,7 +5,10 @@ import {
   getMainConfig,
   publishMainConfig,
 } from "../src/services/main-config-storage.ts";
-import { handleManagedImm } from "../src/services/imm-main-sync.ts";
+import {
+  handleManagedImm,
+  syncImmMainConfig,
+} from "../src/services/imm-main-sync.ts";
 import { handleConfig } from "../src/routes/config.ts";
 import { decode, encode } from "dns-packet";
 import { load } from "js-yaml";
@@ -263,7 +266,7 @@ ${alias ? `hosts:\n  ${host}: ${alias}\n` : ""}`;
       vi.fn(async (input: string | URL, options?: RequestInit) => {
         if (new URL(input).hostname === "upstream.example.com")
           return new Response(source);
-        expect(options?.redirect).toBe("error");
+        expect(options?.redirect).toBe("manual");
         const query = decode(Buffer.from(options?.body as Uint8Array));
         const host = query.questions![0]!.name;
         lookedUp.push(host);
@@ -303,7 +306,7 @@ ${alias ? `hosts:\n  ${host}: ${alias}\n` : ""}`;
     );
   }
 
-  async function saveMainProfile(yaml: string) {
+  async function saveMainProfile(yaml: string, name = "Connect") {
     await storage.publishProviderVersion(bucket, {
       providerSlug: "main",
       subscriptionId: "main-identity",
@@ -314,7 +317,7 @@ ${alias ? `hosts:\n  ${host}: ${alias}\n` : ""}`;
       nodeCount: 0,
       generatorVersion: "1.0.0",
       distribution: {
-        providerName: "Connect",
+        providerName: name,
         sourceHost: "upstream.example.com",
       },
     });
@@ -605,6 +608,150 @@ ${alias ? `hosts:\n  ${host}: ${alias}\n` : ""}`;
     expect(
       parsed["proxy-providers"].ImmTelecom.override["override-expr"],
     ).toEqual([".udp = true"]);
+  });
+
+  it("reuses a matching DNS check across main versions, then revalidates after expiry", async () => {
+    await saveMainProfile(main);
+    const lookups = stubImm(immUpstream(newHost, newAlias));
+    expect((await updateImm()).data?.mainConfigSync).toEqual({
+      status: "updated",
+    });
+    const before = await (await mainProfile()).text();
+    const first = await storage.getLatest(bucket, "main");
+    await saveMainProfile(main, "renamed");
+    expect((await storage.getLatest(bucket, "main"))!.versionId).not.toBe(
+      first!.versionId,
+    );
+    expect(await syncImmMainConfig(env)).toEqual({ status: "updated" });
+    expect(lookups).toEqual([newAlias]);
+    expect(await (await mainProfile()).text()).toBe(before);
+    const key = "vault/main-config/managed/dns-check-v1.json";
+    const receipt = await (await bucket.get(key))!.json<
+      Record<string, unknown>
+    >();
+    expect(JSON.stringify(receipt)).not.toContain("example");
+    await bucket.put(
+      key,
+      JSON.stringify({ ...receipt, checked: Date.now() - 601000 }),
+    );
+    expect(await syncImmMainConfig(env)).toEqual({ status: "unchanged" });
+    expect(lookups).toHaveLength(2);
+    await bucket.put(key, "bad");
+    expect(await syncImmMainConfig(env)).toEqual({ status: "unchanged" });
+    expect(lookups).toHaveLength(3);
+    const failed = stubImm(
+      immUpstream(newHost, newAlias, "other.example.net"),
+      false,
+    );
+    expect((await updateImm()).data?.mainConfigSync).toMatchObject({
+      status: "failed",
+    });
+    expect(failed).toEqual([newAlias]);
+    expect(await (await mainProfile()).text()).toBe(before);
+  });
+
+  it("checks two domains in parallel and prefers a successful endpoint without reordering the YAML", async () => {
+    await saveMainProfile(main);
+    let active = 0,
+      peak = 0;
+    const hits: string[] = [];
+    let source = immUpstream(newHost)
+      .replace(
+        "dns:\n",
+        "  - {name: extra, type: ss, server: two.example.net, port: 443, password: test, cipher: aes-128-gcm}\ndns:\n",
+      )
+      .replace(
+        "nameserver: [",
+        "nameserver: [https://slow.example.org/dns-query, ",
+      );
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL, opts?: RequestInit) => {
+        const name = new URL(input).hostname;
+        if (name === "upstream.example.com") return new Response(source);
+        hits.push(name);
+        active++;
+        peak = Math.max(peak, active);
+        await new Promise((r) => setTimeout(r, 5));
+        active--;
+        if (name === "slow.example.org")
+          return new Response(null, { status: 503 });
+        const { questions } = decode(Buffer.from(opts?.body as Uint8Array));
+        const data = encode({
+          type: "response",
+          id: 0,
+          questions,
+          answers: [
+            { type: "A", name: questions![0]!.name, data: "8.8.8.8", ttl: 20 },
+          ],
+        });
+        return new Response(new Uint8Array(data), {
+          headers: { "Content-Type": "application/dns-message" },
+        });
+      }),
+    );
+    expect((await updateImm()).data?.mainConfigSync).toEqual({
+      status: "updated",
+    });
+    expect(peak).toBe(2);
+    expect(hits).toHaveLength(4);
+    hits.length = 0;
+    source = source.replace("two.example.net", "three.example.net");
+    expect((await updateImm()).data?.mainConfigSync).toEqual({
+      status: "updated",
+    });
+    expect(hits).toEqual(["new-doh.example.net", "new-doh.example.net"]);
+    expect(
+      (load(await (await mainProfile()).text()) as any).airportPrivateDNS[0],
+    ).toContain("slow.example.org");
+  });
+
+  it("records the final sync outcome without logging credentials", async () => {
+    await saveMainProfile(main);
+    stubImm(immUpstream(newHost), false);
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      await updateImm("https://upstream.example.com/secret-fixture");
+      expect(info).toHaveBeenCalledWith(
+        "provider-update:finished",
+        expect.objectContaining({
+          status: "partial",
+          syncStatus: "failed",
+          timingsMs: expect.objectContaining({
+            sync: expect.any(Number),
+            publish: expect.any(Number),
+          }),
+        }),
+      );
+      expect(JSON.stringify(info.mock.calls)).not.toContain("secret-fixture");
+    } finally {
+      info.mockRestore();
+    }
+  });
+
+  it("rejects a DoH redirect without forwarding the query or publishing a snapshot", async () => {
+    await saveMainProfile(main);
+    const before = await (await mainProfile()).text();
+    const source = immUpstream(newHost, newAlias);
+    const lookup = vi.fn(async (input: string | URL, options?: RequestInit) => {
+      if (new URL(input).hostname === "upstream.example.com")
+        return new Response(source);
+      return new Response(null, {
+        status: 307,
+        headers: { Location: "https://elsewhere.example.net/dns-query" },
+      });
+    });
+    vi.stubGlobal("fetch", lookup);
+    expect((await updateImm()).data?.mainConfigSync).toMatchObject({
+      status: "failed",
+      message: expect.stringContaining("IPv4"),
+    });
+    expect(lookup).toHaveBeenCalledTimes(2);
+    expect(new URL(lookup.mock.calls[1]![0]).hostname).toBe(
+      "new-doh.example.net",
+    );
+    expect(lookup.mock.calls[1]![1]?.redirect).toBe("manual");
+    expect(await (await mainProfile()).text()).toBe(before);
   });
 
   it("saves the raw subscription and new link even when the main DNS cannot be verified", async () => {

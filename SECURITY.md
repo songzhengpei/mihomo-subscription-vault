@@ -2,6 +2,19 @@
 
 ## Secrets
 
+The optional home recovery job uses a separate `RELAY_HEALTH_TOKEN` with
+at least 32 characters. Generate 32 random bytes and encode as hex. Store
+the same value as a Worker secret and in the router's root-only curl file.
+The probe accepts only an authenticated POST and checks the fixed private
+health endpoint. It cannot fetch arbitrary URLs or read subscriptions.
+Keep this token out of cron entries, shell history, diagnostics, ZIP exports
+and Git. Rotate both copies together if exposed.
+
+The backend preserves user-supplied network settings. Before importing a
+profile on another device, check its effective controller, proxy and DNS
+listeners. Restrict management access to loopback or protect remote
+management with authentication and network access controls.
+
 New one-click deployments require one Cloudflare Worker Secret, never stored in
 source code:
 

@@ -514,59 +514,50 @@ async function computeNodeStats(
   let excluded = 0;
   const dependencies: InternalDependencyInfo[] = [];
   const dependencyProxies: ProxyNode[] = [];
-  const resolvedSlugs = new Map<
-    string,
-    {
-      subscriptionId: string;
-      uid: string;
-      versionId: string;
-      nodeCount: number;
-      providerSha256: string;
-      profileSha256: string;
+  // Keep first occurrence and output order, with at most two bundles in flight.
+  const refs = [...internalRefs.values()];
+  const seen = new Set<string>();
+  const unique = refs.filter((ref) => {
+    if (seen.has(ref.slug)) return false;
+    seen.add(ref.slug);
+    return true;
+  });
+  for (let i = 0; i < unique.length; i += 2) {
+    const batch = unique.slice(i, i + 2);
+    const bundles = await Promise.all(
+      batch.map((ref) => resolveInternalDependency(bucket, ref.slug)),
+    );
+    for (const [index, ref] of batch.entries()) {
+      const resolved = bundles[index];
+      if (!resolved) {
+        throw new Error(
+          `内部依赖 Provider ${ref.slug} 缺失或损坏，无法完成更新`,
+        );
+      }
+
+      const {
+        total,
+        excluded: excl,
+        effective,
+      } = applyExcludeFilter(resolved.proxies, ref.excludeFilter);
+
+      dependencyRaw += total;
+      excluded += excl;
+      dependencyProxies.push(...effective);
+
+      dependencies.push({
+        slug: ref.slug,
+        subscriptionId: resolved.subscriptionId,
+        uid: resolved.uid,
+        versionId: resolved.versionId,
+        nodeCount: total,
+        excludedCount: excl,
+        effectiveCount: effective.length,
+        providerSha256: resolved.providerSha256,
+        profileSha256: resolved.profileSha256,
+      });
     }
-  >();
-
-  for (const [, ref] of internalRefs) {
-    // Deduplicate: same slug only resolved once
-    if (resolvedSlugs.has(ref.slug)) continue;
-
-    const resolved = await resolveInternalDependency(bucket, ref.slug);
-    if (!resolved) {
-      throw new Error(`内部依赖 Provider ${ref.slug} 缺失或损坏，无法完成更新`);
-    }
-
-    const {
-      total,
-      excluded: excl,
-      effective,
-    } = applyExcludeFilter(resolved.proxies, ref.excludeFilter);
-
-    dependencyRaw += total;
-    excluded += excl;
-    dependencyProxies.push(...effective);
-
-    resolvedSlugs.set(ref.slug, {
-      subscriptionId: resolved.subscriptionId,
-      uid: resolved.uid,
-      versionId: resolved.versionId,
-      nodeCount: total,
-      providerSha256: resolved.providerSha256,
-      profileSha256: resolved.profileSha256,
-    });
-
-    dependencies.push({
-      slug: ref.slug,
-      subscriptionId: resolved.subscriptionId,
-      uid: resolved.uid,
-      versionId: resolved.versionId,
-      nodeCount: total,
-      excludedCount: excl,
-      effectiveCount: effective.length,
-      providerSha256: resolved.providerSha256,
-      profileSha256: resolved.profileSha256,
-    });
   }
-
   const effective = inline + dependencyRaw - excluded;
 
   const materialized = materializeProviderProxies(
@@ -717,243 +708,288 @@ export async function updateProvider(
   elapsedMs: number;
   settingsSaved: boolean;
 }> {
-  const config = getConfig(env);
-  const userAgent = normalizeUpstreamUserAgent(requestedUserAgent);
   const requestId = generateRequestId();
-
-  // 1. Read raw stored pointer (no compatibility projection)
-  const stored = await storage.readStoredLatestPointer(bucket, slug);
-  let subscriptionId: string;
-  let existingClientUpdatePolicy: ClientUpdatePolicy | undefined;
-
-  if (stored && isLatestVersionPointerV1(stored.pointer)) {
-    // V1: reuse identity
-    subscriptionId = stored.pointer.subscriptionId;
-    try {
-      existingClientUpdatePolicy = (
-        await storage.resolveProviderBundleMetadata(bucket, slug)
-      )?.meta.distribution.clientUpdatePolicy;
-    } catch {
-      // Existing corruption remains handled by the publication kernel.
-    }
-  } else {
-    // Legacy or first publish: generate new identity
-    subscriptionId = crypto.randomUUID();
-  }
-
-  // Explicit routes never disclose a URL to a different exit on failure.
-  const mode =
-    requestedMode ??
-    (stored && typeof source === "string"
-      ? (await storage.getProviderSourceSettings(bucket, slug)).fetchMode
-      : undefined) ??
-    "auto";
-  const fetchStartedAt = Date.now();
-  const { response, finalUrl, fetchMethod } =
-    typeof source === "string"
-      ? await acquireUpstream(
-          source,
-          env,
-          config,
-          userAgent,
-          mode,
-          slug,
-          requestId,
-        )
-      : {
-          response: new Response(source.body),
-          finalUrl: "",
-          fetchMethod: "upload" as const,
-        };
-  const sourceHost =
-    fetchMethod === "upload" ? "manual" : extractHost(finalUrl);
-
-  console.info("provider-fetch:completed", {
-    slug,
-    requestId,
-    method: fetchMethod,
-    status: response.status,
-    elapsedMs: Date.now() - fetchStartedAt,
-  });
-
-  if (!response.ok) {
-    await response.body?.cancel();
-    throw new Error(`上游返回 HTTP ${response.status}`);
-  }
-
-  const { content: rawText, truncated } = await readBodyWithLimit(
-    response,
-    config.maxSourceBytes,
-    config.fetchTimeoutMs,
-  );
-
-  if (truncated) {
-    throw new Error(
-      `上游内容超过大小限制 (${(config.maxSourceBytes / 1024 / 1024).toFixed(1)}MB)`,
-    );
-  }
-
-  const stagingMeta = {
-    sourceUrl: sourceHost,
-    fetchedAt: new Date().toISOString(),
-    contentLength: new TextEncoder().encode(rawText).length,
+  const started = Date.now();
+  const timings: Record<string, number> = {};
+  let phase = "metadata";
+  let since = started;
+  const next = (name: string) => {
+    const now = Date.now();
+    timings[phase] = now - since;
+    since = now;
+    phase = name;
   };
-  const validation = parseAndValidateProvider(rawText);
-  let providerProxies: ProxyNode[];
-  let published: Awaited<ReturnType<typeof storage.publishProviderVersion>>;
+  let status = "failed";
+  let method: string | undefined;
+  let syncStatus: string | undefined;
+  let settingsSaved: boolean | undefined;
+  let stagingSaved: boolean | undefined;
   try {
-    if (!validation.valid || !validation.proxies)
-      throw new Error(validation.error || "验证失败");
+    const config = getConfig(env);
+    const userAgent = normalizeUpstreamUserAgent(requestedUserAgent);
 
-    const publicBaseUrl = (env.PUBLIC_BASE_URL || "").replace(/\/+$/, "");
-    const downloadToken = env.DOWNLOAD_TOKEN || "";
+    // 1. Read raw stored pointer (no compatibility projection)
+    const stored = await storage.readStoredLatestPointer(bucket, slug);
+    let subscriptionId: string;
+    let existingClientUpdatePolicy: ClientUpdatePolicy | undefined;
 
-    // 4. Resolve internal dependencies so provider.yaml can be materialized
-    const { nodeStats, internalDependencies, materializedProxies } =
-      await computeNodeStats(
-        bucket,
+    if (stored && isLatestVersionPointerV1(stored.pointer)) {
+      // V1: reuse identity
+      subscriptionId = stored.pointer.subscriptionId;
+      try {
+        existingClientUpdatePolicy = await storage.readPinnedClientPolicy(
+          bucket,
+          slug,
+          stored.pointer,
+        );
+      } catch {
+        // Existing corruption remains handled by the publication kernel.
+      }
+    } else {
+      // Legacy or first publish: generate new identity
+      subscriptionId = crypto.randomUUID();
+    }
+
+    // Explicit routes never disclose a URL to a different exit on failure.
+    const mode =
+      requestedMode ??
+      (stored && typeof source === "string"
+        ? (await storage.getProviderSourceSettings(bucket, slug)).fetchMode
+        : undefined) ??
+      "auto";
+    next("fetch");
+    const fetchStartedAt = Date.now();
+    const { response, finalUrl, fetchMethod } =
+      typeof source === "string"
+        ? await acquireUpstream(
+            source,
+            env,
+            config,
+            userAgent,
+            mode,
+            slug,
+            requestId,
+          )
+        : {
+            response: new Response(source.body),
+            finalUrl: "",
+            fetchMethod: "upload" as const,
+          };
+    method = fetchMethod;
+    const sourceHost =
+      fetchMethod === "upload" ? "manual" : extractHost(finalUrl);
+
+    console.info("provider-fetch:completed", {
+      slug,
+      requestId,
+      method: fetchMethod,
+      status: response.status,
+      elapsedMs: Date.now() - fetchStartedAt,
+    });
+
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error(`上游返回 HTTP ${response.status}`);
+    }
+
+    const { content: rawText, truncated } = await readBodyWithLimit(
+      response,
+      config.maxSourceBytes,
+      config.fetchTimeoutMs,
+    );
+
+    if (truncated) {
+      throw new Error(
+        `上游内容超过大小限制 (${(config.maxSourceBytes / 1024 / 1024).toFixed(1)}MB)`,
+      );
+    }
+
+    next("validation");
+    const stagingMeta = {
+      sourceUrl: sourceHost,
+      fetchedAt: new Date().toISOString(),
+      contentLength: new TextEncoder().encode(rawText).length,
+    };
+    const validation = parseAndValidateProvider(rawText);
+    let providerProxies: ProxyNode[];
+    let published: Awaited<ReturnType<typeof storage.publishProviderVersion>>;
+    try {
+      if (!validation.valid || !validation.proxies)
+        throw new Error(validation.error || "验证失败");
+
+      const publicBaseUrl = (env.PUBLIC_BASE_URL || "").replace(/\/+$/, "");
+      const downloadToken = env.DOWNLOAD_TOKEN || "";
+
+      // 4. Resolve internal dependencies so provider.yaml can be materialized
+      next("dependencies");
+      const { nodeStats, internalDependencies, materializedProxies } =
+        await computeNodeStats(
+          bucket,
+          validation.proxies,
+          validation.proxyProviders,
+          publicBaseUrl,
+          downloadToken,
+        );
+
+      next("render");
+      // 5. Generate all three artifacts.
+      // provider.yaml serves the materialized effective node set (so a full-config
+      // subscription exposes its airports' nodes instead of inline placeholders);
+      // profile.yaml keeps the full config, native `proxy-providers` included.
+      providerProxies = materializedProxies ?? validation.proxies;
+      const mappedProvider = rewritesProviderHosts(slug);
+      const exportedProxies = mappedProvider
+        ? rewriteProviderHosts(providerProxies, validation.fullConfig?.hosts)
+            .proxies
+        : providerProxies;
+      const providerYaml = generateProviderYaml(exportedProxies);
+      const profileYaml = generateProfileYaml(
         validation.proxies,
-        validation.proxyProviders,
-        publicBaseUrl,
-        downloadToken,
+        validation.fullConfig,
       );
 
-    // 5. Generate all three artifacts.
-    // provider.yaml serves the materialized effective node set (so a full-config
-    // subscription exposes its airports' nodes instead of inline placeholders);
-    // profile.yaml keeps the full config, native `proxy-providers` included.
-    providerProxies = materializedProxies ?? validation.proxies;
-    const mappedProvider = rewritesProviderHosts(slug);
-    const exportedProxies = mappedProvider
-      ? rewriteProviderHosts(providerProxies, validation.fullConfig?.hosts)
-          .proxies
-      : providerProxies;
-    const providerYaml = generateProviderYaml(exportedProxies);
-    const profileYaml = generateProfileYaml(
-      validation.proxies,
-      validation.fullConfig,
-    );
+      // 6. Compute uid
+      // SlClash assigns its own stable UID. Derive one only for a new identity.
+      const uid =
+        stored && isLatestVersionPointerV1(stored.pointer)
+          ? stored.pointer.uid
+          : await storage.computeProfileUid(subscriptionId);
 
-    // 6. Compute uid
-    // SlClash assigns its own stable UID. Derive one only for a new identity.
-    const uid =
-      stored && isLatestVersionPointerV1(stored.pointer)
-        ? stored.pointer.uid
-        : await storage.computeProfileUid(subscriptionId);
+      // 7. Build distribution metadata
+      const subUserinfo =
+        response.headers.get("subscription-userinfo") ?? undefined;
+      const profileInterval =
+        response.headers.get("profile-update-interval") ?? undefined;
+      const profileWebUrl =
+        response.headers.get("profile-web-page-url") ?? undefined;
 
-    // 7. Build distribution metadata
-    const subUserinfo =
-      response.headers.get("subscription-userinfo") ?? undefined;
-    const profileInterval =
-      response.headers.get("profile-update-interval") ?? undefined;
-    const profileWebUrl =
-      response.headers.get("profile-web-page-url") ?? undefined;
-
-    // 8. Publish V1 version — V1 kernel handles ALL dedup/idempotency
-    // Pass expectedLatestEtag for CAS: reject if pointer changed during fetch
-    published = await storage.publishProviderVersion(
-      bucket,
-      {
-        providerSlug: slug,
-        subscriptionId,
-        uid,
-        rawContent: rawText,
-        providerYaml,
-        profileYaml,
-        nodeCount: providerProxies.length,
-        generatorVersion: mappedProvider
-          ? PROVIDER_HOSTS_GENERATOR_VERSION
-          : "1.0.0",
-        distribution: {
-          providerName,
-          sourceHost,
-          subscriptionUserinfo: subUserinfo,
-          profileUpdateInterval: profileInterval,
-          profileWebPageUrl: profileWebUrl,
-          clientUpdatePolicy: existingClientUpdatePolicy,
+      // 8. Publish V1 version — V1 kernel handles ALL dedup/idempotency
+      // Pass expectedLatestEtag for CAS: reject if pointer changed during fetch
+      next("publish");
+      published = await storage.publishProviderVersion(
+        bucket,
+        {
+          providerSlug: slug,
+          subscriptionId,
+          uid,
+          rawContent: rawText,
+          providerYaml,
+          profileYaml,
+          nodeCount: providerProxies.length,
+          generatorVersion: mappedProvider
+            ? PROVIDER_HOSTS_GENERATOR_VERSION
+            : "1.0.0",
+          distribution: {
+            providerName,
+            sourceHost,
+            subscriptionUserinfo: subUserinfo,
+            profileUpdateInterval: profileInterval,
+            profileWebPageUrl: profileWebUrl,
+            clientUpdatePolicy: existingClientUpdatePolicy,
+          },
+          expectedLatestEtag: stored?.etag ?? null,
+          nodeStats: internalDependencies.length > 0 ? nodeStats : undefined,
+          internalDependencies:
+            internalDependencies.length > 0 ? internalDependencies : undefined,
         },
-        expectedLatestEtag: stored?.etag ?? null,
-        nodeStats: internalDependencies.length > 0 ? nodeStats : undefined,
-        internalDependencies:
-          internalDependencies.length > 0 ? internalDependencies : undefined,
-      },
-      undefined,
-      waitUntil,
-    );
-  } catch (error) {
-    await storage
-      .recordStaging(bucket, slug, requestId, stagingMeta, {
-        status: "failed",
-        rawContent: rawText,
-        error: error instanceof Error ? error.message : "发布失败",
-      })
-      .catch(() =>
-        console.warn("staging:failure-not-recorded", { slug, requestId }),
+        undefined,
+        waitUntil,
       );
-    throw error;
-  }
-
-  // 9. Mark staging as completed and persist source URL
-  const [settings, staging] = await Promise.allSettled([
-    // A file replaces content only. Keep a live online source and its route.
-    typeof source === "string"
-      ? storage.saveSourceUrl(bucket, slug, source, userAgent, mode)
-      : stored
-        ? Promise.resolve()
-        : storage.saveSourceUrl(bucket, slug, ""),
-    storage.recordStaging(bucket, slug, requestId, stagingMeta, {
-      status: "completed",
-      versionId: published.versionId,
-    }),
-  ]);
-  if (staging.status === "rejected")
-    console.warn("staging:completion-failed", { slug, requestId });
-  const settingsSaved = settings.status === "fulfilled";
-  console.info("provider-publish:completed", {
-    slug,
-    requestId,
-    method: fetchMethod,
-    settingsSaved,
-    elapsedMs: Date.now() - fetchStartedAt,
-  });
-
-  // 10. Determine isNew by comparing versionId
-  const isNew =
-    !stored ||
-    !isLatestVersionPointerV1(stored.pointer) ||
-    stored.pointer.versionId !== published.versionId;
-
-  // Project to legacy ProviderMeta for API compatibility
-  const legacyMeta: ProviderMeta = {
-    versionId: published.meta.versionId,
-    providerSlug: published.meta.providerSlug,
-    providerName: published.meta.distribution.providerName,
-    createdAt: published.meta.createdAt,
-    sha256: published.meta.artifacts.provider.sha256,
-    nodeCount: published.meta.nodeCount,
-    sourceHost: published.meta.distribution.sourceHost,
-    contentLength: published.meta.artifacts.provider.contentLength,
-    subscriptionUserinfo: published.meta.distribution.subscriptionUserinfo,
-    profileUpdateInterval: published.meta.distribution.profileUpdateInterval,
-    profileWebPageUrl: published.meta.distribution.profileWebPageUrl,
-  };
-
-  const mainConfigSync =
-    slug === "imm"
-      ? await syncImmMainConfig(env, {
-          version: published.versionId,
-          upstream: validation.fullConfig,
-          proxies: providerProxies,
+    } catch (error) {
+      await storage
+        .recordStaging(bucket, slug, requestId, stagingMeta, {
+          status: "failed",
+          rawContent: rawText,
+          error: error instanceof Error ? error.message : "发布失败",
         })
-      : slug === "main"
-        ? await syncImmMainConfig(env)
-        : undefined;
-  return {
-    meta: legacyMeta,
-    isNew,
-    mainConfigSync,
-    fetchMethod,
-    elapsedMs: Date.now() - fetchStartedAt,
-    settingsSaved,
-  };
+        .catch(() =>
+          console.warn("staging:failure-not-recorded", { slug, requestId }),
+        );
+      throw error;
+    }
+
+    next("settings");
+    // 9. Mark staging as completed and persist source URL
+    const [settings, staging] = await Promise.allSettled([
+      // A file replaces content only. Keep a live online source and its route.
+      typeof source === "string"
+        ? storage.saveSourceUrl(bucket, slug, source, userAgent, mode)
+        : stored
+          ? Promise.resolve()
+          : storage.saveSourceUrl(bucket, slug, ""),
+      storage.recordStaging(bucket, slug, requestId, stagingMeta, {
+        status: "completed",
+        versionId: published.versionId,
+      }),
+    ]);
+    if (staging.status === "rejected")
+      console.warn("staging:completion-failed", { slug, requestId });
+    settingsSaved = settings.status === "fulfilled";
+    stagingSaved = staging.status === "fulfilled";
+
+    // 10. Determine isNew by comparing versionId
+    const isNew =
+      !stored ||
+      !isLatestVersionPointerV1(stored.pointer) ||
+      stored.pointer.versionId !== published.versionId;
+
+    // Project to legacy ProviderMeta for API compatibility
+    const legacyMeta: ProviderMeta = {
+      versionId: published.meta.versionId,
+      providerSlug: published.meta.providerSlug,
+      providerName: published.meta.distribution.providerName,
+      createdAt: published.meta.createdAt,
+      sha256: published.meta.artifacts.provider.sha256,
+      nodeCount: published.meta.nodeCount,
+      sourceHost: published.meta.distribution.sourceHost,
+      contentLength: published.meta.artifacts.provider.contentLength,
+      subscriptionUserinfo: published.meta.distribution.subscriptionUserinfo,
+      profileUpdateInterval: published.meta.distribution.profileUpdateInterval,
+      profileWebPageUrl: published.meta.distribution.profileWebPageUrl,
+    };
+
+    next("sync");
+    const mainConfigSync =
+      slug === "imm"
+        ? await syncImmMainConfig(
+            env,
+            {
+              version: published.versionId,
+              upstream: validation.fullConfig,
+              proxies: providerProxies,
+            },
+            requestId,
+          )
+        : slug === "main"
+          ? await syncImmMainConfig(env, undefined, requestId)
+          : undefined;
+    syncStatus = mainConfigSync?.status;
+    status =
+      syncStatus === "failed" || !settingsSaved || !stagingSaved
+        ? "partial"
+        : "completed";
+    return {
+      meta: legacyMeta,
+      isNew,
+      mainConfigSync,
+      fetchMethod,
+      elapsedMs: Date.now() - started,
+      settingsSaved,
+    };
+  } finally {
+    const lastPhase = phase;
+    next("end");
+    console.info("provider-update:finished", {
+      slug,
+      requestId,
+      status,
+      method,
+      syncStatus,
+      settingsSaved,
+      stagingSaved,
+      lastPhase,
+      timingsMs: timings,
+      elapsedMs: Date.now() - started,
+    });
+  }
 }

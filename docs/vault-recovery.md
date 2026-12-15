@@ -1,5 +1,7 @@
 # 独立保存与恢复 R2 内容
 
+稳定版仍须保留 `vault/main-config/managed/imm/` 和 `profiles/` 下的配套对象，旧链接可能继续引用历史节点。整桶快照也会保存 `vault/main-config/managed/dns-check-v1.json`，它只记录摘要和验证时间，丢失后会在下一次同步重验。路由器的 cron、探测配置及 Worker 的 `RELAY_HEALTH_TOKEN` 独立于桶，切换实例时按[家庭部署手册](private-upstream-relay.md#隧道自动恢复)重新配对并验证。
+
 订阅管理页的 ZIP 用于 SlClash 联动。整桶恢复单独使用 [r2-snapshot.ps1](../scripts/r2-snapshot.ps1)，无需在 Worker 新增导出接口，也无需在家庭设备常驻新程序。
 
 ## 范围与前提
