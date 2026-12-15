@@ -1,5 +1,10 @@
 import { validateSlug } from "../security/ssrf.ts";
-import { validateVersionId } from "./storage.ts";
+import { failureSummary, type UpdateTrace } from "./update-diagnostics.ts";
+import {
+  getVersionKeys,
+  isProviderVersionMeta,
+  validateVersionId,
+} from "./storage.ts";
 
 // A bounded, admin-only index. Never include upstream text, URLs, credentials,
 // names or arbitrary error strings. Names come from the current provider list.
@@ -20,18 +25,69 @@ export interface UpdateActivity {
   settingsFailed?: boolean;
   reason?: string;
   legacy?: boolean;
+  trace?: UpdateTrace;
 }
 
-export function failureSummary(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error ?? "");
-  const status = message.match(/HTTP\s+([45]\d\d)\b/i);
-  if (status) return "上游返回 HTTP " + status[1];
-  if (/超时|timeout/i.test(message)) return "请求超时";
-  if (/中继/.test(message)) return "中继获取失败";
-  if (/校验|格式|解析|节点|YAML/i.test(message)) return "订阅内容未通过校验";
-  if (/直连|网络/.test(message)) return "网络请求失败";
-  if (/大小限制/.test(message)) return "订阅内容超过大小限制";
-  return "更新失败";
+// Old staging files contain raw errors. Extract only an allowlisted reason
+// and counts. Only a matching published version can supply a node count.
+async function enrich(
+  bucket: R2Bucket,
+  row: UpdateActivity,
+  value: Record<string, unknown>,
+) {
+  if (
+    typeof value.contentLength === "number" &&
+    Number.isSafeInteger(value.contentLength) &&
+    value.contentLength >= 0
+  )
+    row.trace = { bytes: value.contentLength };
+  if (value.sourceUrl === "manual") row.method = "upload";
+  if (value.status === "failed" && row.state === "failure" && value.error) {
+    const reason = failureSummary(value.error);
+    if (!reason.startsWith("旧记录")) row.reason = reason;
+  }
+  if (
+    row.state !== "success" ||
+    !row.version ||
+    row.nodes !== undefined ||
+    !validateVersionId(row.version)
+  )
+    return;
+  const meta = await (
+    await bucket.get(getVersionKeys(row.slug, row.version).meta)
+  )
+    ?.json()
+    .catch(() => null);
+  if (
+    isProviderVersionMeta(meta) &&
+    meta.providerSlug === row.slug &&
+    meta.versionId === row.version
+  )
+    row.nodes = meta.nodeCount;
+}
+
+// Upgrade only rows already in the index, never restore a cleared record.
+async function upgradeLog(bucket: R2Bucket, rows: UpdateActivity[]) {
+  const pending = rows.filter(
+    (r) =>
+      !r.trace &&
+      (r.legacy || r.state === "failure") &&
+      validateSlug(r.slug) &&
+      /^[a-f0-9]{16}$/.test(r.id),
+  );
+  for (let i = 0; i < pending.length; i += 6) {
+    await Promise.all(
+      pending.slice(i, i + 6).map(async (row) => {
+        const key = "providers/" + row.slug + "/staging/" + row.id + ".json";
+        const object = await bucket.get(key);
+        if (!object) return;
+        const data = await object
+          .json<Record<string, unknown>>()
+          .catch(() => null);
+        if (data) await enrich(bucket, row, data);
+      }),
+    );
+  }
 }
 
 // Bootstrap once from staging metadata. A raw fetch is not proof of publication.
@@ -70,7 +126,7 @@ async function legacyActivity(bucket: R2Bucket): Promise<UpdateActivity[]> {
         const started = Date.parse(String(value.fetchedAt));
         if (!Number.isFinite(started)) return;
         const failed = value.status === "failed";
-        result.push({
+        const row: UpdateActivity = {
           id,
           slug,
           started,
@@ -82,7 +138,9 @@ async function legacyActivity(bucket: R2Bucket): Promise<UpdateActivity[]> {
               ? value.versionId
               : undefined,
           reason: failed ? failureSummary(value.error) : undefined,
-        });
+        };
+        await enrich(bucket, row, value);
+        result.push(row);
       }),
     );
   }
@@ -90,6 +148,7 @@ async function legacyActivity(bucket: R2Bucket): Promise<UpdateActivity[]> {
 }
 
 interface Journal {
+  diagnosticsVersion?: number;
   entries: UpdateActivity[];
   clearedAt: number;
 }
@@ -107,11 +166,17 @@ export async function updateActivityLog(
     const journal: Journal = previous
       ? await previous.json<Journal>()
       : {
+          diagnosticsVersion: 1,
           entries: action === "clear" ? [] : await legacyActivity(bucket),
           clearedAt: 0,
         };
-    if (action === "read" && previous) return journal.entries;
+    if (action === "read" && previous) {
+      if (journal.diagnosticsVersion) return journal.entries;
+      await upgradeLog(bucket, journal.entries);
+      journal.diagnosticsVersion = 1;
+    }
     if (action === "clear") {
+      journal.diagnosticsVersion = 1;
       journal.clearedAt = Math.max(clearTime, journal.clearedAt);
       journal.entries = journal.entries.filter(
         (row) => (row.done ?? row.started) > journal.clearedAt,

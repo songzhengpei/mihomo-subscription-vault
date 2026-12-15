@@ -8,6 +8,11 @@ import type {
   ProxyProviderEntry,
   ClientUpdatePolicy,
 } from "../types.ts";
+import {
+  traceFetch,
+  type UpdateTrace,
+  type UpdatePhase,
+} from "./update-diagnostics.ts";
 import { isLatestVersionPointerV1 } from "../types.ts";
 import { validateUrl, validateSlug } from "../security/ssrf.ts";
 import {
@@ -611,12 +616,15 @@ async function acquireUpstream(
   mode: FetchMode,
   slug: string,
   requestId: string,
+  trace: UpdateTrace,
 ) {
   let fetchMethod: Exclude<FetchMode, "auto"> =
     mode === "auto" ? "direct" : mode;
   let fetched: Awaited<ReturnType<typeof fetchWithRedirects>>;
   if (fetchMethod === "direct") {
-    fetched = await fetchWithRedirects(sourceUrl, config, userAgent);
+    fetched = await traceFetch(trace, "direct", () =>
+      fetchWithRedirects(sourceUrl, config, userAgent),
+    );
   } else {
     if (fetchMethod === "relay" && !env.UPSTREAM_RELAY)
       throw new Error("私有兼容中继未配置");
@@ -625,8 +633,12 @@ async function acquireUpstream(
     try {
       fetched =
         fetchMethod === "relay"
-          ? await fetchWithPrivateRelay(env, sourceUrl, config, userAgent)
-          : await fetchWithBrowserFallback(env, sourceUrl, config, userAgent);
+          ? await traceFetch(trace, "relay", () =>
+              fetchWithPrivateRelay(env, sourceUrl, config, userAgent),
+            )
+          : await traceFetch(trace, "browser", () =>
+              fetchWithBrowserFallback(env, sourceUrl, config, userAgent),
+            );
     } catch {
       // Third-party error messages may include the private subscription URL.
       throw new Error(
@@ -637,11 +649,8 @@ async function acquireUpstream(
 
   if (mode === "auto" && fetched.response.status === 403 && env.BROWSER) {
     try {
-      const browserResult = await fetchWithBrowserFallback(
-        env,
-        sourceUrl,
-        config,
-        userAgent,
+      const browserResult = await traceFetch(trace, "browser", () =>
+        fetchWithBrowserFallback(env, sourceUrl, config, userAgent),
       );
       if (browserResult.response.ok) {
         await fetched.response.body?.cancel?.();
@@ -670,11 +679,8 @@ async function acquireUpstream(
     env.UPSTREAM_RELAY
   ) {
     try {
-      const relayResult = await fetchWithPrivateRelay(
-        env,
-        sourceUrl,
-        config,
-        userAgent,
+      const relayResult = await traceFetch(trace, "relay", () =>
+        fetchWithPrivateRelay(env, sourceUrl, config, userAgent),
       );
       await fetched.response.body?.cancel?.();
       fetched = relayResult;
@@ -701,6 +707,7 @@ export async function updateProvider(
   waitUntil?: (promise: Promise<unknown>) => void,
   requestedMode?: FetchMode,
   requestId = generateRequestId(),
+  trace: UpdateTrace = {},
 ): Promise<{
   meta: ProviderMeta;
   isNew: boolean;
@@ -710,10 +717,10 @@ export async function updateProvider(
   settingsSaved: boolean;
 }> {
   const started = Date.now();
-  const timings: Record<string, number> = {};
-  let phase = "metadata";
+  const timings: NonNullable<UpdateTrace["timings"]> = {};
+  let phase: UpdatePhase = "metadata";
   let since = started;
-  const next = (name: string) => {
+  const next = (name: UpdatePhase) => {
     const now = Date.now();
     timings[phase] = now - since;
     since = now;
@@ -757,6 +764,7 @@ export async function updateProvider(
         ? (await storage.getProviderSourceSettings(bucket, slug)).fetchMode
         : undefined) ??
       "auto";
+    trace.mode = typeof source === "string" ? mode : "upload";
     next("fetch");
     const fetchStartedAt = Date.now();
     const { response, finalUrl, fetchMethod } =
@@ -769,6 +777,7 @@ export async function updateProvider(
             mode,
             slug,
             requestId,
+            trace,
           )
         : {
             response: new Response(source.body),
@@ -810,7 +819,9 @@ export async function updateProvider(
       fetchedAt: new Date().toISOString(),
       contentLength: new TextEncoder().encode(rawText).length,
     };
+    trace.bytes = stagingMeta.contentLength;
     const validation = parseAndValidateProvider(rawText);
+    trace.format = validation.sourceType;
     let providerProxies: ProxyNode[];
     let published: Awaited<ReturnType<typeof storage.publishProviderVersion>>;
     try {
@@ -831,6 +842,10 @@ export async function updateProvider(
           downloadToken,
         );
 
+      trace.inline = nodeStats.inline;
+      trace.providers = internalDependencies.length;
+      trace.dependencyNodes = nodeStats.dependencyRaw;
+      trace.excluded = nodeStats.excluded;
       next("render");
       // 5. Generate all three artifacts.
       // provider.yaml serves the materialized effective node set (so a full-config
@@ -896,15 +911,17 @@ export async function updateProvider(
         waitUntil,
       );
     } catch (error) {
+      trace.stagingSaved = true;
       await storage
         .recordStaging(bucket, slug, requestId, stagingMeta, {
           status: "failed",
           rawContent: rawText,
           error: error instanceof Error ? error.message : "发布失败",
         })
-        .catch(() =>
-          console.warn("staging:failure-not-recorded", { slug, requestId }),
-        );
+        .catch(() => {
+          trace.stagingSaved = false;
+          console.warn("staging:failure-not-recorded", { slug, requestId });
+        });
       throw error;
     }
 
@@ -926,6 +943,9 @@ export async function updateProvider(
       console.warn("staging:completion-failed", { slug, requestId });
     settingsSaved = settings.status === "fulfilled";
     stagingSaved = staging.status === "fulfilled";
+    trace.stagingSaved = stagingSaved;
+    if (typeof source === "string" || !stored)
+      trace.settingsSaved = settingsSaved;
 
     // 10. Determine isNew by comparing versionId
     const isNew =
@@ -978,7 +998,9 @@ export async function updateProvider(
     };
   } finally {
     const lastPhase = phase;
-    next("end");
+    timings[phase] = Date.now() - since;
+    trace.timings = timings;
+    if (status === "failed") trace.failedAt = phase;
     console.info("provider-update:finished", {
       slug,
       requestId,

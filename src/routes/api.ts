@@ -11,6 +11,9 @@ import * as storage from "../services/storage.ts";
 import { generateRequestId, updateProvider } from "../services/updater.ts";
 import {
   failureSummary,
+  type UpdateTrace,
+} from "../services/update-diagnostics.ts";
+import {
   updateActivityLog,
   type UpdateActivity,
 } from "../services/activity-log.ts";
@@ -398,13 +401,15 @@ export async function handleApi(
 
     const activityId = generateRequestId();
     const started = Date.now();
+    const trace: UpdateTrace = {};
     function record(entry: UpdateActivity) {
       // Logging is isolated from publication and never changes its outcome.
-      const save = updateActivityLog(env.SUBSCRIPTION_BUCKET, entry).catch(
-        () => {
+      const save = updateActivityLog(env.SUBSCRIPTION_BUCKET, entry)
+        .then(() => true)
+        .catch(() => {
           console.warn("activity:write-failed", { activityId });
-        },
-      );
+          return false;
+        });
       if (ctx) ctx.waitUntil(save);
       return save;
     }
@@ -420,32 +425,36 @@ export async function handleApi(
         ctx ? (promise) => ctx.waitUntil(promise) : undefined,
         fetchMode,
         activityId,
+        trace,
       );
       const sync = result.mainConfigSync?.status;
-      await record({
+      const notes = [];
+      // syncImmMainConfig exposes only fixed messages from ImmSyncError.
+      if (result.mainConfigSync?.status === "failed")
+        notes.push(result.mainConfigSync.message);
+      if (!result.settingsSaved) notes.push("来源设置未保存");
+      if (trace.stagingSaved === false) notes.push("发布记录未保存");
+      const activitySaved = await record({
+        trace,
         id: activityId,
         slug,
         started,
         done: Date.now(),
         elapsed: result.elapsedMs,
         method: result.fetchMethod,
-        state:
-          sync === "failed" || !result.settingsSaved ? "partial" : "success",
+        state: notes.length ? "partial" : "success",
         version: result.meta.versionId,
         nodes: result.meta.nodeCount,
         isNew: result.isNew,
         sync,
         settingsFailed: !result.settingsSaved,
-        reason:
-          sync === "failed"
-            ? "主配置同步失败"
-            : !result.settingsSaved
-              ? "来源设置未保存"
-              : undefined,
+        reason: notes.join("。") || undefined,
       });
       return json({
         ok: true,
         activityId,
+        activitySaved,
+        trace,
         data: {
           versionId: result.meta.versionId,
           isNew: result.isNew,
@@ -461,23 +470,32 @@ export async function handleApi(
       });
     } catch (e) {
       const done = Date.now();
-      await record({
+      const attempt = trace.attempts?.at(-1);
+      const reason =
+        trace.failedAt === "fetch" && trace.mode !== "auto" && attempt?.error
+          ? attempt.error
+          : failureSummary(e, trace.failedAt);
+      const activitySaved = await record({
+        trace,
         id: activityId,
         slug,
         started,
         done,
         elapsed: done - started,
         state: "failure",
-        method: typeof source === "string" ? fetchMode : "upload",
-        reason: failureSummary(e),
+        method:
+          trace.mode ?? (typeof source === "string" ? fetchMode : "upload"),
+        reason,
       });
       return json(
         {
           ok: false,
           activityId,
+          activitySaved,
+          trace,
           error: {
             code: "UPDATE_FAILED",
-            message: e instanceof Error ? e.message : "更新失败",
+            message: reason,
           },
         },
         400,

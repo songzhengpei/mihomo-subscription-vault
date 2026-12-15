@@ -787,6 +787,15 @@ ${alias ? `hosts:\n  ${host}: ${alias}\n` : ""}`;
       message: expect.stringContaining("只包含节点"),
     });
     expect(queries).toEqual([]);
+    expect(await updateActivityLog(bucket, "read")).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          state: "partial",
+          sync: "failed",
+          reason: expect.stringContaining("只包含节点"),
+        }),
+      ]),
+    );
     expect(await (await mainProfile()).text()).toBe(previous);
     expect(await storage.getSourceUrl(bucket, "imm")).toBe(
       "https://upstream.example.com/provider-only",
@@ -928,6 +937,131 @@ describe("update flow", () => {
         (row: { state: string }) => row.state === "success",
       ).id,
     });
+  });
+
+  it("upgrades the existing journal once without restoring cleared rows or logging source snippets", async () => {
+    const key = "vault/activity/v1.json";
+    const id = "1234567890abcdef";
+    const old = {
+      id,
+      slug: "demo",
+      started: 123,
+      state: "failure",
+      reason: "更新失败",
+      legacy: true,
+    };
+    await mockBucket.put(
+      key,
+      JSON.stringify({ entries: [old], clearedAt: 100 }),
+    );
+    for (const name of [id, "abcdef1234567890"])
+      await mockBucket.put(
+        "providers/demo/staging/" + name + ".json",
+        JSON.stringify({
+          status: "failed",
+          contentLength: 321,
+          fetchedAt: "2026-01-01T00:00:00Z",
+          error: "YAML 解析失败: duplicated mapping key (100:3)\n" + sourceUrl,
+        }),
+      );
+    const results = await (await activity()).text();
+    expect(JSON.parse(results).data).toMatchObject([
+      {
+        ...old,
+        reason: expect.stringMatching(/100 行第 3 列.*重复/),
+        trace: { bytes: 321 },
+      },
+    ]);
+    expect(results).not.toContain("private-subscription-token");
+    const read = vi.spyOn(mockBucket, "get");
+    expect(await (await activity()).text()).toEqual(results);
+    expect(read).toHaveBeenCalledOnce();
+  });
+
+  it("keeps safe diagnostics for rejected input, including format and YAML line number", async () => {
+    mockFetch("proxies: []\nproxies: [] # " + sourceUrl);
+    const result = await runUpdate("direct");
+    expect(result).toMatchObject({
+      ok: false,
+      activitySaved: true,
+      trace: {
+        failedAt: "validation",
+        attempts: [{ method: "direct", status: 200 }],
+        timings: { validation: expect.any(Number) },
+      },
+      error: { message: expect.stringContaining("重复") },
+    });
+    expect(JSON.stringify(result)).not.toContain("private-subscription-token");
+    mockFetch("subscription expired");
+    expect((await runUpdate("direct")).error?.message).toContain(
+      "未找到 proxies",
+    );
+    expect(await (await activity()).text()).not.toContain(
+      "private-subscription-token",
+    );
+  });
+
+  it("records direct and browser failures before relay success, with counts and timings", async () => {
+    mockFetch("blocked", 403);
+    browserMock.launch.mockRejectedValue(new Error(sourceUrl));
+    const response = await runUpdate("auto", {
+      BROWSER: {} as Env["BROWSER"],
+      UPSTREAM_RELAY: {
+        fetch: vi.fn(
+          async () =>
+            new Response(yaml, {
+              headers: {
+                "x-vault-relay": "1",
+                "x-vault-upstream-host": "example.org",
+              },
+            }),
+        ),
+      } as unknown as Fetcher,
+    });
+    expect(response.ok).toBe(true);
+    const log = await (await activity()).text();
+    expect(log).not.toContain("private-subscription-token");
+    expect(JSON.parse(log).data).toMatchObject([
+      {
+        state: "success",
+        method: "relay",
+        nodes: 1,
+        trace: {
+          mode: "auto",
+          bytes: yaml.length,
+          inline: 1,
+          providers: 0,
+          stagingSaved: true,
+          settingsSaved: true,
+          timings: { fetch: expect.any(Number), publish: expect.any(Number) },
+          attempts: [
+            { method: "direct", status: 403 },
+            { method: "browser", error: "浏览器抓取失败" },
+            { method: "relay", status: 200 },
+          ],
+        },
+      },
+    ]);
+  });
+
+  it("retains known relay codes while rejecting arbitrary header values", async () => {
+    for (const code of ["DNS_LOOKUP", "SECRET_NEVER_LOG"]) {
+      const result = await runUpdate("relay", {
+        UPSTREAM_RELAY: {
+          fetch: vi.fn(
+            async () =>
+              new Response("failed", {
+                status: 502,
+                headers: { "x-vault-relay-error": code },
+              }),
+          ),
+        } as unknown as Fetcher,
+      });
+      expect(result.ok).toBe(false);
+    }
+    const body = await (await activity()).text();
+    expect(body).toContain("DNS_LOOKUP");
+    expect(body).not.toContain("SECRET_NEVER_LOG");
   });
 
   it("merges concurrent writes and keeps the newest hundred entries", async () => {

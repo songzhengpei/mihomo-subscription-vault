@@ -440,6 +440,55 @@ describe("saved activity", () => {
     expect(page.list()).toContain("&lt;img&gt; HTTP 403");
   });
 
+  it("shows the same request path and diagnostics before and after signing in again", async () => {
+    const page = activityPage("main");
+    const id = "1234567890abcdef";
+    const trace = {
+      mode: "auto",
+      bytes: 345,
+      format: "full-config",
+      inline: 3,
+      providers: 2,
+      dependencyNodes: 100,
+      excluded: 4,
+      attempts: [
+        { method: "direct", status: 403, ms: 55 },
+        { method: "relay", status: 200, ms: 430 },
+      ],
+      timings: { metadata: 2, fetch: 485, validation: 8, publish: 15 },
+    };
+    const local = page.startUpdate("main", "Demo");
+    page.finishUpdate(local, {
+      ok: true,
+      activityId: id,
+      trace,
+      data: { nodeCount: 99, isNew: true, fetchMethod: "relay" },
+    });
+    const check = (text: string) => {
+      for (const label of [
+        "直连 · HTTP 403",
+        "私有中继 · HTTP 200",
+        "345 字节",
+        "2 个分订阅",
+        "过滤 4 个",
+        "发布版本 15 毫秒",
+        id,
+      ])
+        expect(text).toContain(label);
+    };
+    check(page.notice("main"));
+    page.logout();
+    page.login();
+    page.api.mockResolvedValue({
+      ok: true,
+      data: [
+        { id, trace, slug: "main", state: "success", started: 123, nodes: 99 },
+      ],
+    });
+    await page.loadActivity();
+    check(page.list());
+  });
+
   it("ignores superseded loads and responses arriving after logout", async () => {
     const page = activityPage();
     const stale = deferredResponse();

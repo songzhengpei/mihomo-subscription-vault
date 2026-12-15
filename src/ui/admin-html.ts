@@ -65,7 +65,7 @@ export function getAdminHtml(): string {
             </div>
             <div class="form-group">
               <label for="update-slug">固定标识</label>
-              <input id="update-slug" maxlength="63" placeholder="例如 main" autocomplete="off">
+              <input id="update-slug" autocapitalize="none" spellcheck="false" maxlength="63" placeholder="例如 main" autocomplete="off">
             </div>
             <div class="form-group">
               <label for="update-mode">获取方式</label>
@@ -84,7 +84,7 @@ export function getAdminHtml(): string {
             </div>
             <div class="form-group" data-online="update">
               <label for="update-url">订阅地址</label>
-              <input id="update-url" placeholder="https://…" autocomplete="off">
+              <input id="update-url" inputmode="url" autocapitalize="none" spellcheck="false" placeholder="https://…" autocomplete="off">
             </div>
             <div class="form-group" data-online="update">
               <label for="update-user-agent-select">客户端标识</label>
@@ -134,7 +134,7 @@ export function getAdminHtml(): string {
       </div>
       <div class="form-group" data-online="edit">
         <label for="edit-url">订阅地址</label>
-        <input id="edit-url" placeholder="https://…" autocomplete="off">
+        <input id="edit-url" inputmode="url" autocapitalize="none" spellcheck="false" placeholder="https://…" autocomplete="off">
       </div>
       <div class="form-group" data-online="edit">
         <label for="edit-user-agent-select">客户端标识</label>

@@ -10,7 +10,7 @@ export const libraryHtml = `
       <footer><button onclick="loadLlmKeys()">${svg("refresh-cw", 14)}刷新列表</button></footer>
       <div id="llm-add-panel" class="modal-overlay">
         <form class="modal" role="dialog" aria-modal="true" aria-labelledby="llm-add-title" onsubmit="event.preventDefault(); submitLlmAdd(this)">
-          <h3 id="llm-add-title">添加大模型密钥</h3>
+          <div class="sheet-heading"><h3 id="llm-add-title">添加大模型密钥</h3><button type="button" class="icon-btn brief" aria-label="关闭" onclick="closeLlmAdd()">${svg("x")}</button></div>
           <div class="form-group">
             <label for="llm-add-name">名称</label>
             <input id="llm-add-name" required maxlength="64" placeholder="例如 DeepSeek 工作账号" autocomplete="off">

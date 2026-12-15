@@ -90,12 +90,13 @@ export const activityScript = String.raw`
             typeof row.slug !== 'string' || !activityDateValid(row.started) ||
             !['success', 'partial', 'failure'].includes(row.state)) continue;
         const reason = [];
-        if (row.settingsFailed === true && row.reason !== '来源设置未保存') reason.push('来源设置未保存。');
+        if (row.settingsFailed === true && !String(row.reason || '').includes('来源设置未保存')) reason.push('来源设置未保存。');
         if (typeof row.reason === 'string') reason.push(activityText(row.reason));
         next.set(row.id, {
           // Keep the DOM id stable across refreshes without injecting a server id.
           id: savedActivity.get(row.id)?.id ?? ++updateSequence,
           slug: row.slug, state: row.state, started: row.started,
+          trace: row.trace, activityId: row.id, legacy: row.legacy === true,
           done: activityDateValid(row.done) ? row.done : null,
           elapsed: Number.isFinite(row.elapsed) && row.elapsed >= 0 ? row.elapsed : null,
           nodes: Number.isInteger(row.nodes) && row.nodes >= 0 ? row.nodes : null,
@@ -161,13 +162,15 @@ export const activityScript = String.raw`
       const data = res?.data;
       const published = res?.ok === true && !!data;
       item.activityId = typeof res?.activityId === 'string' ? res.activityId : '';
+      item.trace = res?.trace;
+      item.unsaved = res?.activitySaved === false;
       item.done = Date.now();
       item.elapsed = published && Number.isFinite(data.elapsedMs) && data.elapsedMs >= 0
         ? data.elapsedMs : Math.max(0, item.done - item.started);
       item.seen = false;
       if (published) {
         const sync = data.mainConfigSync;
-        const partial = sync?.status === 'failed' || data.settingsSaved === false;
+        const partial = sync?.status === 'failed' || data.settingsSaved === false || item.trace?.stagingSaved === false;
         item.state = partial ? 'partial' : 'success';
         item.method = activityMethod(data.fetchMethod) || item.method;
         item.nodes = Number.isInteger(data.nodeCount) && data.nodeCount >= 0 ? data.nodeCount : null;
@@ -175,6 +178,7 @@ export const activityScript = String.raw`
         item.change = activityChange(data.isNew) || '已保存';
         const notes = [];
         item.settingsFailed = data.settingsSaved === false;
+        if (item.trace?.stagingSaved === false) notes.push('发布记录未保存。');
         if (item.settingsFailed) notes.push('订阅已发布，但来源设置未保存。请在编辑中重新保存。');
         item.sync = activitySync(sync?.status);
         if (sync?.status === 'failed') {
@@ -235,18 +239,53 @@ export const activityScript = String.raw`
       month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
     }).format;
 
+    const phaseNames = {
+      metadata:'读取版本', fetch:'获取内容', validation:'内容校验', dependencies:'关联订阅',
+      render:'生成配置', publish:'发布版本', settings:'保存设置', sync:'主配置同步'
+    };
+    const sourceFormats = {'full-config':'完整配置',provider:'节点 YAML','uri-list':'URI 列表',sip008:'SIP008'};
+    const countValid = n => Number.isSafeInteger(n) && n >= 0;
     function activityDetails(item) {
-      const info = [
+      const trace = item.trace || {};
+      const steps = Object.entries(phaseNames)
+        .filter(([key]) => countValid(trace.timings?.[key]) && (key !== 'sync' || item.sync))
+        .map(([key, label]) => label + ' ' + activityDuration(trace.timings[key]));
+      const requests = Array.isArray(trace.attempts) ? trace.attempts.slice(0,3).map(attempt => {
+        if (!attempt || !activityMethod(attempt.method)) return '';
+        const status = countValid(attempt.status) ? 'HTTP ' + attempt.status : activityText(attempt.error);
+        return [activityMethod(attempt.method), status, countValid(attempt.ms) && activityDuration(attempt.ms)].filter(Boolean).join(' · ');
+      }).filter(Boolean) : [];
+      const parsed = [
+        Object.hasOwn(sourceFormats,trace.format) && sourceFormats[trace.format],
+        countValid(trace.bytes) && trace.bytes.toLocaleString('zh-CN') + ' 字节',
+        countValid(trace.inline) && '内联 ' + trace.inline + ' 个节点',
+      ].filter(Boolean);
+      const dependencies = countValid(trace.providers) && trace.providers > 0 ?
+        [trace.providers + ' 个分订阅', countValid(trace.dependencyNodes) && '共 ' + trace.dependencyNodes + ' 个节点',
+          countValid(trace.excluded) && '过滤 ' + trace.excluded + ' 个'].filter(Boolean).join(' · ') : '';
+      const failure = Object.hasOwn(phaseNames,trace.failedAt) && phaseNames[trace.failedAt];
+      const rows = [
+        ['失败环节', failure],
+        ['失败原因', item.state === 'failure' && item.reason],
+        ['异常详情', item.state === 'partial' && item.reason],
         ['订阅标识', activityText(item.slug)],
-        ['开始时间', activityTime(item.started)],
+        [item.legacy ? '抓取时间' : '开始时间', activityTime(item.started)],
         ['完成时间', item.done != null && activityTime(item.done)],
-        ['获取方式', item.method],
-        ['更新结果', item.change],
-        ['主配置', item.sync],
+        ['总耗时', countValid(item.elapsed) && activityDuration(item.elapsed)],
+        ['获取方式', activityMethod(trace.mode) || item.method],
+        ['请求过程', requests.join('\n')],
+        ['订阅内容', parsed.join(' · ')],
+        ['关联订阅', dependencies],
+        ['更新结果', [item.change || (item.legacy && item.state === 'success' && '发布完成'), countValid(item.nodes) && item.nodes + ' 个节点'].filter(Boolean).join(' · ')],
+        ['来源设置', trace.settingsSaved === true ? '已保存' : trace.settingsSaved === false ? '保存失败' : ''],
+        ['主配置', item.sync || (trace.timings?.sync != null && ['main','imm'].includes(item.slug) && '本次未触发联动')],
+        ['分段耗时', steps.join(' · ')],
         ['版本号', item.version],
-      ].filter(pair => pair[1]).map(pair => '<dt>' + pair[0] + '</dt><dd>' + esc(pair[1]) + '</dd>').join('');
-      const note = item.reason && item.state !== 'failure' ? '<p class="activity-description">' + esc(item.reason) + '</p>' : '';
-      return note + '<dl>' + info + '</dl>';
+        ['请求编号', /^[a-f0-9]{16}$/.test(item.activityId || '') && item.activityId],
+        ['记录保存', item.unsaved ? '服务端保存失败，本条记录仅在当前页面可见' : trace.stagingSaved === false ? '未写入原始处理记录' : ''],
+        ['历史信息', item.legacy && '旧记录缺少耗时和主配置同步结果。'],
+      ];
+      return '<dl>' + rows.filter(pair => pair[1]).map(pair => '<dt>' + pair[0] + '</dt><dd>' + esc(pair[1]) + '</dd>').join('') + '</dl>';
     }
 
     function activityRow(item) {
@@ -266,7 +305,7 @@ export const activityScript = String.raw`
       if (item.state === 'running') return activityProgress(item);
       if (item.state === 'failure') return esc(item.reason);
       if (item.state === 'partial') {
-        return ['订阅已保存', item.settingsFailed && '来源设置未保存', item.sync].filter(Boolean).join('，');
+        return ['订阅已保存', item.settingsFailed && '来源设置未保存', item.trace?.stagingSaved === false && '发布记录未保存', item.sync].filter(Boolean).join('，');
       }
       return [
         item.change === '内容未变化' && item.change,

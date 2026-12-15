@@ -118,6 +118,38 @@ function dismissModal(panel = document.querySelector('.modal-overlay.show')) {
 }
 const focusable =
   'input:not([disabled]):not([type=hidden]),select:not([disabled]),textarea,button:not([disabled]),[href],summary';
+// Mobile keyboards can shrink and pan the visual viewport independently of
+// the layout viewport. Keep the sheet inside it; only scroll the sheet itself.
+const smallScreen = window.matchMedia('(max-width: 760px)');
+const viewport = window.visualViewport;
+let sheetFrame = 0;
+let revealField = false;
+function sizeSheet(reveal = false) {
+  revealField ||= reveal;
+  if (sheetFrame) return;
+  sheetFrame = requestAnimationFrame(() => {
+    sheetFrame = 0;
+    const adjust = revealField;
+    revealField = false;
+    const panel = document.querySelector('.modal-overlay.show');
+    if (!panel || !smallScreen.matches) return;
+    if (viewport) {
+      panel.style.setProperty('--sheet-top', viewport.offsetTop + 'px');
+      panel.style.setProperty('--sheet-height', viewport.height + 'px');
+    }
+    const field = document.activeElement;
+    if (!adjust || !panel.contains(field) || !field.matches('input,textarea,select')) return;
+    const sheet = panel.querySelector('.modal');
+    const bounds = sheet.getBoundingClientRect();
+    const rect = field.getBoundingClientRect();
+    const padding = Math.min(36, Math.max(0, (bounds.height - rect.height) / 2));
+    if (rect.bottom > bounds.bottom - padding) sheet.scrollTop += rect.bottom - bounds.bottom + padding;
+    else if (rect.top < bounds.top + padding) sheet.scrollTop -= bounds.top + padding - rect.top;
+  });
+}
+viewport?.addEventListener('resize', () => sizeSheet(true));
+viewport?.addEventListener('scroll', () => sizeSheet());
+smallScreen.addEventListener('change', () => sizeSheet(true));
 document.querySelectorAll('.modal-overlay').forEach((panel) => {
   const node = panel.querySelector('.modal');
   const title = node.querySelector('h3,.section-title,h2');
@@ -127,6 +159,8 @@ document.querySelectorAll('.modal-overlay').forEach((panel) => {
   }
   node.setAttribute('role', 'dialog');
   node.setAttribute('aria-modal', 'true');
+  node.tabIndex = -1;
+  node.addEventListener('focusin', () => sizeSheet(true));
   let previous;
   new MutationObserver(() => {
     if (panel.classList.contains('show')) {
@@ -135,9 +169,13 @@ document.querySelectorAll('.modal-overlay').forEach((panel) => {
         [...node.querySelectorAll('input:not([disabled]),textarea,select')].find(
           (x) => x.getClientRects().length
         ) || node.querySelector('button');
-      if (target) target.focus({ preventScroll: true });
-      if (panel.id === 'manual-copy') byId('copy-text').select();
       node.scrollTop = 0;
+      const deferKeyboard =
+        smallScreen.matches &&
+        ['add-subscription-section', 'edit-modal', 'llm-add-panel', 'llm-modal'].includes(panel.id);
+      (deferKeyboard ? node : target)?.focus({ preventScroll: true });
+      if (panel.id === 'manual-copy') byId('copy-text').select();
+      sizeSheet(true);
     } else if (previous && previous.isConnected) previous.focus({ preventScroll: true });
   }).observe(panel, { attributes: true, attributeFilter: ['class'] });
   panel.addEventListener('click', (e) => {
@@ -159,7 +197,10 @@ document.addEventListener('keydown', (e) => {
   if (!panel) return;
   const el = [...panel.querySelectorAll(focusable)].filter((x) => x.getClientRects().length);
   if (!el.length) return;
-  if (e.shiftKey && document.activeElement === el[0]) {
+  if (
+    e.shiftKey &&
+    (document.activeElement === el[0] || document.activeElement === panel.querySelector('.modal'))
+  ) {
     e.preventDefault();
     el.at(-1).focus();
   } else if (!e.shiftKey && document.activeElement === el.at(-1)) {
@@ -320,8 +361,8 @@ function openMenu(btn, slug, links) {
   subMenu.setAttribute('aria-label', links ? '复制链接或下载配置' : '更多操作');
   const options = links
     ? [
-        ['copy', 'copy', 'Clash', '完整配置 · 适用于 Mihomo'],
-        ['shadowrocket', 'copy', 'Shadowrocket · 小火箭', '节点订阅试用 · 不含规则、DNS 和 hosts'],
+        ['copy', 'copy', 'Clash'],
+        ['shadowrocket', 'copy', 'Shadowrocket · 小火箭'],
         ['provider', 'network', '复制 Provider 节点链接'],
         ['download', 'download', '下载完整配置'],
       ]
@@ -331,8 +372,8 @@ function openMenu(btn, slug, links) {
       ];
   subMenu.innerHTML = options
     .map(
-      ([key, glyph, label, note]) =>
-        (key === 'provider' || key === 'delete' ? '<hr>' : '') +
+      ([key, glyph, label]) =>
+        (key === 'delete' ? '<hr>' : '') +
         '<button data-action="' +
         key +
         '" class="' +
@@ -341,7 +382,6 @@ function openMenu(btn, slug, links) {
         icon(glyph, links ? 18 : 16) +
         '<span>' +
         label +
-        (note ? '<small>' + note + '</small>' : '') +
         '</span></button>'
     )
     .join('');

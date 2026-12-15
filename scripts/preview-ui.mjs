@@ -301,10 +301,25 @@ function installPreview(zip) {
   }
   const activities = [];
   function logUpdate(slug, started, data) {
-    const id = String(activities.length + 1);
+    const id = (++seq).toString(16).padStart(16, "0");
     const done = Date.now();
+    const mode = data?.fetchMethod || "direct";
+    const elapsed = Math.max(0, done - started);
+    const fetch = Math.max(0, elapsed - (data ? 50 : 0));
+    const trace = {
+      mode,
+      attempts:
+        mode === "upload"
+          ? []
+          : [{ method: mode, status: data ? 200 : 403, ms: fetch }],
+      timings: data ? { fetch, validation: 15, publish: 35 } : { fetch },
+      ...(data
+        ? { format: "provider", inline: data.nodeCount, settingsSaved: true }
+        : { failedAt: "fetch" }),
+    };
     activities.unshift({
       id,
+      trace,
       slug,
       started,
       done,
@@ -322,11 +337,12 @@ function installPreview(zip) {
       reason: data ? data.mainConfigSync?.message : "上游返回 HTTP 403",
     });
     return data
-      ? reply({ ok: true, data, activityId: id })
+      ? reply({ ok: true, data, trace, activityId: id })
       : reply(
           {
             ok: false,
             activityId: id,
+            trace,
             error: {
               code: "DEMO",
               message: "上游返回 HTTP 403，请检查授权或更换订阅地址。",

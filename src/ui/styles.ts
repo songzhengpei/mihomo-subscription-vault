@@ -189,7 +189,6 @@ footer,
 }
 .home:hover,
 .tab:not(:disabled):hover,
-.row-tools button:not(:disabled):hover,
 footer button:hover,
 .feedback-line button:not(:disabled):hover {
   background: transparent !important;
@@ -410,6 +409,9 @@ tr[draggable='true']:hover .grip {
   font-weight: 500;
   position: relative;
 }
+.row-tools button:not(:disabled):hover {
+  background: transparent;
+}
 .row-tools button:not(:disabled):hover,
 .row-tools [aria-expanded='true'],
 .lib-actions .btn:not(:disabled):hover,
@@ -537,7 +539,6 @@ footer button {
 .sub-menu button {
   min-width: 158px;
 }
-.sub-menu small,
 .lib-picker small {
   display: block;
   color: var(--muted);
@@ -628,9 +629,10 @@ dl {
 dt {
   color: var(--muted);
 }
-.result-body p,
-.activity-detail p {
-  margin-bottom: 15px;
+.result-body dd,
+.activity-detail dd {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
 }
 .activity-tools,
 .lib-toolbar {
@@ -745,7 +747,7 @@ dt {
   outline-offset: 2px;
 }
 .sub-menu.client-options {
-  width: min(306px, 100vw - 24px);
+  width: min(250px, 100vw - 24px);
   padding: 6px;
 }
 .sub-menu button {
@@ -761,16 +763,11 @@ dt {
   align-items: center;
   justify-content: space-between;
   gap: 4px;
-  padding: 13px 12px;
-  font-size: 15px;
-  line-height: 1.4;
-  font-weight: 600;
-}
-.sub-menu.client-options hr ~ button {
+  padding: 10px 12px;
   font-size: 14px;
-  font-weight: 500;
-  padding-block: 10px;
+  line-height: 1.4;
   min-height: 44px;
+  font-weight: 500;
 }
 .sub-menu.client-options .icon {
   color: var(--muted);
@@ -778,10 +775,6 @@ dt {
 .sub-menu.client-options button:hover .icon,
 .sub-menu.client-options button:focus-visible .icon {
   color: var(--accent);
-}
-.sub-menu.client-options small {
-  font-size: 13px;
-  margin-top: 5px;
 }
 @media (max-width: 960px) {
   .purpose {
@@ -1350,27 +1343,41 @@ textarea {
   .action-cell {
     grid-area: actions;
   }
-  .row-tools [data-sub='copy'] {
-    justify-content: flex-start;
-  }
   .row-tools {
-    padding: 2px 0 4px;
-    justify-content: flex-start;
-    font-size: 15px;
-    gap: clamp(10px, 4vw, 22px);
+    display: grid;
+    grid-template-columns: minmax(92px, 1.5fr) minmax(76px, 1.15fr) minmax(52px, 0.92fr) 44px;
+    gap: clamp(6px, 2vw, 10px);
+    padding: 4px 0 7px;
+    font-size: 14px;
   }
-  .row-tools [data-sub='edit'] {
-    min-width: 40px;
+  .row-tools button[data-sub] {
+    margin: 0;
+    min-width: 0;
+    min-height: 44px;
+    border-radius: 9px;
+    border: 1px solid var(--line);
+    background: var(--menu);
+    justify-content: center;
+    gap: 4px;
+  }
+  .row-tools button[data-sub='copy'] {
+    border-color: color-mix(in srgb, var(--accent-line) 38%, var(--line));
+    color: var(--accent);
+    background: color-mix(in srgb, var(--accent-line) 9%, var(--menu));
   }
   .row-tools [data-sub='more'] {
-    margin-left: auto;
     width: 44px;
-    margin-right: -11px;
+  }
+  .row-tools button[data-sub]:not(:disabled):hover {
+    background: var(--quiet);
+  }
+  .row-tools button[data-sub]:not(:disabled):is(:active, [aria-expanded='true']) {
+    background: color-mix(in srgb, var(--accent-line) 16%, var(--menu));
+    border-color: var(--accent-line);
   }
   .row-tools [data-sub='update']:before {
-    left: clamp(-12px, -2vw, -5px);
+    display: none;
   }
-  .row-tools button,
   .lib-actions button.btn,
   .lib-actions button.lib-icon-btn {
     min-height: 44px;
@@ -1554,16 +1561,43 @@ textarea {
   .webdav-actions .btn {
     padding: 8px 13px;
   }
+  html:has(.modal-overlay.show) {
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
   .modal-overlay {
-    padding: 0;
+    inset: var(--sheet-top, 0px) 0 auto;
+    height: var(--sheet-height, 100dvh);
+    padding: max(8px, env(safe-area-inset-top)) 0 0;
     align-items: flex-end;
+    overflow: hidden;
   }
   .modal {
-    max-height: 92dvh;
+    max-height: 100%;
+    min-height: 0;
+    scroll-padding-block: 28px 18px;
+    overflow-x: hidden;
+    overflow-y: auto;
     width: 100%;
     border-radius: 12px 12px 0 0;
     border: 0;
-    padding: 23px var(--pad) calc(25px + env(safe-area-inset-bottom));
+    padding: 18px var(--pad) calc(18px + env(safe-area-inset-bottom));
+  }
+  .modal .form-grid,
+  .modal > .form-group {
+    margin-top: 16px;
+  }
+  .modal button,
+  .modal .btn,
+  .modal input,
+  .modal select {
+    min-height: 44px;
+  }
+  .modal .icon-btn {
+    width: 44px;
+  }
+  .modal:focus {
+    outline: none;
   }
   .form-grid {
     grid-template-columns: minmax(0, 1fr);
@@ -1613,13 +1647,6 @@ textarea {
   }
   .activity-controls span {
     display: none;
-  }
-  .row-tools {
-    gap: 9px;
-    font-size: 14px;
-  }
-  .row-tools [data-sub='edit'] {
-    min-width: 36px;
   }
   .activity-tools .btn {
     font-size: 13px;

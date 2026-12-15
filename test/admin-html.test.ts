@@ -159,9 +159,9 @@ describe("admin unified import UI", () => {
     expect(html).toContain("拖动排序");
     expect(html).toContain("/api/providers/order");
     expect(html).toContain("复制链接或下载配置");
-    expect(html).toContain("完整配置 · 适用于 Mihomo");
+    expect(html).not.toContain("完整配置 · 适用于 Mihomo");
     expect(html).toContain("Shadowrocket · 小火箭");
-    expect(html).toContain("节点订阅试用 · 不含规则、DNS 和 hosts");
+    expect(html).not.toContain("节点订阅试用 · 不含规则、DNS 和 hosts");
     expect(html).toContain("kind === 'provider' || kind === 'shadowrocket'");
     expect(html).toContain(
       "nodesOnly ? res.data?.providerUrl : res.data?.configUrl",
@@ -219,6 +219,12 @@ describe("admin unified import UI", () => {
     ]);
     expect(menu(false, new Set(), "main")).toEqual(["history", "delete"]);
     expect(menu(false, new Set(["main"]), "main")).toEqual(["history"]);
+    const menuItems = workspaceScript.slice(
+      workspaceScript.indexOf("subMenu.innerHTML = options"),
+      workspaceScript.indexOf("subMenu.classList.toggle"),
+    );
+    expect(menuItems).not.toContain("<small>");
+    expect(menuItems).toContain("key === 'delete' ? '<hr>' : ''");
     expect(html).toContain("下载完整配置");
     expect(html).toContain("手动复制链接");
     expect(html).not.toContain("上移一位");
@@ -299,6 +305,61 @@ describe("admin unified import UI", () => {
     expect(html).toContain("aria-modal");
     expect(html).toContain("previous.focus(");
     expect(html).toContain("e.shiftKey");
+  });
+
+  it("keeps focused fields above the phone keyboard without undoing a manual scroll", () => {
+    const code = workspaceScript.slice(
+      workspaceScript.indexOf("const smallScreen ="),
+      workspaceScript.indexOf(
+        "document.querySelectorAll('.modal-overlay').forEach",
+      ),
+    );
+    const viewport = new EventTarget();
+    Object.assign(viewport, { height: 300, offsetTop: 24 });
+    const frame: (() => void)[] = [];
+    const narrow = Object.assign(new EventTarget(), { matches: true });
+    let top = 350;
+    const field = {
+      matches: () => true,
+      getBoundingClientRect: () => ({ top, bottom: top + 44, height: 44 }),
+    };
+    const sheet = {
+      scrollTop: 0,
+      getBoundingClientRect: () => ({ top: 32, bottom: 324, height: 292 }),
+    };
+    const panel = {
+      style: { setProperty: vi.fn() },
+      contains: () => true,
+      querySelector: () => sheet,
+    };
+    new Function("document", "window", "requestAnimationFrame", code)(
+      { querySelector: () => panel, activeElement: field },
+      { matchMedia: () => narrow, visualViewport: viewport },
+      (callback: () => void) => frame.push(callback),
+    );
+    viewport.dispatchEvent(new Event("resize"));
+    viewport.dispatchEvent(new Event("scroll"));
+    expect(frame).toHaveLength(1);
+    frame.shift()!();
+    expect(panel.style.setProperty).toHaveBeenCalledWith("--sheet-top", "24px");
+    expect(panel.style.setProperty).toHaveBeenCalledWith(
+      "--sheet-height",
+      "300px",
+    );
+    expect(sheet.scrollTop).toBeGreaterThanOrEqual(70);
+    sheet.scrollTop = 50;
+    viewport.dispatchEvent(new Event("scroll"));
+    frame.shift()!();
+    expect(sheet.scrollTop).toBe(50);
+    top = 15;
+    viewport.dispatchEvent(new Event("resize"));
+    frame.shift()!();
+    expect(sheet.scrollTop).toBeLessThan(50);
+    narrow.matches = false;
+    sheet.scrollTop = 30;
+    viewport.dispatchEvent(new Event("resize"));
+    frame.shift()!();
+    expect(sheet.scrollTop).toBe(30);
   });
 
   it("uses the shared User-Agent presets without exposing slug in edit", () => {
