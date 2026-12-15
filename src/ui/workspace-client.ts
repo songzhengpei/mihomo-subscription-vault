@@ -118,8 +118,8 @@ function dismissModal(panel = document.querySelector('.modal-overlay.show')) {
 }
 const focusable =
   'input:not([disabled]):not([type=hidden]),select:not([disabled]),textarea,button:not([disabled]),[href],summary';
-// Mobile keyboards can shrink and pan the visual viewport independently of
-// the layout viewport. Keep the sheet inside it; only scroll the sheet itself.
+// The keyboard can resize the layout or just pan and shrink its visible area.
+// Only reserve the part that still overlaps the fixed overlay.
 const smallScreen = window.matchMedia('(max-width: 760px)');
 const viewport = window.visualViewport;
 let sheetFrame = 0;
@@ -133,20 +133,22 @@ function sizeSheet(reveal = false) {
     revealField = false;
     const panel = document.querySelector('.modal-overlay.show');
     if (!panel || !smallScreen.matches) return;
-    if (viewport) {
-      panel.style.setProperty('--sheet-top', viewport.offsetTop + 'px');
-      panel.style.setProperty('--sheet-height', viewport.height + 'px');
-    }
+    const top = Math.max(0, viewport?.offsetTop ?? 0);
+    const bottom = viewport ? Math.max(0, panel.clientHeight - top - viewport.height) : 0;
+    panel.style.setProperty('--sheet-top', top + 'px');
+    panel.style.setProperty('--sheet-bottom', bottom + 'px');
     const field = document.activeElement;
     if (!adjust || !panel.contains(field) || !field.matches('input,textarea,select')) return;
     const sheet = panel.querySelector('.sheet-body') || panel.querySelector('.modal');
     const bounds = sheet.getBoundingClientRect();
     const rect = field.getBoundingClientRect();
-    const padding = Math.min(36, Math.max(0, (bounds.height - rect.height) / 2));
-    if (rect.bottom > bounds.bottom - padding) sheet.scrollTop += rect.bottom - bounds.bottom + padding;
+    const visibleBottom = viewport ? Math.min(bounds.bottom, top + viewport.height) : bounds.bottom;
+    const padding = Math.min(36, Math.max(0, (visibleBottom - bounds.top - rect.height) / 2));
+    if (rect.bottom > visibleBottom - padding) sheet.scrollTop += rect.bottom - visibleBottom + padding;
     else if (rect.top < bounds.top + padding) sheet.scrollTop -= bounds.top + padding - rect.top;
   });
 }
+window.addEventListener('resize', () => sizeSheet(true));
 viewport?.addEventListener('resize', () => sizeSheet(true));
 viewport?.addEventListener('scroll', () => sizeSheet());
 smallScreen.addEventListener('change', () => sizeSheet(true));

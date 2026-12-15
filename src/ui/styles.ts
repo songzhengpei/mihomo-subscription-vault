@@ -1567,9 +1567,7 @@ textarea {
     overscroll-behavior: none;
   }
   .modal-overlay {
-    inset: var(--sheet-top, 0px) 0 auto;
-    height: var(--sheet-height, 100dvh);
-    padding: max(8px, env(safe-area-inset-top)) 0 0;
+    padding: calc(var(--sheet-top, 0px) + max(8px, env(safe-area-inset-top))) 0 var(--sheet-bottom, 0px);
     align-items: flex-end;
     overflow: hidden;
   }
@@ -1589,7 +1587,12 @@ textarea {
   .sheet-body > .form-group {
     margin-top: 16px;
   }
-  /* Keep the title and close control out of the keyboard's scroll area. */
+  /* Edge can underreport the visible height. Keep the sheet flush with
+     the layout bottom and reserve keyboard space inside its scroll area. */
+  #add-subscription-section,
+  #llm-add-panel {
+    padding-bottom: 0;
+  }
   #add-form,
   #llm-add-panel .modal {
     display: flex;
@@ -1606,8 +1609,8 @@ textarea {
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
-    scroll-padding-block: 36px 18px;
-    padding: 0 var(--pad) calc(18px + env(safe-area-inset-bottom));
+    scroll-padding-block: 36px calc(18px + var(--sheet-bottom, 0px));
+    padding: 0 var(--pad) calc(18px + env(safe-area-inset-bottom) + var(--sheet-bottom, 0px));
   }
   .sheet-body .form-group {
     scroll-margin-block: 8px;

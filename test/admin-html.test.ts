@@ -324,6 +324,7 @@ describe("admin unified import UI", () => {
   });
 
   it("keeps focused fields above the phone keyboard without undoing a manual scroll", () => {
+    expect(getAdminHtml()).toContain("interactive-widget=resizes-content");
     const code = workspaceScript.slice(
       workspaceScript.indexOf("const smallScreen ="),
       workspaceScript.indexOf(
@@ -341,18 +342,23 @@ describe("admin unified import UI", () => {
     };
     const sheet = {
       scrollTop: 0,
-      getBoundingClientRect: () => ({ top: 32, bottom: 324, height: 292 }),
+      getBoundingClientRect: () => ({ top: 93, bottom: 405, height: 312 }),
     };
     const outer = { ...sheet };
     const panel = {
+      clientHeight: 405,
       style: { setProperty: vi.fn() },
       contains: () => true,
       querySelector: (selector: string) =>
         selector === ".sheet-body" ? sheet : outer,
     };
+    const browser = Object.assign(new EventTarget(), {
+      matchMedia: () => narrow,
+      visualViewport: viewport,
+    });
     new Function("document", "window", "requestAnimationFrame", code)(
       { querySelector: () => panel, activeElement: field },
-      { matchMedia: () => narrow, visualViewport: viewport },
+      browser,
       (callback: () => void) => frame.push(callback),
     );
     viewport.dispatchEvent(new Event("resize"));
@@ -361,8 +367,8 @@ describe("admin unified import UI", () => {
     frame.shift()!();
     expect(panel.style.setProperty).toHaveBeenCalledWith("--sheet-top", "24px");
     expect(panel.style.setProperty).toHaveBeenCalledWith(
-      "--sheet-height",
-      "300px",
+      "--sheet-bottom",
+      "81px",
     );
     expect(sheet.scrollTop).toBeGreaterThanOrEqual(70);
     // The title and close button live in the outer container.
@@ -376,6 +382,14 @@ describe("admin unified import UI", () => {
     frame.shift()!();
     expect(sheet.scrollTop).toBeLessThan(50);
     expect(outer.scrollTop).toBe(0);
+    // The layout can resize after the visual viewport. Don't count the keyboard twice.
+    panel.clientHeight = 324;
+    browser.dispatchEvent(new Event("resize"));
+    frame.shift()!();
+    expect(panel.style.setProperty).toHaveBeenLastCalledWith(
+      "--sheet-bottom",
+      "0px",
+    );
     narrow.matches = false;
     sheet.scrollTop = 30;
     viewport.dispatchEvent(new Event("resize"));
