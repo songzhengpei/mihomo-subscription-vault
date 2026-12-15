@@ -1,13 +1,5 @@
 // Keep the first-run page and the authenticated console visually consistent.
-export const brand = `
-<span class="wordmark">
-  <svg aria-hidden="true" viewBox="0 0 32 32" width="28" height="28" fill="none">
-    <rect width="32" height="32" rx="7" fill="#B44932"/>
-    <path d="M6 11.5 16 6l10 5.5L16 17z" fill="#FFF9ED"/>
-    <path d="m6 16.5 10 5.4 10-5.4M6 21.5l10 5.4 10-5.4" stroke="#FFF9ED" stroke-width="2.2" stroke-linejoin="round"/>
-  </svg>
-  保管库
-</span>`;
+export const brand = '<span class="wordmark">保管库</span>';
 
 const darkPalette = `
   color-scheme: dark;
@@ -49,9 +41,6 @@ export const theme = `
 }
 
 .wordmark {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
   font-size: 20px;
   font-weight: 600;
   letter-spacing: 0.035em;
@@ -61,11 +50,6 @@ export const theme = `
 @media (max-width: 760px) {
   .wordmark {
     font-size: 19px;
-    gap: 8px;
-  }
-  .wordmark svg {
-    width: 25px;
-    height: 25px;
   }
 }
 `;

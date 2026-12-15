@@ -556,11 +556,7 @@ function installPreview(zip) {
       attributes: true,
       attributeFilter: ["style"],
     });
-    const sessionNote = document.querySelector(".auth-session-note");
-    if (sessionNote)
-      sessionNote.textContent = "仅限离线演示，请勿输入真实凭据。刷新后重置。";
     const hints = [
-      ["auth-form", "已填入演示账号，点击登录即可体验。"],
       ["llm-add-key", "演示仅支持 demo- 开头的虚构密钥，如 demo-example。"],
       ["llm-api-key", "演示仅支持 demo- 开头的虚构密钥，留空保留原值。"],
       ["update-url", "请使用 https://example.com/demo 等无参数示例地址。"],
@@ -575,8 +571,7 @@ function installPreview(zip) {
       note.style.cssText =
         "font-size:12px;line-height:1.6;color:var(--muted);margin:6px 0;overflow-wrap:anywhere";
       note.textContent = text;
-      if (id === "auth-form") el.prepend(note);
-      else el.after(note);
+      el.after(note);
     }
     for (const id of ["llm-add-key", "llm-api-key", "webdav-password"]) {
       byId(id)?.setAttribute("autocomplete", "off");

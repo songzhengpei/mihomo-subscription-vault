@@ -21,6 +21,7 @@ let backToRow = null;
 function goTab(name, push = true) {
   if (!loggedIn || !Object.hasOwn(pages, name)) return;
   closeMenu();
+  cancelProviderDrag();
   const previous = currentTab;
   currentTab = name;
   document.querySelectorAll('.tab').forEach((tab) => {
@@ -36,7 +37,6 @@ function goTab(name, push = true) {
   byId('page-title').textContent = pages[name];
   byId('add-provider').hidden = name !== 'list';
   byId('llm-add-trigger').hidden = name !== 'llm';
-  document.querySelector('.slim-filter').hidden = name !== 'list';
   document.querySelector('.return').hidden = name !== 'history';
   if (push && location.hash !== '#' + name) history.pushState({}, '', '#' + name);
   if (name === 'list' && !providersLoaded) loadProviders();
@@ -168,11 +168,7 @@ function showToast(msg) {
   toastTimer = setTimeout(() => (byId('toast').textContent = ''), 3400);
 }
 
-const onlineModes = new Set(['auto', 'direct', 'relay', 'browser']);
 const pending = new Set();
-function sourceMode(p) {
-  return !p.sourceUrl ? 'upload' : onlineModes.has(p.fetchMode) ? p.fetchMode : 'auto';
-}
 function fmtTime(value) {
   const date = new Date(value);
   if (!value || isNaN(date)) return ['—', ''];
@@ -184,9 +180,8 @@ function fmtTime(value) {
   ];
 }
 function renderProviders(providers) {
-  closeMenu();
   populateSlugDropdowns(providers);
-  filterSubscriptions();
+  renderSubscriptionRows();
 }
 function localDate(value) {
   if (!value || isNaN(Date.parse(value))) return '—';
@@ -219,35 +214,28 @@ function rememberRow() {
   };
 }
 
-function filterSubscriptions() {
+function renderSubscriptionRows() {
   closeMenu();
-  const mode = byId('sub-filter').value;
-  const items = mode ? cachedProviders.filter((p) => sourceMode(p) === mode) : cachedProviders;
+  cancelProviderDrag();
   const rows = byId('providers-list');
-  byId('match-count').textContent =
-    (mode ? '匹配 ' + items.length + ' / ' : '共 ') + cachedProviders.length + ' 个订阅';
-  if (!items.length) {
+  byId('match-count').textContent = '共 ' + cachedProviders.length + ' 个订阅';
+  if (!cachedProviders.length) {
     rows.innerHTML =
-      '<div class="empty">' +
-      (cachedProviders.length
-        ? '<strong>未找到匹配的订阅</strong><button class="btn btn-outline" onclick="clearSearch()">清除筛选</button>'
-        : '<strong>还没有订阅</strong>添加订阅地址，或上传本地配置文件。<button class="btn btn-primary" onclick="openAdd()">添加第一个订阅</button>') +
-      '</div>';
+      '<div class="empty"><strong>还没有订阅</strong>添加订阅地址，或上传本地配置文件。<button class="btn btn-primary" onclick="openAdd()">添加第一个订阅</button></div>';
     return;
   }
   const restoreFocus = rememberRow();
-  const sortable = !mode && items.length > 1;
-  const rowsHtml = items
+  const sortable = cachedProviders.length > 1;
+  const rowsHtml = cachedProviders
     .map((p) => {
       const slug = esc(p.slug),
-        name = esc(p.name || p.slug),
-        kind = sourceMode(p);
+        name = esc(p.name || p.slug);
       const busy = pending.has(p.slug);
       const updated = p.latestVersion?.updatedAt;
       const grip = sortable
         ? '<span class="grip" title="拖动排序">' + icon('grip-vertical', 15) + '</span>'
         : '';
-      const action = busy ? '更新中' : kind === 'upload' ? '上传更新' : '更新';
+      const action = busy ? '更新中' : p.sourceUrl ? '更新' : '上传更新';
       return (
         '<tr data-provider-slug="' +
         slug +
@@ -282,7 +270,10 @@ function filterSubscriptions() {
         '>' +
         action +
         '</button>' +
-        '<button data-sub="more" title="编辑、历史版本与更多" aria-controls="sub-menu" aria-expanded="false" aria-label="' +
+        '<button data-sub="edit" ' +
+        (busy ? 'disabled' : '') +
+        '>编辑</button>' +
+        '<button data-sub="more" title="历史版本与更多" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" aria-controls="sub-menu" aria-expanded="false" aria-label="' +
         name +
         ' 更多操作">' +
         icon('ellipsis', 20) +
@@ -298,10 +289,6 @@ function filterSubscriptions() {
   if (sortable) bindProviderSorting();
   renderActivityNotice();
   restoreFocus();
-}
-function clearSearch() {
-  byId('sub-filter').value = '';
-  filterSubscriptions();
 }
 async function refreshList(btn) {
   btn.disabled = true;
@@ -327,7 +314,6 @@ function openMenu(btn, slug, links) {
   closeMenu();
   trigger = btn;
   btn.setAttribute('aria-expanded', 'true');
-  const idx = cachedProviders.findIndex((p) => p.slug === slug);
   const options = links
     ? [
         ['copy', 'copy', 'Clash / Shadowrocket（小火箭）', '复制完整配置链接 · 小火箭兼容性待验证'],
@@ -335,10 +321,7 @@ function openMenu(btn, slug, links) {
         ['download', 'download', '下载完整配置', '保存为 YAML 文件'],
       ]
     : [
-        ['edit', 'pencil', '编辑订阅'],
         ['history', 'history', '历史版本'],
-        ...(idx > 0 ? [['up', 'arrow-up', '上移一位']] : []),
-        ...(idx < cachedProviders.length - 1 ? [['down', 'arrow-down', '下移一位']] : []),
         ...(pending.has(slug) ? [] : [['delete', 'trash-2', '移除订阅']]),
       ];
   subMenu.innerHTML = options
@@ -403,6 +386,7 @@ byId('providers-list').addEventListener('click', (e) => {
   const slug = btn.closest('tr').dataset.providerSlug;
   if (btn.dataset.sub === 'copy') return copyConfigLink(slug);
   if (btn.dataset.sub === 'update') return quickUpdate(slug);
+  if (btn.dataset.sub === 'edit') return openEditModal(slug);
   openMenu(btn, slug, btn.dataset.sub === 'links');
 });
 subMenu.addEventListener('click', (e) => {
@@ -413,7 +397,6 @@ subMenu.addEventListener('click', (e) => {
   if (key === 'copy') return copyConfigLink(slug);
   if (key === 'provider') return copyProviderLink(slug);
   if (key === 'download') return exportLink(slug, 'download');
-  if (key === 'edit') return openEditModal(slug);
   if (key === 'history') {
     backToRow = { slug, y: scrollY };
     byId('history-slug').value = slug;
@@ -423,9 +406,6 @@ subMenu.addEventListener('click', (e) => {
     return;
   }
   if (key === 'delete') return deleteProvider(slug);
-  const next =
-    cachedProviders[cachedProviders.findIndex((p) => p.slug === slug) + (key === 'up' ? -1 : 1)];
-  if (next) reorderProviders(slug, next.slug);
 });
 async function exportLink(slug, kind) {
   const generation = sessionGeneration;
@@ -498,7 +478,7 @@ async function runUpdate(prefix, slug, name, url, userAgent, fetchMode) {
   const id = startUpdate(slug, name, fetchMode);
   if (button) button.disabled = true;
   if (status) showStatus(status, true, '正在获取并校验订阅，请稍候…');
-  filterSubscriptions();
+  renderSubscriptionRows();
   try {
     const res = await publishSubscription(prefix, slug, name, url, userAgent, fetchMode);
     if (!loggedIn || generation !== sessionGeneration) return;
@@ -511,7 +491,6 @@ async function runUpdate(prefix, slug, name, url, userAgent, fetchMode) {
     if (isAdd) {
       if (revision === addRevision) {
         closeAdd();
-        clearSearch();
       }
     } else if (!isQuick && editingSlug === slug) closeEditModal();
     const d = res.data;
@@ -532,7 +511,7 @@ async function runUpdate(prefix, slug, name, url, userAgent, fetchMode) {
     if (button) button.disabled = false;
     if (loggedIn && generation === sessionGeneration) {
       pending.delete(slug);
-      filterSubscriptions();
+      renderSubscriptionRows();
     }
   }
 }
@@ -637,7 +616,6 @@ byId('find-results').addEventListener('click', (e) => {
   const id = target.dataset.found;
   dismissModal();
   goTab(target.dataset.type);
-  if (isSub && byId('sub-filter').value) clearSearch();
   const row = document.querySelector(
     '[data-' + (isSub ? 'provider' : 'llm') + '-slug="' + CSS.escape(id) + '"]'
   );

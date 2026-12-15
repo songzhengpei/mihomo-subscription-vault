@@ -48,16 +48,6 @@ export const heading = `
 <div class="headline">
   <h1 id="page-title">${pages.list}</h1>
   <div class="headline-actions">
-    <label class="slim-filter">
-      <select id="sub-filter" aria-label="筛选获取方式" onchange="filterSubscriptions()">
-        <option value="">全部方式</option>
-        <option value="auto">自动</option>
-        <option value="direct">直连</option>
-        <option value="relay">私有中继</option>
-        <option value="browser">浏览器</option>
-        <option value="upload">文件上传</option>
-      </select>${svg("chevron-down", 14)}
-    </label>
     <button id="add-provider" class="btn btn-primary" onclick="openAdd()">${svg("plus", 17)}添加订阅</button>
     <button id="llm-add-trigger" class="btn btn-primary" onclick="openLlmAdd()" hidden>${svg("plus", 17)}添加密钥</button>
   </div>

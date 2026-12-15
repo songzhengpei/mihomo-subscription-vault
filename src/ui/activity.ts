@@ -12,10 +12,12 @@ export const activityHtml = `
             </select>
             <span id="activity-total"></span>
           </div>
-          <button class="btn btn-outline btn-sm" type="button" id="activity-clear" onclick="clearActivity()" disabled>清空记录</button>
+          <div class="activity-actions">
+            <button type="button" class="history-link" onclick="openActivityHistory()">历史版本</button>
+            <button class="btn btn-outline btn-sm" type="button" id="activity-clear" onclick="clearActivity()" disabled>清空记录</button>
+          </div>
         </div>
         <div id="activity-list"></div>
-        <p class="activity-foot">仅保留本页最近 100 条更新记录，刷新或退出后清空。已保存的版本可在<button type="button" class="history-link" onclick="openActivityHistory()">历史版本</button>中查看。</p>
       </section>
     </div>
     <div class="sr" id="activity-live" role="status" aria-live="polite" aria-atomic="true"></div>`;

@@ -7,8 +7,7 @@ export const libraryHtml = `
         <div id="llm-status" class="status-msg" role="status" aria-live="polite"></div>
         <div id="llm-keys-list"></div>
       </div>
-      <footer><span>仅显示密钥末四位</span><button onclick="loadLlmKeys()">${svg("refresh-cw", 14)}刷新列表</button></footer>
-      <p class="lib-note"><span>密钥加密保存。订阅 ZIP 和 WebDAV 备份均不包含 API 密钥。</span></p>
+      <footer><button onclick="loadLlmKeys()">${svg("refresh-cw", 14)}刷新列表</button></footer>
       <div id="llm-add-panel" class="modal-overlay">
         <form class="modal" role="dialog" aria-modal="true" aria-labelledby="llm-add-title" onsubmit="event.preventDefault(); submitLlmAdd(this)">
           <h3 id="llm-add-title">添加大模型密钥</h3>
@@ -120,7 +119,6 @@ export const libraryHtml = `
           <div id="webdav-status" class="status-msg" role="status" aria-live="polite"></div>
         </div>
       </div>
-      <p class="lib-note"><span>订阅 ZIP 不含 API 密钥。恢复到云端仍需原 R2 中的版本原文，请另备份存储桶。</span></p>
       <div id="backup-picker-modal" class="modal-overlay">
         <div class="modal" role="dialog" aria-modal="true" aria-labelledby="backup-picker-title">
           <h3 id="backup-picker-title">选择要恢复的备份</h3>
@@ -256,9 +254,10 @@ export const libraryScript = String.raw`
 
     document.getElementById('llm-keys-list').addEventListener('click', event => {
       const button = event.target.closest('button[data-lib-action]');
-      if (!button) return;
+      if (!button || button.disabled) return;
       const slug = button.closest('[data-llm-slug]').dataset.llmSlug;
       switch (button.dataset.libAction) {
+        case 'copy': return copyLlmDirect(slug, button);
         case 'view': return openLlmView(slug);
         case 'edit': return openLlmModal(slug);
         case 'delete': return removeLlmKey(slug);
@@ -277,7 +276,9 @@ export const libraryScript = String.raw`
         html += '<div class="lib-name"><div><strong>' + esc(item.name || item.slug) + '</strong><small class="mono">' + esc(item.slug) + '</small></div></div>';
         html += '<span class="mono lib-mask">' + maskedLlmHint(item) + '</span>';
         html += '<div class="lib-date">' + libraryDate(item.updatedAt) + '</div>';
-        html += '<div class="lib-actions"><button class="btn btn-outline btn-sm lib-view" data-lib-action="view"' + (item.secretPresent ? '' : ' disabled') + '>查看与复制</button>';
+        const disabled = item.secretPresent ? '' : ' disabled';
+        html += '<div class="lib-actions"><button class="btn btn-outline btn-sm" data-lib-action="copy"' + disabled + '>复制</button>';
+        html += '<button class="btn btn-outline btn-sm" data-lib-action="view"' + disabled + '>查看</button>';
         html += '<button class="btn btn-outline btn-sm" data-lib-action="edit">编辑</button>';
         html += libraryIconButton('delete','trash-2','删除密钥',item.name || item.slug);
         html += '</div></div>';

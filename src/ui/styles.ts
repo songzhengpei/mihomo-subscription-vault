@@ -249,26 +249,6 @@ kbd {
 .headline-actions {
   gap: 24px;
 }
-.slim-filter {
-  position: relative;
-  display: flex;
-  align-items: center;
-  color: var(--sub);
-}
-.slim-filter select {
-  border: none;
-  line-height: 1.4;
-  padding: 6px 19px 6px 0;
-  width: auto;
-  appearance: none;
-  font-size: 14px;
-  min-height: 37px;
-}
-.slim-filter svg {
-  position: absolute;
-  right: 0;
-  pointer-events: none;
-}
 .btn {
   font-size: 14px;
   min-height: 40px;
@@ -316,10 +296,10 @@ kbd {
   align-items: center;
   column-gap: 18px;
   border-bottom: 1px solid var(--line);
-  grid-template-columns: minmax(0, 1.65fr) minmax(84px, 1fr) minmax(60px, 0.8fr) minmax(
-      125px,
-      1.34fr
-    ) 243px;
+  grid-template-columns: minmax(0, 1.36fr) minmax(92px, 1fr) minmax(66px, 0.82fr) minmax(
+      132px,
+      1.28fr
+    ) 264px;
   position: relative;
 }
 .register thead tr,
@@ -419,7 +399,7 @@ footer button:hover {
   text-underline-offset: 5px;
 }
 .row-tools [data-sub='copy'],
-.lib-view {
+.lib-actions [data-lib-action='copy'] {
   font-weight: 550;
 }
 .row-tools [data-sub='links'] {
@@ -450,11 +430,27 @@ footer button:hover {
 .copy-group {
   gap: 1px;
 }
-.dragging {
-  opacity: 0.55;
+.sortable {
+  cursor: grab;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
 }
-.drag-over {
-  box-shadow: inset 0 1px var(--muted);
+.sortable .feedback {
+  cursor: auto;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.dragging {
+  opacity: 0.5;
+  background: var(--quiet);
+  cursor: grabbing;
+}
+.drop-before {
+  box-shadow: inset 0 2px var(--ink);
+}
+.drop-after {
+  box-shadow: inset 0 -2px var(--ink);
 }
 footer {
   margin-top: 18px;
@@ -463,6 +459,7 @@ footer {
   justify-content: space-between;
 }
 footer button {
+  margin-left: auto;
   font-weight: 400;
 }
 .empty,
@@ -673,7 +670,6 @@ dt {
 .activity-detail {
   padding: 0 0 24px 35px;
 }
-.activity-foot,
 .lib-note {
   font-size: 13px;
   color: var(--muted);
@@ -689,12 +685,14 @@ dt {
     transform: rotate(1turn);
   }
 }
+.activity-actions {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+}
 .history-link {
-  text-decoration: underline;
-  text-underline-offset: 4px;
-  min-height: 30px;
-  color: var(--ink);
-  padding: 0 4px;
+  font-size: 14px;
+  color: var(--sub);
 }
 .activity-time {
   flex: none;
@@ -708,10 +706,11 @@ dt {
 }
 
 .purpose {
-  display: flex;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: 84px 1fr;
+  gap: 22px;
   align-items: center;
-  padding-left: 34px;
+  text-align: center;
 }
 .sub-menu.client-options {
   width: 333px;
@@ -737,7 +736,7 @@ dt {
 }
 @media (max-width: 960px) {
   .purpose {
-    padding-left: 14px;
+    gap: 12px;
   }
 }
 .lib-key {
@@ -814,9 +813,6 @@ dt {
 }
 .lib-hint,
 .sync-hint,
-.auth-sub,
-.auth-session-note,
-.auth-notice,
 .modal-subtitle {
   color: var(--muted);
   font-size: 14px;
@@ -831,11 +827,6 @@ dt {
 }
 .backup-col .status-msg {
   grid-column: 2;
-}
-#tab-backup .lib-note {
-  border-top: 1px solid var(--line);
-  padding-top: 20px;
-  margin: 0;
 }
 .lib-drop {
   display: inline-block;
@@ -946,15 +937,13 @@ dialog p {
 .modal .form-grid,
 .modal > .form-group,
 .modal form > .form-group,
-.auth-field,
 .modal > input {
   margin-top: 20px;
 }
 .form-group {
   min-width: 0;
 }
-.form-group label,
-.auth-field label {
+.form-group label {
   display: block;
   font-weight: 500;
   margin-bottom: 7px;
@@ -975,10 +964,6 @@ select {
 }
 select {
   background: var(--paper);
-}
-.slim-filter select {
-  background: none;
-  color: var(--sub);
 }
 option {
   background: var(--menu);
@@ -1022,40 +1007,47 @@ textarea {
 .warning {
   color: var(--warn);
 }
+#auth-screen {
+  min-height: 100vh;
+  min-height: 100svh;
+  place-items: center;
+  padding: 32px 0 max(32px, 8svh);
+}
 .auth-box {
-  margin: auto;
-  width: min(390px, 100% - 40px);
-  padding: 10vh 0;
+  width: min(360px, 100% - 48px);
+}
+.auth-box h1,
+.auth-box h2 {
+  text-align: center;
+}
+.auth-box h1 {
+  font-size: 30px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
 }
 .auth-box h2 {
-  margin: 50px 0 0;
-  font-size: 26px;
+  font-size: 18px;
+  letter-spacing: 0.06em;
+  font-weight: 500;
+  color: var(--sub);
+  margin: 10px 0 30px;
 }
-.auth-box form {
-  margin-top: 22px;
+.auth-field + .auth-field {
+  margin-top: 16px;
 }
 .auth-field input {
+  min-height: 48px;
+  font-size: 16px;
+  background: var(--menu);
+}
+#login-button {
+  width: 100%;
   min-height: 46px;
-}
-.auth-session-note,
-.auth-notice {
-  font-size: 13px;
-}
-.auth-session-note {
-  margin: 16px 0;
-}
-.auth-notice {
-  border-top: 1px solid var(--line);
   margin-top: 24px;
-  padding: 20px 0;
 }
-.auth-notice strong {
-  display: block;
-  margin-bottom: 5px;
-}
-.auth-error {
+.auth-error:not(:empty) {
   font-size: 14px;
-  margin: 16px 0;
+  margin-top: 14px;
 }
 .password-wrap {
   position: relative;
@@ -1131,10 +1123,10 @@ textarea {
     column-gap: 10px;
   }
   .register tr {
-    grid-template-columns: minmax(0, 1.36fr) minmax(70px, 0.81fr) minmax(50px, 0.65fr) minmax(
+    grid-template-columns: minmax(0, 1.25fr) minmax(76px, 0.97fr) minmax(54px, 0.68fr) minmax(
         125px,
-        1.2fr
-      ) 206px;
+        1.19fr
+      ) 230px;
   }
   .row-tools,
   .lib-actions {
@@ -1211,9 +1203,6 @@ textarea {
     gap: 6px;
     padding: 7px 13px;
   }
-  .slim-filter select {
-    font-size: 13px;
-  }
   .register tbody,
   .lib-row:not(.lib-head):first-of-type,
   .lib-head + .lib-row {
@@ -1266,10 +1255,10 @@ textarea {
   .row-tools {
     justify-content: flex-start;
     font-size: 15px;
-    gap: 23px;
+    gap: clamp(10px, 4vw, 22px);
   }
-  .row-tools [data-sub='links'] {
-    width: 34px;
+  .row-tools [data-sub='edit'] {
+    min-width: 40px;
   }
   .row-tools [data-sub='more'] {
     margin-left: auto;
@@ -1277,7 +1266,7 @@ textarea {
     margin-right: -11px;
   }
   .row-tools [data-sub='update']:before {
-    left: -15px;
+    left: clamp(-12px, -2vw, -5px);
   }
   .row-tools button,
   .lib-actions button.btn,
@@ -1368,8 +1357,16 @@ textarea {
     min-height: 37px;
     font-size: 13px;
   }
-  .activity-controls span {
-    white-space: nowrap;
+  .activity-tools {
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .activity-actions {
+    gap: 12px;
+    margin-left: auto;
+  }
+  .history-link {
+    font-size: 13px;
   }
   .lib-key {
     grid-template-columns: minmax(0, 1fr) auto;
@@ -1445,8 +1442,7 @@ textarea {
     padding-top: 20px;
   }
   .lib-hint,
-  .lib-note,
-  .activity-foot {
+  .lib-note {
     font-size: 13px;
   }
   .webdav-actions,
@@ -1513,6 +1509,16 @@ textarea {
     padding: 8px 10px;
     font-size: 13px;
   }
+  .activity-controls span {
+    display: none;
+  }
+  .row-tools {
+    gap: 9px;
+    font-size: 14px;
+  }
+  .row-tools [data-sub='edit'] {
+    min-width: 36px;
+  }
   .activity-tools .btn {
     font-size: 13px;
     padding: 7px;
@@ -1548,7 +1554,7 @@ textarea {
     padding: 3px 0 5px;
   }
   .row-tools [data-sub='links'] {
-    width: 36px;
+    width: clamp(30px, 9vw, 36px);
   }
 }
 `;

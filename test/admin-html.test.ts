@@ -75,9 +75,7 @@ describe("admin unified import UI", () => {
     const tabs = Array.from(html.matchAll(/data-tab="(\w+)"/g), (m) => m[1]);
     expect(tabs).toEqual(["list", "llm", "backup", "activity"]);
     expect(ids).toContain("tab-history");
-    expect(html).toMatch(
-      /class="wordmark">\s*<svg[^>]*aria-hidden="true"[\s\S]*?<\/svg>\s*保管库/,
-    );
+    expect(html).toContain('<span class="wordmark">保管库</span>');
     expect(html).not.toContain("使用指南");
     for (const tab of tabs) expect(ids).toContain("tab-" + tab);
     for (const match of html.matchAll(
@@ -122,14 +120,19 @@ describe("admin unified import UI", () => {
     expect(html).toContain("/api/auth/session");
     expect(html).toContain("/api/auth/logout");
     expect(html).toContain("显示密码");
-    expect(html).toContain("登录状态最长保留 8 小时");
-    expect(html).toContain("使用提醒");
-    expect(html).toContain("如需共享，请仅提供给你信任的人");
+    expect(html).toContain("<h1>保管库</h1>");
+    expect(html).toContain("<h2>登录</h2>");
+    expect(html).toContain('placeholder="请输入用户名"');
+    expect(html).toContain('placeholder="请输入密码"');
+    expect(html).not.toContain("登录状态最长保留");
+    expect(html).not.toContain("使用提醒");
+    expect(html).not.toContain("使用管理员账号登录");
+    expect(html).not.toContain("activity-foot");
     expect(html).not.toContain("ADMIN_TOKEN");
     expect(html).not.toContain("admin_token");
   });
 
-  it("shows the slug once in its own column and keeps source filtering", () => {
+  it("shows the slug once in its own column without a source filter", () => {
     expect(workspaceScript).toContain(
       "<th>订阅名称</th><th>Slug</th><th>节点数</th>",
     );
@@ -137,12 +140,12 @@ describe("admin unified import UI", () => {
       /class="slug-cell"[^>]*>'\s*\+\s*slug\s*\+/,
     );
     const list = workspaceScript.slice(
-      workspaceScript.indexOf("function filterSubscriptions()"),
-      workspaceScript.indexOf("function clearSearch()"),
+      workspaceScript.indexOf("function renderSubscriptionRows()"),
+      workspaceScript.indexOf("async function refreshList("),
     );
     expect(list).not.toContain("</b><small>");
     expect(workspaceScript).not.toContain("mode-cell");
-    expect(workspaceScript).toContain("sourceMode(p) === mode");
+    expect(workspaceScript).not.toContain("sub-filter");
   });
 
   it("supports ordered subscriptions and the final copy wording", () => {
@@ -160,30 +163,28 @@ describe("admin unified import UI", () => {
     expect(html).toContain(
       "document.addEventListener('touchmove', onProviderTouchMove, { passive: false })",
     );
-    expect(html).toContain(
-      "document.addEventListener('touchend', onProviderTouchEnd)",
-    );
-    expect(html).toContain("target.parentElement.insertBefore");
-    expect(html).toContain("window.matchMedia('(pointer: fine)').matches");
+    expect(html).toContain("'touchend', onProviderTouchEnd");
+    expect(html).toContain("document.addEventListener('drop'");
+    expect(html).toContain("window.matchMedia('(any-pointer: fine)').matches");
     // Touch reordering is armed by a long press on the row itself, so a plain
     // swipe still scrolls; the desktop drag handle stays as the visible grip.
     expect(html).toContain("TOUCH_HOLD_MS");
     expect(html).toContain('class="grip"');
-    expect(html).toContain("elementFromPoint");
+    expect(html).not.toContain("elementFromPoint");
     expect(html).toContain('class="register"');
   });
 
   it("offers copy and update directly, with distinct link choices and secondary actions", () => {
     const html = getAdminHtml();
-    for (const key of ["copy", "links", "update", "more"])
+    for (const key of ["copy", "links", "update", "edit", "more"])
       expect(html).toContain('data-sub="' + key + '"');
     expect(html).toContain("复制完整配置链接");
     expect(html).toContain("下载完整配置");
     expect(html).toContain("手动复制链接");
-    expect(html).toContain("上移一位");
-    expect(html).toContain("下移一位");
+    expect(html).not.toContain("上移一位");
+    expect(html).not.toContain("下移一位");
     expect(html).toContain('id="find-value"');
-    expect(html).toContain('id="sub-filter"');
+    expect(html).not.toContain('id="sub-filter"');
   });
 
   it("supports keyboard navigation and keeps modal focus inside the active dialog", () => {
@@ -375,7 +376,8 @@ describe("admin LLM credential UI", () => {
 
     // Row action opens the viewer; naming matches what it does.
     expect(html).toContain("openLlmView(");
-    expect(html).toContain("查看与复制</button>");
+    expect(html).toContain("查看</button>");
+    expect(html).toContain("copyLlmDirect(slug, button)");
     expect(html).not.toContain("查看并复制");
     expect(html).not.toContain("copyLlmKey");
   });
@@ -515,6 +517,53 @@ describe("admin LLM credential UI", () => {
     // into the status line.
     expect(block).toContain("请长按上方密钥手动复制");
     expect(block).not.toContain("+ llmViewSecret");
+  });
+
+  it("copies on demand without showing plaintext, and cancels stale requests", async () => {
+    const html = getAdminHtml();
+    const script = html.slice(
+      html.indexOf("async function fetchLlmSecret"),
+      html.indexOf("async function openLlmView"),
+    );
+    const data = { ok: true, data: { apiKey: "sample-test-key" } };
+    const api = vi.fn().mockResolvedValue(data);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const showToast = vi.fn();
+    const button = {
+      disabled: false,
+      isConnected: true,
+      setAttribute: vi.fn(),
+      removeAttribute: vi.fn(),
+    };
+    const app = new Function(
+      "api",
+      "navigator",
+      "showToast",
+      "ClipboardItem",
+      "let loggedIn=true, sessionGeneration=0, currentTab='llm';" +
+        script +
+        ";return {copyLlmDirect,logout(){sessionGeneration++}}",
+    )(api, { clipboard: { writeText } }, showToast, undefined);
+    await app.copyLlmDirect("demo", button);
+    expect(api).toHaveBeenCalledWith("/api/llm/keys/demo/reveal", {
+      method: "POST",
+    });
+    expect(writeText).toHaveBeenCalledWith(data.data.apiKey);
+    expect(button.disabled).toBe(false);
+    writeText.mockRejectedValueOnce(new Error("blocked"));
+    await app.copyLlmDirect("demo", button);
+    expect(showToast).toHaveBeenLastCalledWith(
+      expect.stringContaining("手动复制"),
+    );
+    expect(JSON.stringify(showToast.mock.calls)).not.toContain(
+      data.data.apiKey,
+    );
+    const pending = app.copyLlmDirect("demo", button);
+    await app.copyLlmDirect("demo", button);
+    app.logout();
+    await pending;
+    expect(api).toHaveBeenCalledTimes(3);
+    expect(writeText).toHaveBeenCalledTimes(2);
   });
 
   it("ignores late reveal results even when the same key has been reopened", async () => {

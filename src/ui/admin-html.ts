@@ -1,5 +1,5 @@
 import { iconSprite, svg } from "./icons.ts";
-import { brand } from "./identity.ts";
+import { sortingScript } from "./sorting.ts";
 import { styles } from "./styles.ts";
 import {
   masthead,
@@ -24,25 +24,23 @@ export function getAdminHtml(): string {
   ${iconSprite}
   <div id="auth-screen">
     <div class="auth-box">
-      ${brand}
-      <h2>登录</h2><p class="auth-sub">使用管理员账号登录。</p>
+      <h1>保管库</h1>
+      <h2>登录</h2>
       <form id="auth-form" onsubmit="doAuth(event)">
         <div class="auth-field">
-          <label for="username-input">用户名</label>
+          <label class="sr" for="username-input">用户名</label>
           <input type="text" id="username-input" name="username" placeholder="请输入用户名" autocomplete="username" autofocus required>
         </div>
         <div class="auth-field">
-          <label for="password-input">密码</label>
+          <label class="sr" for="password-input">密码</label>
           <div class="password-wrap">
             <input type="password" id="password-input" name="password" placeholder="请输入密码" autocomplete="current-password" required>
             <button type="button" class="password-toggle" id="password-toggle" onclick="togglePassword()" aria-label="显示密码">显示</button>
           </div>
         </div>
         <div id="auth-error" class="auth-error" role="alert" aria-live="polite"></div>
-        <button id="login-button" type="submit" class="btn btn-primary" style="width:100%;min-height:46px">登录</button>
-        <div class="auth-session-note">登录状态最长保留 8 小时，关闭浏览器或退出登录后失效</div>
+        <button id="login-button" type="submit" class="btn btn-primary">登录</button>
       </form>
-      <div class="auth-notice" role="note"><strong>使用提醒</strong>链接和备份含有私密信息，如需共享，请仅提供给你信任的人。</div>
     </div>
   </div>
 
@@ -169,7 +167,7 @@ export function getAdminHtml(): string {
     <div class="modal modal-sm">
       <h3 id="llm-view-title" class="modal-title"></h3>
       <div class="modal-subtitle">API 密钥</div>
-      <span id="llm-view-secret" class="secret-value">正在读取...</span>
+      <span id="llm-view-secret" class="secret-value"></span>
       <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px;flex-wrap:wrap">
         <button class="btn btn-primary btn-sm" id="llm-copy" disabled onclick="copyLlmPlain()">复制</button>
         <button class="btn btn-outline btn-sm" onclick="closeLlmView()">关闭</button>
@@ -216,13 +214,16 @@ export function getAdminHtml(): string {
       loggedIn=false;sessionGeneration++;pending.clear();
       sessionRequests.abort();
       sessionRequests=new AbortController();
+      cancelProviderDrag();
+      savingOrder=false;
+      copyingLlm=false;
       closeMenu();resetActivity();
       if(byId('confirm-dialog').open) byId('confirm-dialog').close();
       document.querySelectorAll('.modal-overlay.show').forEach(dismissModal);
       providersLoaded=historyLoaded=webdavLoaded=llmLoaded=false;
       cachedProviders=[];llmKeys=[];cachedHistoryEntries=[];
       for(const id of ['providers-list','history-list','llm-keys-list','toast','meta-content','llm-status','webdav-status','import-status','history-slug'])byId(id).textContent='';
-      for(const id of ['webdav-password','webdav-url','webdav-username','webdav-remote-path','llm-add-key','edit-url','find-value','sub-filter','import-file'])byId(id).value='';
+      for(const id of ['webdav-password','webdav-url','webdav-username','webdav-remote-path','llm-add-key','edit-url','find-value','import-file'])byId(id).value='';
       byId('history-type').value='all';
       pendingImportFile=null;
       syncImportPick();
@@ -392,161 +393,7 @@ export function getAdminHtml(): string {
       historyLoaded = false;
     }
 
-    let draggedProviderSlug = '';
-    let touchProviderSlug = '';
-    let touchIdentifier = null;
-
-    // How long a finger has to rest on a row before it becomes draggable. A plain
-    // swipe has to keep scrolling the page and the table, so the drag is armed by
-    // a hold — and disarmed again the moment the finger travels.
-    const TOUCH_HOLD_MS = 350;
-    const TOUCH_HOLD_SLOP = 10;
-
-    function clearTouchSorting() {
-      touchProviderSlug = '';
-      touchIdentifier = null;
-      document.querySelectorAll('#providers-list tr').forEach(item => {
-        item.classList.remove('dragging', 'drag-over');
-      });
-    }
-
-    function bindProviderSorting() {
-      document.querySelectorAll('#providers-list tr[data-provider-slug]').forEach(row => {
-        row.draggable = window.matchMedia('(pointer: fine)').matches;
-        // Touch has no drag handle (the 顺序 column is hidden on a phone), so the
-        // whole row is the target: long press to pick it up, then drag.
-        let holdTimer = 0;
-        let holdX = 0;
-        let holdY = 0;
-        const cancelHold = () => {
-          if (!holdTimer) return;
-          clearTimeout(holdTimer);
-          holdTimer = 0;
-        };
-        row.addEventListener('touchstart', event => {
-          if (event.touches.length !== 1) return;
-          // Buttons keep their tap: only the row's own surface starts a drag.
-          if (event.target.closest('button, a, input, select, textarea')) return;
-          const touch = event.touches[0];
-          holdX = touch.clientX;
-          holdY = touch.clientY;
-          holdTimer = setTimeout(() => {
-            holdTimer = 0;
-            touchProviderSlug = row.dataset.providerSlug || '';
-            touchIdentifier = touch.identifier;
-            row.classList.add('dragging');
-          }, TOUCH_HOLD_MS);
-        }, { passive: true });
-        row.addEventListener('touchmove', event => {
-          if (!holdTimer) return;
-          const touch = event.touches[0];
-          if (!touch) return;
-          if (Math.abs(touch.clientX - holdX) > TOUCH_HOLD_SLOP || Math.abs(touch.clientY - holdY) > TOUCH_HOLD_SLOP) {
-            cancelHold();
-          }
-        }, { passive: true });
-        row.addEventListener('touchend', cancelHold);
-        row.addEventListener('touchcancel', cancelHold);
-        row.addEventListener('dragstart', event => {
-          draggedProviderSlug = row.dataset.providerSlug || '';
-          row.classList.add('dragging');
-          event.dataTransfer.effectAllowed = 'move';
-        });
-        row.addEventListener('dragover', event => {
-          event.preventDefault();
-          row.classList.add('drag-over');
-          event.dataTransfer.dropEffect = 'move';
-        });
-        row.addEventListener('dragleave', () => row.classList.remove('drag-over'));
-        row.addEventListener('drop', event => {
-          event.preventDefault();
-          row.classList.remove('drag-over');
-          const targetSlug = row.dataset.providerSlug || '';
-          if (draggedProviderSlug && targetSlug && draggedProviderSlug !== targetSlug) {
-            reorderProviders(draggedProviderSlug, targetSlug);
-          }
-        });
-        row.addEventListener('dragend', () => {
-          draggedProviderSlug = '';
-          document.querySelectorAll('#providers-list tr').forEach(item => {
-            item.classList.remove('dragging', 'drag-over');
-          });
-        });
-      });
-
-      // Bound with addEventListener rather than document.ontouchmove: the
-      // property slot only exists when the browser has touch support switched on,
-      // and a touchmove listener on document is passive by default — which would
-      // make preventDefault a no-op and let the page pan out from under the drag.
-      document.addEventListener('touchmove', onProviderTouchMove, { passive: false });
-      document.addEventListener('touchend', onProviderTouchEnd);
-      document.addEventListener('touchcancel', onProviderTouchCancel);
-    }
-
-    function onProviderTouchMove(event) {
-      if (!touchProviderSlug) return;
-      const touch = Array.from(event.touches).find(item => item.identifier === touchIdentifier);
-      if (!touch) return;
-      event.preventDefault();
-      const source = document.querySelector('#providers-list tr[data-provider-slug="' + CSS.escape(touchProviderSlug) + '"]');
-      const target = document.elementFromPoint(touch.clientX, touch.clientY)
-        ?.closest('#providers-list tr[data-provider-slug]');
-      if (!source || !target || source === target) return;
-      const targetRect = target.getBoundingClientRect();
-      const insertBefore = touch.clientY < targetRect.top + targetRect.height / 2;
-      target.parentElement.insertBefore(source, insertBefore ? target : target.nextSibling);
-      target.classList.add('drag-over');
-      requestAnimationFrame(() => target.classList.remove('drag-over'));
-    }
-
-    function onProviderTouchEnd(event) {
-      if (!touchProviderSlug || !Array.from(event.changedTouches).some(item => item.identifier === touchIdentifier)) return;
-      event.preventDefault();
-      const slugs = Array.from(document.querySelectorAll('#providers-list tr[data-provider-slug]'))
-        .map(item => item.dataset.providerSlug)
-        .filter(Boolean);
-      clearTouchSorting();
-      saveProviderOrder(slugs);
-    }
-
-    function onProviderTouchCancel() {
-      clearTouchSorting();
-      renderProviders(cachedProviders);
-    }
-
-    async function reorderProviders(sourceSlug, targetSlug) {
-      const next = cachedProviders.slice();
-      const from = next.findIndex(provider => provider.slug === sourceSlug);
-      const to = next.findIndex(provider => provider.slug === targetSlug);
-      if (from < 0 || to < 0) return;
-      const [moved] = next.splice(from, 1);
-      next.splice(to, 0, moved);
-      await saveProviderOrder(next.map(provider => provider.slug));
-    }
-
-    async function saveProviderOrder(slugs) {
-      const generation=sessionGeneration;
-      const previous = cachedProviders.slice();
-      const bySlug = new Map(cachedProviders.map(provider => [provider.slug, provider]));
-      const next = slugs.map(slug => bySlug.get(slug)).filter(Boolean);
-      if (next.length !== previous.length || next.every((provider, index) => provider.slug === previous[index].slug)) {
-        renderProviders(previous);
-        return;
-      }
-      renderProviders(next);
-      const res = await api('/api/providers/order', {
-        method: 'PUT',
-        body: JSON.stringify({ slugs }),
-      });
-      if(generation!==sessionGeneration)return;
-      if (!res.ok) {
-        renderProviders(previous);
-        showToast(res.error?.message || '保存顺序失败');
-        return;
-      }
-      invalidateSecondaryViews();
-      showToast('顺序已保存');
-    }
+    ${sortingScript}
 
     // Apply an update/add result to the list immediately. The follow-up
     // loadProviders() only reconciles ordering in the background, so the row no
@@ -1331,9 +1178,7 @@ export function getAdminHtml(): string {
     }
 
     // --- View a credential ---
-    // The row action is the explicit reveal step, so the popup shows the full
-    // key immediately. The plaintext is dropped as soon as the popup closes and
-    // never touches web storage or the URL.
+    // Only an explicit view populates the dialog. Direct copies stay out of the DOM.
 
     let llmViewSlug = null;
     let llmViewSecret = null;
@@ -1349,6 +1194,45 @@ export function getAdminHtml(): string {
       const secret = result.data && result.data.apiKey ? result.data.apiKey : '';
       if (!secret) throw new Error('服务器未返回密钥');
       return secret;
+    }
+
+    let copyingLlm = false;
+    async function copyLlmDirect(slug, button) {
+      if (!loggedIn || copyingLlm || button.disabled) return;
+      const generation = sessionGeneration;
+      const active = () => loggedIn && generation === sessionGeneration && button.isConnected && currentTab === 'llm';
+      if (!navigator.clipboard) return showToast('无法使用剪贴板，请点「查看」手动复制');
+      copyingLlm = true;
+      button.disabled = true;
+      button.setAttribute('aria-busy', 'true');
+      let loaded = false;
+      try {
+        const read = async () => {
+          const key = await fetchLlmSecret(slug);
+          if (!active()) throw Error('已取消');
+          loaded = true;
+          return key;
+        };
+        // Safari requires the write to start during the click, before the POST completes.
+        if (typeof ClipboardItem === 'function' && navigator.clipboard.write) {
+          const data = read().then(key => new Blob([key], {type:'text/plain'}));
+          // A denied write can reject before the browser consumes the item.
+          data.catch(() => {});
+          await navigator.clipboard.write([new ClipboardItem({'text/plain':data})]);
+        } else {
+          const key = await read();
+          if (!active()) return;
+          await navigator.clipboard.writeText(key);
+        }
+        if (active()) showToast('密钥已复制');
+      } catch (error) {
+        if (active()) showToast(loaded || error?.name === 'NotAllowedError'
+          ? '无法写入剪贴板，请点「查看」手动复制' : '密钥读取失败，请重试');
+      } finally {
+        if (generation === sessionGeneration) copyingLlm = false;
+        button.disabled = false;
+        button.removeAttribute('aria-busy');
+      }
     }
 
     async function openLlmView(slug) {
