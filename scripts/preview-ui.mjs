@@ -41,7 +41,7 @@ const keep = args.includes("--keep");
 const probe = args.includes("--probe");
 
 /** Stubbed API payloads. Kept close to the shapes the routes actually return. */
-function installPreview(zip, startOnLogin) {
+function installPreview(zip, startOnLogin, appName) {
   let providers = [
     {
       slug: "main",
@@ -256,7 +256,9 @@ function installPreview(zip, startOnLogin) {
 
   function yamlText(slug, versionId, full = true) {
     return (
-      "# 收藏馆演示文件，仅供预览，无实际节点\n# " +
+      "# " +
+      appName +
+      "演示文件，仅供预览，无实际节点\n# " +
       slug +
       " / " +
       versionId +
@@ -279,7 +281,8 @@ function installPreview(zip, startOnLogin) {
       {
         path: "DEMO.txt",
         data: encoder.encode(
-          "收藏馆离线演示。仅能在生成它的预览页中模拟恢复。此文件不能导入正式环境。",
+          appName +
+            "离线演示。仅能在生成它的预览页中模拟恢复。此文件不能导入正式环境。",
         ),
       },
     ];
@@ -741,13 +744,19 @@ async function buildHtml() {
   mkdirSync(buildDir, { recursive: true });
   const modulePath = join(buildDir, "admin-html.mjs");
   await build({
-    entryPoints: [join(root, "src/ui/admin-html.ts")],
+    stdin: {
+      contents: `export { getAdminHtml } from "./src/ui/admin-html.ts";
+                 export { appName } from "./src/ui/identity.ts";`,
+      resolveDir: root,
+    },
     bundle: true,
     platform: "node",
     format: "esm",
     outfile: modulePath,
   });
-  const { getAdminHtml } = await import(pathToFileURL(modulePath).href);
+  const { getAdminHtml, appName } = await import(
+    pathToFileURL(modulePath).href
+  );
 
   // In production the Worker chooses the initial screen from the session cookie.
   const admin = getAdminHtml().replace(
@@ -778,6 +787,8 @@ async function buildHtml() {
     installPreview.toString() +
     ")(previewZip," +
     (tab === "login") +
+    "," +
+    JSON.stringify(appName) +
     ");";
   const charset = '<meta charset="UTF-8">';
   const head = html.indexOf(charset);

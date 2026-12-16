@@ -1187,6 +1187,10 @@ textarea {
 #find-results button > .icon {
   margin-left: auto;
 }
+@media (max-width: 1080px) {
+  .mast { gap: 24px; }
+  .tab .icon { display: none; }
+}
 @media (max-width: 960px) {
   :root {
     --pad: 4vw;
@@ -1194,13 +1198,7 @@ textarea {
     --row-main-width: 86px;
     --row-gap: 12px;
   }
-  .mast {
-    gap: 30px;
-    height: 74px;
-  }
-  .tab .icon {
-    display: none;
-  }
+  .mast { height: 74px; }
   .search-trigger {
     width: 106px;
     padding: 0 8px;

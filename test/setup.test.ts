@@ -77,7 +77,10 @@ describe("first-run setup", () => {
     );
 
     expect(response?.status).toBe(200);
-    expect(await response?.text()).toContain("部署缺少 INSTANCE_SECRET");
+    const setup = await response?.text();
+    expect(setup).toContain("部署缺少 INSTANCE_SECRET");
+    expect(setup).toContain("<title>初始化 · 统一订阅中心</title>");
+    expect(setup).toContain("统一订阅中心</span>");
     expect(await resolveRuntimeEnv(env, "https://vault.example")).toEqual({
       configured: false,
       reason: "INSTANCE_SECRET_REQUIRED",

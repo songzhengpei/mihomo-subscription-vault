@@ -41,7 +41,7 @@ This confirms two separate compatibility requirements:
 
 The default `auto` mode starts with a direct request. HTTP 403 triggers the browser when configured. A remaining 403 allows the private relay. A successful HTTP response with invalid content fails validation. Explicit `direct`, `browser` and `relay` modes use only the selected path. The saved mode travels with the private source settings.
 
-A raw upload replaces content while preserving any existing online route. A file-only entry accepts another upload or a new source URL. Neither client refreshes nor a WebDAV export fetch the upstream. See the [manual update workflow](../README.md#手动上传与后续更新).
+A raw upload replaces content while preserving any existing online route. A file-only entry accepts another upload or a new source URL. Neither client refreshes nor a WebDAV export fetch the upstream. See the [manual update workflow](usage.md#手动上传与后续更新).
 
 ## Home relay
 

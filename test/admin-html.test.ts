@@ -77,7 +77,7 @@ describe("admin unified import UI", () => {
     const tabs = Array.from(html.matchAll(/data-tab="(\w+)"/g), (m) => m[1]);
     expect(tabs).toEqual(["list", "llm", "backup", "activity"]);
     expect(ids).toContain("tab-history");
-    expect(html).toContain('aria-label="收藏馆，返回订阅列表"');
+    expect(html).toContain('aria-label="统一订阅中心，返回订阅列表"');
     expect(html).toContain('<link rel="icon" href="/favicon.svg"');
     expect(html.match(/class="brand-mark"/g)).toHaveLength(2);
     expect(html).not.toContain("保管库");
@@ -159,8 +159,9 @@ describe("admin unified import UI", () => {
     expect(html).not.toContain("/api/auth/session");
     expect(html).toContain("/api/auth/logout");
     expect(html).toContain("显示密码");
-    expect(html).toContain("收藏馆</span></h1>");
-    expect(html).toContain("<title>收藏馆</title>");
+    expect(html).toContain("统一订阅中心</span></h1>");
+    expect(html).toContain("<title>统一订阅中心</title>");
+    expect(getLoginHtml()).toContain("<title>登录 · 统一订阅中心</title>");
     expect(html).toContain('<h2 id="auth-title">账号登录</h2>');
     expect(html).toContain('id="auth-form" aria-labelledby="auth-title"');
     expect(html).toContain('placeholder="请输入用户名"');

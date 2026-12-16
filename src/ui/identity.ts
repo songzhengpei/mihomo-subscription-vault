@@ -1,5 +1,5 @@
 // Keep the first-run page and the authenticated console visually consistent.
-export const appName = "收藏馆";
+export const appName = "统一订阅中心";
 
 // The negative spaces separate the three leaves even at favicon size.
 const leaves = `<path d="M2 11.5a3 3 0 0 1 1.94-2.8L20 2.6a2 2 0 0 1 2.7 1.87v4.18L6.5 14.8A5.5 5.5 0 0 0 3 19.94v10.7a3 3 0 0 1-1-2.24z" fill="#f39a56"/>
@@ -55,6 +55,7 @@ export const theme = `
 
 .wordmark {
   display: inline-flex;
+  white-space: nowrap;
   gap: 10px;
   align-items: center;
   font-size: 24px;
@@ -68,10 +69,10 @@ export const theme = `
   height: 1.36em;
   flex: none;
 }
-@media (max-width: 760px) {
+@media (max-width: 1080px) {
   .wordmark {
     gap: 8px;
-    font-size: 22px;
+    font-size: clamp(18px, 5.6vw, 22px);
   }
 }
 `;

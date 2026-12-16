@@ -8,7 +8,7 @@ export const loginForm = `
     <div class="auth-cover">
       <h1>${brand}</h1>
       ${landscape}
-      <span class="cover-caption" lang="en">Mihomo Subscription Vault</span>
+      <span class="cover-caption" lang="en">Unified Subscription Center</span>
     </div>
     <div class="auth-content">
       <h2 id="auth-title">账号登录</h2>
@@ -227,12 +227,12 @@ export const loginStyles = `
   .auth-cover h1 {
     margin: 0 0 0 6%;
   }
-  .auth-cover .wordmark { font-size: 22px; }
+  .auth-cover .wordmark { font-size: clamp(18px, 5.5vw, 22px); }
   .cover-caption { display: none; }
   .folio {
     position: absolute;
     right: -3%;
-    width: 56%;
+    width: 46%;
     height: 100%;
   }
   .auth-content {
