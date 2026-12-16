@@ -50,7 +50,7 @@ export function getAdminHtml(): string {
                 <div class="form-group">
                   <label for="update-mode">获取方式</label>
                   <select id="update-mode" onchange="changeSourceMode('update')">
-                    <option value="auto">自动（直连遇到 403 时回退）</option>
+                    <option value="auto">自动</option>
                     <option value="direct">仅直连</option>
                     <option value="browser">仅浏览器</option>
                     <option value="relay">仅私有中继</option>
@@ -60,7 +60,6 @@ export function getAdminHtml(): string {
                 <div class="form-group" id="update-upload" style="display:none;grid-column:1 / -1">
                   <label for="update-file">Mihomo 配置或节点文件</label>
                   <input type="file" id="update-file" accept=".yaml,.yml,.txt,text/plain,application/yaml">
-                  <p class="sync-hint">上传后沿用固定链接，保留已有上游地址。下次可再次上传，或改用在线获取。文件不含上游响应头，流量与到期信息可能缺失。ZIP 请到备份页导入。</p>
                 </div>
                 <div class="form-group" data-online="update">
                   <label for="update-url">订阅地址</label>
@@ -77,7 +76,6 @@ export function getAdminHtml(): string {
                   <input id="update-user-agent-custom" maxlength="256" placeholder="输入自定义客户端标识" style="display:none;margin-top:8px">
                 </div>
               </div>
-              <p class="sync-hint">固定标识用在订阅链接中。限 63 个字符，可用小写字母、数字和短横线，首尾不能是短横线。保存后不能修改。</p>
               <div id="update-status" class="status-msg" role="status"></div>
             </div>
             <div class="modal-actions">
@@ -104,7 +102,7 @@ export function getAdminHtml(): string {
         <div class="form-group">
           <label for="edit-mode">获取方式</label>
           <select id="edit-mode" onchange="changeSourceMode('edit')">
-            <option value="auto">自动（直连遇到 403 时回退）</option>
+            <option value="auto">自动</option>
             <option value="direct">仅直连</option>
             <option value="browser">仅浏览器</option>
             <option value="relay">仅私有中继</option>
@@ -114,7 +112,6 @@ export function getAdminHtml(): string {
         <div class="form-group" id="edit-upload" style="display:none;grid-column:1 / -1">
           <label for="edit-file">Mihomo 配置或节点文件</label>
           <input type="file" id="edit-file" accept=".yaml,.yml,.txt,text/plain,application/yaml">
-          <p class="sync-hint">上传后沿用固定链接，保留已有上游地址。下次可再次上传，或改用在线获取。文件不含上游响应头，流量与到期信息可能缺失。ZIP 请到备份页导入。</p>
         </div>
         <div class="form-group" data-online="edit">
           <label for="edit-url">订阅地址</label>
@@ -213,14 +210,13 @@ export function getAdminHtml(): string {
       document.querySelectorAll('.modal-overlay.show').forEach(dismissModal);
       providersLoaded=historyLoaded=webdavLoaded=llmLoaded=false;
       cachedProviders=[];llmKeys=[];cachedHistoryEntries=[];
-      for(const id of ['providers-list','history-list','llm-keys-list','llm-count','toast','meta-content','llm-status','webdav-status','import-status','history-slug'])byId(id).textContent='';
+      for(const id of ['providers-list','history-list','llm-keys-list','toast','meta-content','llm-status','webdav-status','import-status','history-slug'])byId(id).textContent='';
       for(const id of ['webdav-password','webdav-url','webdav-username','webdav-remote-path','llm-add-key','edit-url','find-value','import-file'])byId(id).value='';
       byId('history-type').value='all';
       pendingImportFile=null;
       syncImportPick();
       historyRequest++;
       byId('find-results').replaceChildren();
-      byId('match-count').textContent='';
       backToRow=null;
       document.querySelectorAll('.status-msg').forEach(el=>{el.className='status-msg';el.textContent=''});
       byId('main-screen').style.display='none';
@@ -472,8 +468,13 @@ export function getAdminHtml(): string {
       }
     }
 
+    function versionLabel(slug, versionId) {
+      const item = cachedHistoryEntries.find(e => e.slug === slug && e.version.versionId === versionId);
+      return versionName(item?.name || slug, item?.version.createdAt);
+    }
+
     async function deleteVersion(slug, versionId) {
-      if (!await ask('确认删除','确认删除版本 ' + versionId.slice(0, 12) + '...？此操作不可恢复。','删除',true)) return;
+      if (!await ask('确认删除','删除' + versionLabel(slug, versionId) + '？此操作不可恢复。','删除',true)) return;
       const generation=sessionGeneration;
       const previous = cachedHistoryEntries.slice();
       cachedHistoryEntries = cachedHistoryEntries.filter(entry =>
@@ -501,6 +502,7 @@ export function getAdminHtml(): string {
       historyLoaded = true;
       const request=++historyRequest;
       const status=byId('history-status');
+      byId('history-retry').hidden=true;
       status.className='status-msg';
       if(!providersLoaded){
         await loadProviders({silent:true});
@@ -508,7 +510,8 @@ export function getAdminHtml(): string {
         if(!providersLoaded){
           historyLoaded=false;
           byId('history-list').textContent='';
-          showStatus(status,false,'未能读取订阅，请刷新重试。');
+          byId('history-retry').hidden=false;
+          showStatus(status,false,'未能读取订阅');
           return;
         }
       }
@@ -546,7 +549,8 @@ export function getAdminHtml(): string {
       const failed=results.filter(result=>!result.response.ok);
       if(failed.length){
         historyLoaded=false;
-        showStatus(status,false,failed.length+' 个订阅的历史版本读取失败，请刷新重试。');
+        byId('history-retry').hidden=false;
+        showStatus(status,false,failed.length+' 个订阅的历史版本读取失败');
         if(!entries.length){el.textContent='';return;}
       }
       renderHistory(entries, slug);
@@ -562,7 +566,7 @@ export function getAdminHtml(): string {
     }
 
     async function doRollback(slug, versionId) {
-      if (!await ask('恢复历史版本','确认回滚到版本 ' + versionId + '？','恢复版本',true)) return;
+      if (!await ask('恢复历史版本','将当前订阅恢复到' + versionLabel(slug, versionId) + '？','恢复版本',true)) return;
       const generation=sessionGeneration;
       const res = await api('/api/providers/' + encodeURIComponent(slug) + '/rollback', {
         method: 'POST',
@@ -755,7 +759,7 @@ export function getAdminHtml(): string {
       if (!Array.isArray(providers) || providers.length === 0) return '';
       let html = '<ul class="import-result">';
       for (const provider of providers) {
-        html += '<li><span class="mono">' + esc(provider.slug || '') + '</span> — <span class="mono">' + esc(provider.versionId || '') + '</span></li>';
+        html += '<li>' + esc(provider.name || provider.slug || '') + '</li>';
       }
       return html + '</ul>';
     }
@@ -953,8 +957,6 @@ export function getAdminHtml(): string {
     ${libraryScript}
     async function loadLlmKeys(opts) {
       const silent = !!(opts && opts.silent);
-      const refresh = byId('llm-refresh');
-      refresh.disabled = true;
       const prior = llmKeys;
       const generation=sessionGeneration;
       try {
@@ -978,8 +980,6 @@ export function getAdminHtml(): string {
         if(!silent)byId('llm-status').className='status-msg';
       } catch (error) {
         setLlmStatus(false, error && error.message ? error.message : '加载失败');
-      } finally {
-        if (generation === sessionGeneration) refresh.disabled = false;
       }
     }
 

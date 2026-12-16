@@ -634,23 +634,6 @@ function installPreview(zip, startOnLogin) {
       attributes: true,
       attributeFilter: ["style"],
     });
-    const hints = [
-      ["llm-add-key", "演示仅支持 demo- 开头的虚构密钥，如 demo-example。"],
-      ["llm-api-key", "演示仅支持 demo- 开头的虚构密钥，留空保留原值。"],
-      ["update-url", "请使用 https://example.com/demo 等无参数示例地址。"],
-      ["edit-url", "请使用 https://example.com/demo 等无参数示例地址。"],
-      ["webdav-password", "演示模式仅支持示例地址，账号和密码均为 demo。"],
-      ["import-button", "仅模拟恢复本页导出的演示 ZIP，不读取实际文件内容。"],
-    ];
-    for (const [id, text] of hints) {
-      const el = byId(id);
-      if (!el) continue;
-      const note = document.createElement("p");
-      note.style.cssText =
-        "font-size:12px;line-height:1.6;color:var(--muted);margin:6px 0;overflow-wrap:anywhere";
-      note.textContent = text;
-      el.after(note);
-    }
     for (const id of ["llm-add-key", "llm-api-key", "webdav-password"]) {
       byId(id)?.setAttribute("autocomplete", "off");
     }

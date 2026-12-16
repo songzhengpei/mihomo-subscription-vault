@@ -60,7 +60,7 @@ describe("Credential, history and backup screens", () => {
     expect(libraryScript).not.toContain(".focus(");
   });
 
-  it("shows escaped version details and keeps raw JSON collapsed", () => {
+  it("shows escaped version details without raw JSON or internal identifiers", () => {
     const { renderVersionDetails } = createView();
     const entry = {
       slug: "main",
@@ -78,12 +78,9 @@ describe("Credential, history and backup screens", () => {
     const markup = renderVersionDetails(entry);
     expect(markup).toContain("当前版本");
     expect(markup).toContain("手动上传");
-    expect(markup).toContain("1.5 KiB");
-    expect(markup).toContain("SHA-256 · 71f3ba0e");
+    expect(markup).toContain("1.5 KB");
+    expect(markup).not.toMatch(/SHA-256|71f3ba0e|v-1|原始 JSON|<pre>/);
     expect(markup).toContain("<dt>节点数</dt><dd>0</dd>");
-    expect(markup).toContain(
-      '<details class="lib-detail-raw"><summary>查看原始 JSON</summary>',
-    );
     expect(markup).toContain("&lt;img");
     expect(markup).not.toContain("<img");
     expect(markup).not.toContain("<script>");
@@ -95,7 +92,9 @@ describe("Credential, history and backup screens", () => {
     expect(libraryHtml).toContain('id="llm-add-panel"');
     expect(libraryHtml).not.toContain("仅显示密钥末四位");
     expect(libraryHtml).not.toContain("均不包含 API 密钥");
-    expect(libraryHtml).toContain('onclick="loadLlmKeys()"');
+    expect(libraryHtml).not.toMatch(
+      /刷新列表|llm-count|llm-slug-help|lib-hint/,
+    );
   });
   it("renders only the masked hint and prevents revealing missing secrets", () => {
     const { renderLlmKeys, getElementById, icons } = createView();
@@ -110,7 +109,6 @@ describe("Credential, history and backup screens", () => {
     ];
     const rows = getElementById("llm-keys-list");
     renderLlmKeys(keys);
-    expect(getElementById("llm-count").textContent).toContain("1 个密钥");
     expect(rows.innerHTML).toContain("&lt;demo>");
     expect(rows.innerHTML).toContain("••••99ea");
     expect(rows.innerHTML).not.toContain("never-render-this");
@@ -125,8 +123,7 @@ describe("Credential, history and backup screens", () => {
     expect(rows.innerHTML).toContain('data-lib-action="edit">编辑</button>');
     expect(rows.innerHTML).toContain('data-lib-action="delete"');
     renderLlmKeys([]);
-    expect(getElementById("llm-count").textContent).toContain("0 个密钥");
-    expect(rows.innerHTML).toContain("添加密钥");
+    expect(rows.innerHTML).toContain("还没有密钥");
     expect(rows.innerHTML).not.toContain("data-llm-slug=");
     for (const name of icons)
       expect(iconSprite).toContain('id="v-' + name + '"');
@@ -203,7 +200,7 @@ describe("Credential, history and backup screens", () => {
       expect(libraryHtml).toContain(
         `id="${id}" class="status-msg" role="status"`,
       );
-    expect(libraryHtml).toContain("20 MiB");
+    expect(libraryHtml).toContain('id="import-file-name">选择 ZIP 文件');
     expect(libraryHtml).toContain('class="modal-overlay"');
     expect(libraryHtml).toContain('id="llm-add-key" required type="password"');
     for (const [, name] of libraryHtml.matchAll(/href="#v-([^"]+)"/g))

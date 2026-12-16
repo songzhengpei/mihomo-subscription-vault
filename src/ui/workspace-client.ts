@@ -269,10 +269,10 @@ function rememberRow() {
   return () => {
     if (currentTab !== 'list' || focused.isConnected) return;
     const row = document.querySelector('[data-provider-slug="' + CSS.escape(slug) + '"]');
-    const alt = row?.querySelector('.show-log') || row?.querySelector('[data-sub=update]');
+    const alt = row?.querySelector('[data-sub=update]:enabled') || row?.querySelector('[data-sub=copy]');
     const original = control
       ? row?.querySelector('[data-sub="' + control + '"]:enabled')
-      : row?.querySelector(focused.classList.contains('dismiss') ? '.dismiss' : '.show-log');
+      : row?.querySelector('.dismiss');
     (original || alt)?.focus({ preventScroll: true });
   };
 }
@@ -292,10 +292,9 @@ function renderSubscriptionRows() {
   closeMenu();
   cancelProviderDrag();
   const rows = byId('providers-list');
-  byId('match-count').textContent = '共 ' + cachedProviders.length + ' 个订阅';
   if (!cachedProviders.length) {
     rows.innerHTML =
-      '<div class="empty"><span class="folder">' + icon('folder', 26) + '</span><strong>还没有订阅</strong>添加订阅地址，或上传本地配置文件。<button class="btn btn-primary" onclick="openAdd()">添加第一个订阅</button></div>';
+      '<div class="empty"><span class="folder">' + icon('folder', 26) + '</span><strong>还没有订阅</strong><button class="btn btn-primary" onclick="openAdd()">添加第一个订阅</button></div>';
     return;
   }
   const restoreFocus = rememberRow();
@@ -354,20 +353,12 @@ function renderSubscriptionRows() {
     })
     .join('');
   rows.innerHTML =
-    '<table class="register" aria-label="我的订阅"><thead><tr><th>订阅名称</th><th>Slug</th><th>节点数</th><th>最近更新</th><th><div class="purpose"><span>订阅链接</span><span>操作</span></div></th></tr></thead><tbody>' +
+    '<table class="register" aria-label="我的订阅"><thead><tr><th>订阅名称</th><th>固定标识</th><th>节点数</th><th>最近更新</th><th><div class="purpose"><span>订阅链接</span><span>操作</span></div></th></tr></thead><tbody>' +
     rowsHtml +
     '</tbody></table>';
   if (sortable) bindProviderSorting();
   renderActivityNotice();
   restoreFocus();
-}
-async function refreshList(btn) {
-  btn.disabled = true;
-  try {
-    await loadProviders({ silent: true });
-  } finally {
-    btn.disabled = false;
-  }
 }
 let trigger = null,
   triggerY = 0;
@@ -580,7 +571,7 @@ async function runUpdate(prefix, slug, name, url, userAgent, fetchMode) {
   )
     return;
   pending.add(slug);
-  const id = startUpdate(slug, name, fetchMode);
+  const id = startUpdate(slug, name);
   if (button) button.disabled = true;
   if (status) showStatus(status, true, '正在获取并校验订阅，请稍候…');
   setRowBusy(slug, true);
@@ -590,7 +581,9 @@ async function runUpdate(prefix, slug, name, url, userAgent, fetchMode) {
     finishUpdate(id, res);
     if (!res.ok || !res.data) {
       if (status && (isAdd ? revision === addRevision : editingSlug === slug))
-        showStatus(status, false, activityText(res.error?.message || '更新失败，请检查来源后重试'));
+        showStatus(status, false, res.error?.code === 'UPDATE_FAILED'
+          ? updateFailure(res.error.message) || '请检查历史版本后重试'
+          : activityText(res.error?.message || '更新失败，请检查来源后重试'));
       return;
     }
     if (isAdd) {
@@ -701,7 +694,7 @@ function findItems() {
           '</button>'
       );
   }
-  if (searching) html.push('<p class="sync-hint" role="status">正在查找…</p>');
+  if (searching) html.push('<p role="status">正在查找…</p>');
   else if (!providersLoaded || !llmLoaded)
     html.push('<p role="alert" class="error">部分数据未能加载，请关闭后重试。</p>');
   byId('find-results').innerHTML = html.join('') || '<div class="empty">没有匹配的订阅或密钥</div>';

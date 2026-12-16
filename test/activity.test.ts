@@ -7,7 +7,6 @@ function activityPage(...slugs: string[]) {
   let now = 1_000_000;
   const element = () => ({
     hidden: false,
-    addEventListener: vi.fn(),
     disabled: false,
     value: "all",
     innerHTML: "",
@@ -77,7 +76,7 @@ function activityPage(...slugs: string[]) {
     "api",
     "showToast",
     activityScript +
-      ";return {startUpdate,finishUpdate,renderActivity,renderActivityNotice,loadActivity,clearActivity,toggleDetail,hideResult,openActivityHistory,resetActivity,historyCached:()=>historyLoaded,logout(){loggedIn=false;sessionGeneration++;resetActivity()},login(){loggedIn=true}};",
+      ";return {startUpdate,finishUpdate,renderActivity,renderActivityNotice,loadActivity,clearActivity,hideResult,openActivityHistory,resetActivity,historyCached:()=>historyLoaded,logout(){loggedIn=false;sessionGeneration++;resetActivity()},login(){loggedIn=true}};",
   )(
     doc,
     clock,
@@ -110,25 +109,15 @@ function activityPage(...slugs: string[]) {
     restoreFocus,
     advance: (ms: number) => (now += ms),
     list: () => get("activity-list").innerHTML,
-    expand(index = 0) {
-      const list = get("activity-list");
-      const id = Array.from(
-        list.innerHTML.matchAll(/id="(activity-item-\d+)"/g),
-      )[index]![1];
-      const body = element();
-      const [event, listener, capture] = list.addEventListener.mock.calls[0]!;
-      expect(event).toBe("toggle");
-      expect(capture).toBe(true);
-      listener({ target: { id, open: true, querySelector: () => body } });
-      return body.innerHTML;
-    },
+    resultCount: () =>
+      get("activity-list").innerHTML.match(/<li /g)?.length ?? 0,
     live: () => get("activity-live").textContent,
     notice: (slug = slugs[0]!) => feedback.get(slug)!.innerHTML,
   };
 }
 
 describe("subscription update activity", () => {
-  it("keeps a completed update until dismissed and retains the full result in the list", () => {
+  it("keeps a completed update until dismissed and retains the concise result in the list", () => {
     const page = activityPage("main");
     const id = page.startUpdate("main", "主订阅");
     expect(page.notice()).toContain("正在更新");
@@ -154,31 +143,22 @@ describe("subscription update activity", () => {
     expect(page.list()).toContain("主订阅");
     expect(page.list()).not.toContain("<dl>");
     expect(page.notice()).not.toContain("<dl>");
-    page.toggleDetail(id);
-    for (const field of [
-      "已发布新版本",
-      "主配置已同步",
-      "私有中继",
-      "108 个节点",
-      "12.93 秒",
-    ]) {
-      expect(page.notice()).toContain(field);
-      expect(page.list()).toContain(field);
+    for (const text of [page.notice(), page.list()]) {
+      expect(text).toContain("108 个节点");
+      expect(text).toContain("12.93 秒");
+      expect(text).not.toMatch(/私有中继|查看详情|20261215T|<details/);
     }
     page.hideResult(id);
     expect(page.notice()).toBe("");
-    expect(page.expand()).toContain(
-      "20261215T123411Z-aabbccdd-123456789abcdef0",
-    );
+    expect(page.list()).toContain("108 个节点");
     expect(page.badge.hidden).toBe(true);
     expect(page.clearTimer).toHaveBeenCalledWith(7);
   });
 
-  it("distinguishes file updates, unchanged content and partial commits", () => {
+  it("distinguishes unchanged content and partial commits", () => {
     const page = activityPage("one", "imm");
     const id = page.startUpdate("one", "机场", "upload");
-    page.toggleDetail(id);
-    expect(page.notice()).toContain("文件上传");
+    expect(page.notice()).toContain("正在更新");
     page.advance(480);
     page.finishUpdate(id, {
       ok: true,
@@ -189,7 +169,7 @@ describe("subscription update activity", () => {
       },
     });
     expect(page.notice()).toContain("内容未变化");
-    expect(page.notice()).toContain("主配置无需变更");
+    expect(page.notice()).not.toContain("主配置无需变更");
     expect(page.notice()).toContain("0 个节点");
     expect(page.notice()).toContain("480 毫秒");
     const imm = page.startUpdate("imm", "Imm");
@@ -202,8 +182,8 @@ describe("subscription update activity", () => {
     });
     expect(page.notice("imm")).toContain("部分成功");
     expect(page.notice("imm")).toContain("来源设置未保存");
-    page.toggleDetail(imm);
-    expect(page.notice("imm")).toContain("DNS 验证失败");
+    expect(page.notice("imm")).toContain("主配置未同步");
+    expect(page.notice("imm")).not.toContain("DNS");
     page.get("activity-filter").value = "partial";
     page.renderActivity();
     expect(page.list()).not.toContain("机场");
@@ -226,9 +206,9 @@ describe("subscription update activity", () => {
       ok: false,
       error: { message: "上游返回 HTTP 403" },
     });
-    expect(page.notice("b")).toContain("上游返回 HTTP 403");
+    expect(page.notice("b")).toContain("访问被拒绝，请检查订阅链接");
     expect(page.notice("a")).toContain("正在更新");
-    expect(page.live()).toContain("Second 更新失败 上游返回 HTTP 403");
+    expect(page.live()).toContain("Second 更新失败 访问被拒绝，请检查订阅链接");
     expect(page.badge.textContent).toBe("2");
     expect(page.clearTimer).not.toHaveBeenCalled();
     page.goTab("activity");
@@ -277,28 +257,25 @@ describe("subscription update activity", () => {
     expect(page.live()).toContain("Next user");
   });
 
-  it("keeps details and dismissal independent across subscriptions and refreshes", () => {
+  it("keeps dismissal independent across subscriptions and refreshes", () => {
     const page = activityPage("a", "b");
     page.finishUpdate(page.startUpdate("a", "Old"), { ok: true, data: {} });
     const first = page.startUpdate("a", "First");
     const second = page.startUpdate("b", "Second");
-    page.toggleDetail(second);
     page.finishUpdate(second, { ok: false, error: { message: "上游超时" } });
     page.finishUpdate(first, { ok: true, data: { nodeCount: 3 } });
-    expect(page.notice("a")).toContain('aria-expanded="false"');
-    expect(page.notice("b")).toContain('aria-expanded="true"');
+    expect(page.notice("a")).toContain("3 个节点");
+    expect(page.notice("b")).toContain("连接超时");
     const secondMarkup = page.notice("b");
     page.restoreFocus.mockClear();
-    page.toggleDetail(first);
-    expect(page.restoreFocus).toHaveBeenCalledOnce();
-    expect(page.notice("a")).toContain('aria-expanded="true"');
     page.hideResult(first);
+    expect(page.restoreFocus).toHaveBeenCalledOnce();
     page.renderActivityNotice();
     expect(page.notice("a")).toBe("");
     expect(page.notice("b")).toBe(secondMarkup);
     page.goTab("activity");
     expect(page.list()).toContain("First");
-    expect(page.list()).toContain("上游超时");
+    expect(page.list()).toContain("连接超时");
   });
 
   it("keeps 100 completed results plus pending updates, even for a very slow request", () => {
@@ -312,11 +289,11 @@ describe("subscription update activity", () => {
     }
     expect(page.list()).toBe("");
     page.goTab("activity");
-    expect(page.get("activity-total").textContent).toBe("101 条");
+    expect(page.resultCount()).toBe(101);
     expect(page.list()).not.toContain("Result-0<");
     expect(page.notice()).toContain("正在更新");
     page.finishUpdate(slow, { ok: true, data: {} });
-    expect(page.get("activity-total").textContent).toBe("100 条");
+    expect(page.resultCount()).toBe(100);
     expect(page.notice()).toContain("更新完成");
     expect(page.clearTimer).toHaveBeenCalledOnce();
   });
@@ -414,7 +391,7 @@ describe("saved activity", () => {
       error: { message: "离线" },
     });
     await page.loadActivity();
-    expect(page.get("activity-total").textContent).toBe("4 条");
+    expect(page.resultCount()).toBe(4);
     expect(page.list()).toMatch(
       /Local[\s\S]+Main[\s\S]+partial-sub[\s\S]+old-sub/,
     );
@@ -423,19 +400,10 @@ describe("saved activity", () => {
     expect(page.notice()).toContain("2 个节点");
     page.get("activity-filter").value = "partial";
     page.renderActivity();
-    const detail = page.expand();
-    for (const value of [
-      "0 个节点",
-      "内容未变化",
-      "文件上传",
-      "1.25 秒",
-      "主配置未同步",
-      "来源设置未保存",
-      "v1",
-      "DNS 超时",
-    ]) {
-      expect(detail).toContain(value);
-    }
+    expect(page.resultCount()).toBe(1);
+    expect(page.list()).toContain("来源设置未保存");
+    expect(page.list()).toContain("主配置未同步");
+    expect(page.list()).not.toMatch(/DNS|v1|文件上传/);
   });
 
   it("redacts URLs and credentials in returned records, escaping markup and keeping ids out of the DOM", async () => {
@@ -463,13 +431,14 @@ describe("saved activity", () => {
       ],
     });
     await page.loadActivity();
-    expect(page.list() + page.expand()).not.toMatch(
+    expect(page.list()).not.toMatch(
       /example\.invalid|abcd|short|credential|private-id|hiddenValue|<img>|broken/,
     );
-    expect(page.list()).toContain("&lt;img&gt; HTTP 403");
+    expect(page.list()).toContain("访问被拒绝");
+    expect(page.list()).not.toContain("HTTP 403");
   });
 
-  it("shows the same request path and diagnostics before and after signing in again", async () => {
+  it("omits internal diagnostics both live and after signing in again", async () => {
     const page = activityPage("main");
     const id = "1234567890abcdef";
     const trace = {
@@ -494,18 +463,12 @@ describe("saved activity", () => {
       data: { nodeCount: 99, isNew: true, fetchMethod: "relay" },
     });
     const check = (text: string) => {
-      for (const label of [
-        "直连 · HTTP 403",
-        "私有中继 · HTTP 200",
-        "345 字节",
-        "2 个分订阅",
-        "过滤 4 个",
-        "发布版本 15 毫秒",
-        id,
-      ])
-        expect(text).toContain(label);
+      expect(text).toContain("99 个节点");
+      expect(text).not.toMatch(
+        /HTTP|字节|分订阅|私有中继|发布版本|请求编号|分段耗时/,
+      );
+      expect(text).not.toContain(id);
     };
-    page.toggleDetail(local);
     check(page.notice("main"));
     page.logout();
     page.login();
@@ -516,7 +479,7 @@ describe("saved activity", () => {
       ],
     });
     await page.loadActivity();
-    check(page.expand());
+    check(page.list());
   });
 
   it("ignores superseded loads and responses arriving after logout", async () => {

@@ -55,7 +55,6 @@ textarea {
 }
 button,
 select,
-summary,
 .file-drop {
   cursor: pointer;
   touch-action: manipulation;
@@ -69,8 +68,7 @@ button {
   min-height: 36px;
   font-weight: 500;
 }
-button:not(:disabled):hover,
-summary:hover {
+button:not(:disabled):hover {
   color: var(--ink);
   background: var(--quiet);
 }
@@ -91,7 +89,6 @@ button:disabled {
   cursor: default;
 }
 button:focus-visible,
-summary:focus-visible,
 .file-input-hidden:focus-visible + .file-drop {
   outline: 2px solid var(--accent-line);
   outline-offset: 3px;
@@ -234,10 +231,9 @@ nav,
 .tools,
 .headline,
 .headline-actions,
-footer,
 .sheet-heading,
 .modal-actions,
-.activity-head,
+.activity-item,
 .activity-controls,
 .activity-tools,
 .lib-filters,
@@ -266,7 +262,6 @@ footer,
 }
 .home:hover,
 .tab:not(:disabled):hover,
-footer button:hover,
 .feedback-line button:not(:disabled):hover {
   background: transparent !important;
 }
@@ -343,11 +338,6 @@ kbd {
 .icon-btn {
   width: 36px;
 }
-.btn-icon {
-  width: var(--control-height);
-  padding: 0;
-  flex: none;
-}
 .register,
 .register thead,
 .register tbody {
@@ -386,8 +376,7 @@ kbd {
 }
 @media (hover: hover) {
   .register tbody tr:not(.dragging):hover,
-  .lib-row:not(.lib-head):hover,
-  .activity-item:hover {
+  .lib-row:not(.lib-head):hover {
     background: color-mix(in srgb, var(--quiet) 58%, transparent);
   }
 }
@@ -541,8 +530,7 @@ tr[draggable='true']:hover .grip {
   background: transparent;
   color: var(--accent);
 }
-.feedback-line button:hover,
-footer button:hover {
+.feedback-line button:hover {
   text-decoration: underline;
   text-underline-offset: 5px;
 }
@@ -597,17 +585,6 @@ footer button:hover {
 }
 .drop-after {
   box-shadow: inset 0 -2px var(--ink);
-}
-footer {
-  margin-top: 12px;
-  padding-inline: 5px;
-  color: var(--muted);
-  font-size: 13px;
-  justify-content: space-between;
-}
-footer button {
-  margin-left: auto;
-  font-weight: 400;
 }
 .empty,
 .activity-empty {
@@ -715,25 +692,15 @@ footer button {
 .activity-partial {
   --signal: var(--warn);
 }
-.show-log {
-  margin-left: auto;
-  gap: 6px;
-  font-size: 13px;
-}
 .dismiss {
+  margin-left: auto;
+  flex: none;
   width: 32px;
   margin-right: -6px;
   color: var(--muted);
 }
-[aria-expanded='true'] svg:not(.icon-btn .icon),
-details[open] .activity-chevron svg {
+.row-main[aria-expanded='true'] svg {
   transform: rotate(180deg);
-}
-.result-body,
-.activity-detail {
-  padding: 14px 0 4px 25px;
-  color: var(--sub);
-  font-size: 14px;
 }
 dl {
   display: grid;
@@ -742,11 +709,6 @@ dl {
 }
 dt {
   color: var(--muted);
-}
-.result-body dd,
-.activity-detail dd {
-  white-space: pre-line;
-  overflow-wrap: anywhere;
 }
 .activity-tools,
 .lib-toolbar {
@@ -771,18 +733,17 @@ dt {
 .activity-controls select {
   width: auto;
 }
-.activity-head {
-  gap: 16px;
-  cursor: pointer;
-  padding: 19px var(--inset);
+#activity-list ul {
   list-style: none;
+  padding: 0;
+  margin: 0;
 }
-.activity-head:focus-visible { outline-offset: -3px; }
-.activity-head:hover {
-  background: none;
-}
-.activity-head::-webkit-details-marker {
-  display: none;
+.activity-item {
+  gap: 14px;
+  padding: 16px var(--inset);
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 84px;
+  border-bottom: 1px solid var(--line);
 }
 .activity-title,
 .activity-meta {
@@ -795,8 +756,7 @@ dt {
   font-size: 16px;
   font-weight: 600;
 }
-.activity-meta,
-.activity-empty p {
+.activity-meta {
   font-size: 14px;
   color: var(--sub);
   margin-top: 4px;
@@ -821,32 +781,13 @@ dt {
   text-align: center;
   white-space: nowrap;
 }
-.activity-chevron { color: var(--muted); }
-.activity-item {
-  content-visibility: auto;
-  contain-intrinsic-block-size: auto 89px;
-  border-bottom: 1px solid var(--line);
-}
-.activity-item[open] {
-  background: var(--menu);
-}
-.activity-detail {
-  padding: 0 var(--inset) 20px calc(var(--inset) + 54px);
-}
-.activity-detail dl, .result-body dl, .lib-detail-list {
+.lib-detail-list {
   background: var(--surface);
   border-radius: var(--radius-panel);
   padding: 16px 20px;
   gap: 10px 28px;
 }
-.activity-detail dd, .lib-detail-list dd { color: var(--ink); }
-.lib-note {
-  font-size: 13px;
-  color: var(--muted);
-  margin-top: 28px;
-  line-height: 1.8;
-}
-#llm-refresh:disabled .icon,
+.lib-detail-list dd { color: var(--ink); }
 .activity-running .activity-glyph svg,
 .state-running .icon {
   animation: spin 1.5s linear infinite;
@@ -948,19 +889,7 @@ dt {
   border-radius: var(--radius-badge);
   background: color-mix(in srgb, var(--ok) 10%, var(--menu));
 }
-.lib-detail-raw summary {
-  padding: 12px 0;
-  color: var(--sub);
-}
-.lib-detail-list,
-.lib-detail-raw {
-  font-size: 14px;
-}
-.lib-detail-raw pre {
-  font-size: 13px;
-  white-space: pre-wrap;
-  line-height: 1.7;
-}
+.lib-detail-list { font-size: 14px; }
 .return {
   margin: 30px 0 -28px;
   color: var(--muted);
@@ -994,22 +923,12 @@ dt {
 }
 .lib-sync + .lib-sync { margin-top: 22px; }
 .lib-sync h3 { font-size: 16px; }
-.lib-hint,
-.sync-hint,
-.modal-subtitle {
-  color: var(--muted);
-  font-size: 14px;
-  margin-top: 6px;
-  line-height: 1.65;
-}
-.lib-heading .lib-hint { margin-top: 1px; }
 .webdav-actions,
 .backup-actions {
   gap: 10px;
   flex-wrap: wrap;
   margin-top: 16px;
 }
-.webdav-fields + .lib-hint { margin-top: 14px; }
 .form-grid .full {
   grid-column: 1 / -1;
 }
@@ -1035,19 +954,11 @@ dt {
   height: 26px;
 }
 #import-file-name { font-weight: 600; }
-.file-drop small {
-  color: var(--muted);
-  font-size: 13px;
-}
 .file-drop:is(.dragover, :hover, .has-file) {
   background: var(--soft-accent);
   border-color: var(--accent-line);
 }
 .file-drop.has-file { border-style: solid; }
-.file-drop.has-file small { display: none; }
-@media (pointer: coarse) {
-  .drop-hint { display: none; }
-}
 .lib-picker {
   width: 100%;
   gap: 16px;
@@ -1167,8 +1078,6 @@ dialog:has(.btn-danger) .tile {
   margin: 0 0 7px;
   font-size: 14px;
 }
-.modal .sync-hint, .modal .lib-hint { font-size: 13px; }
-.form-grid + .sync-hint { margin-top: 14px; }
 option {
   background: var(--menu);
   color: var(--ink);
@@ -1195,7 +1104,6 @@ input[type='file']:not(.file-input-hidden) {
 }
 textarea {
   resize: vertical;
-  margin-top: 14px;
   font: 15px/1.5 var(--mono);
 }
 .secret-value {
@@ -1396,7 +1304,7 @@ textarea {
   .headline-actions {
     gap: 15px;
   }
-  .btn:not(.btn-icon) { padding: 7px 13px; }
+  .btn { padding: 7px 13px; }
   .register tbody tr:first-child,
   .lib-head + .lib-row {
     border-start-start-radius: var(--radius-inner);
@@ -1501,17 +1409,13 @@ textarea {
     width: 44px;
     flex: none;
   }
-  .result-body,
-  .activity-detail {
-    padding: 8px 0 18px;
-    font-size: 13px;
-  }
   dl {
     gap: 7px 17px;
   }
-  .activity-head {
+  .activity-item {
     display: grid;
-    grid-template-columns: 32px minmax(0, 1fr) auto 16px;
+    grid-template-columns: 32px minmax(0, 1fr) auto;
+    contain-intrinsic-block-size: auto 84px;
     gap: 5px 8px;
     align-items: center;
     padding: 16px 14px;
@@ -1523,25 +1427,24 @@ textarea {
   .activity-copy { display: contents; }
   .activity-title { grid-area: 1 / 2; }
   .activity-meta {
-    grid-area: 2 / 2 / 3 / -1;
+    grid-area: 2 / 2;
     font-size: 13px;
     margin-top: 0;
   }
   .activity-time {
-    grid-area: 3 / 2 / 4 / -1;
+    grid-area: 2 / 3;
     margin: 0;
+    justify-self: end;
     font-size: 13px;
   }
   .activity-result {
     grid-area: 1 / 3;
+    justify-self: end;
     min-width: 0;
     padding: 3px 7px;
     font-size: 12px;
   }
-  .activity-chevron { grid-area: 1 / 4; }
-  .activity-item { contain-intrinsic-block-size: auto 116px; }
-  .activity-detail { padding: 0 12px 14px; }
-  .activity-detail dl, .result-body dl, .lib-detail-list {
+  .lib-detail-list {
     padding: 13px;
     gap: 9px 14px;
     font-size: 13px;
@@ -1553,7 +1456,8 @@ textarea {
     padding: 10px 12px;
   }
   .activity-controls, .lib-filters { gap: 8px; }
-  .lib-filters { max-width: calc(100% - 52px); }
+  .lib-filters { min-width: 0; }
+  #history-retry { flex: none; margin-left: 8px; }
   .lib-toolbar select,
   .activity-controls select {
     padding: 6px;
@@ -1593,7 +1497,6 @@ textarea {
   .lib-heading h2 { font-size: 18px; }
   .lib-sync { padding-top: 17px; }
   .lib-sync + .lib-sync { margin-top: 17px; }
-  .lib-hint, .lib-note { font-size: 13px; }
   .file-drop { padding-block: 22px; }
   .webdav-actions .btn, .backup-actions .btn {
     padding: 8px;
@@ -1690,14 +1593,15 @@ textarea {
   .headline-actions {
     gap: 9px;
   }
-  .btn:not(.btn-icon) {
+  .btn {
     padding: 6px 9px;
     font-size: 13px;
   }
   .lib-row:not(.lib-head) { padding-inline: 10px; }
   .lib-key .lib-mask { font-size: 12px; }
   .activity-tools { padding-inline: 9px; }
-  .activity-controls span { display: none; }
+  .activity-meta { grid-area: 2 / 2 / 3 / -1; }
+  .activity-time { grid-area: 3 / 2 / 4 / -1; justify-self: start; }
   .activity-tools .row-tools { grid-template-columns: repeat(2, minmax(68px, 1fr)); }
   .register .node-cell,
   .register .time-cell,

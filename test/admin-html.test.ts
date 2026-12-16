@@ -23,6 +23,7 @@ describe("admin unified import UI", () => {
     expect(html).toContain("authenticatedFetch('/api/unified-import'");
     expect(html).toContain("'Content-Type': 'application/zip'");
     expect(html).toContain("body: file");
+    expect(html).toContain("所选 ZIP 超过 20 MiB 限制");
     expect(html).toContain("credentials: 'same-origin'");
     expect(html).not.toContain("Authorization");
     expect(html).not.toContain("sessionStorage");
@@ -172,16 +173,26 @@ describe("admin unified import UI", () => {
     expect(html).not.toContain("admin_token");
   });
 
+  it("keeps routine hints and list footers out of the console", () => {
+    const html = getAdminHtml();
+    expect(html).not.toMatch(
+      /保存后不|固定标识用在|刷新列表|刷新历史版本|match-count|llm-count|activity-total|sync-hint|lib-note/,
+    );
+    expect(html).toContain('id="llm-add-slug" required maxlength="63"');
+    expect(html).toContain('id="update-slug"');
+    expect(html).toContain("固定标识只能用");
+  });
+
   it("shows the slug once in its own column without a source filter", () => {
     expect(workspaceScript).toContain(
-      "<th>订阅名称</th><th>Slug</th><th>节点数</th>",
+      "<th>订阅名称</th><th>固定标识</th><th>节点数</th>",
     );
     expect(workspaceScript).toMatch(
       /class="slug-cell"[^>]*>'\s*\+\s*slug\s*\+/,
     );
     const list = workspaceScript.slice(
       workspaceScript.indexOf("function renderSubscriptionRows()"),
-      workspaceScript.indexOf("async function refreshList("),
+      workspaceScript.indexOf("let trigger = null,"),
     );
     expect(list).not.toContain("</b><small>");
     expect(workspaceScript).not.toContain("mode-cell");

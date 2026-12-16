@@ -62,10 +62,6 @@ export const heading = `
 export const subscriptions = `
 <section aria-label="订阅列表">
   <div id="providers-list"></div>
-  <footer>
-    <span id="match-count" aria-live="polite"></span>
-    <button class="reload" onclick="refreshList(this)">${svg("refresh-cw", 14)}刷新列表</button>
-  </footer>
 </section>`;
 
 export function sheetHeading(
@@ -95,7 +91,6 @@ export const utilityDialogs = `
   <div class="modal modal-sm">
     ${sheetHeading("手动复制链接", "copy")}
     <div class="sheet-body">
-      <p class="sync-hint">浏览器无法写入剪贴板，请复制下方链接。</p>
       <textarea id="copy-text" aria-label="待复制的链接" rows="4" readonly></textarea>
     </div>
     <div class="modal-actions">

@@ -8,7 +8,6 @@ export const libraryHtml = `
         <div id="llm-status" class="status-msg" role="status" aria-live="polite"></div>
         <div id="llm-keys-list"></div>
       </div>
-      <footer><span id="llm-count" aria-live="polite"></span><button id="llm-refresh" onclick="loadLlmKeys()">${svg("refresh-cw", 14)}刷新列表</button></footer>
       <div id="llm-add-panel" class="modal-overlay">
         <form class="modal" role="dialog" aria-modal="true" aria-labelledby="llm-add-title" onsubmit="event.preventDefault(); submitLlmAdd(this)">
           ${sheetHeading("添加大模型密钥", "key", "llm-add-title")}
@@ -19,8 +18,7 @@ export const libraryHtml = `
             </div>
             <div class="form-group">
               <label for="llm-add-slug">固定标识</label>
-              <input id="llm-add-slug" required maxlength="63" autocapitalize="none" spellcheck="false" autocomplete="off" placeholder="deepseek-work" pattern="[a-z0-9]([a-z0-9\\-]*[a-z0-9])?" aria-describedby="llm-slug-help">
-              <p class="lib-hint" id="llm-slug-help">使用小写字母、数字或中间的短横线。保存后不可修改。</p>
+              <input id="llm-add-slug" required maxlength="63" autocapitalize="none" spellcheck="false" autocomplete="off" placeholder="deepseek-work" pattern="[a-z0-9]([a-z0-9\\-]*[a-z0-9])?">
             </div>
             <div class="form-group">
               <label for="llm-add-key">API 密钥</label>
@@ -47,12 +45,11 @@ export const libraryHtml = `
               <option value="past">历史版本</option>
             </select>
           </div>
-          <button class="btn btn-outline btn-icon" aria-label="刷新历史版本" title="刷新历史版本" onclick="loadHistory()">${svg("refresh-cw", 17)}</button>
+          <button id="history-retry" class="btn btn-outline" onclick="loadHistory()" hidden>重试</button>
         </div>
         <div id="history-status" class="status-msg" role="status"></div>
         <div id="history-list"></div>
       </div>
-      <p class="lib-note"><span>回滚会切换固定链接指向的版本。只想保存副本，请选择「下载配置」。</span></p>
     </div>
 
     <div id="tab-backup" class="tab-content">
@@ -60,23 +57,20 @@ export const libraryHtml = `
         <div class="card backup-col">
           <div class="lib-heading">
             <span class="tile">${svg("archive", 22)}</span>
-            <div><h2 class="card-title">本地备份</h2><p class="lib-hint">通过 ZIP 与 SlClash 互导订阅</p></div>
+            <h2 class="card-title">本地备份</h2>
           </div>
           <section class="lib-sync">
             <h3>从云端导出</h3>
-            <p class="lib-hint">下载全部订阅及版本依赖，保存在这台设备上。</p>
             <div class="backup-actions"><button class="btn btn-primary" onclick="doUnifiedExport()">${svg("download", 17)}下载订阅 ZIP</button></div>
             <div id="unified-export-status" class="status-msg" role="status" aria-live="polite"></div>
           </section>
           <section class="lib-sync">
             <h3>从本地导入</h3>
-            <p class="lib-hint">校验 ZIP 后写入云端，生成可回滚的新版本。</p>
             <div class="lib-drop">
               <input id="import-file" class="file-input-hidden" type="file" accept=".zip,application/zip">
               <label id="import-drop" class="file-drop" for="import-file">
                 ${svg("upload", 21)}
                 <span id="import-file-name">选择 ZIP 文件</span>
-                <small><span class="drop-hint">或拖放到这里，</span>最大 20 MiB</small>
               </label>
             </div>
             <div class="backup-actions"><button id="import-button" class="btn btn-primary" onclick="doUnifiedImport()" disabled>验证并导入</button></div>
@@ -86,7 +80,7 @@ export const libraryHtml = `
         <div class="card backup-col">
           <div class="lib-heading">
             <span class="tile tone-2">${svg("cloud", 23)}</span>
-            <div><h2 class="card-title">WebDAV 同步</h2><p class="lib-hint">连接自己的远程存储</p></div>
+            <h2 class="card-title">WebDAV 同步</h2>
           </div>
           <div class="lib-sync">
             <div class="form-grid webdav-fields">
@@ -107,7 +101,6 @@ export const libraryHtml = `
                 <input id="webdav-password" type="password" autocomplete="new-password" placeholder="应用专用密码">
               </div>
             </div>
-            <p class="lib-hint">测试、推送和恢复使用已保存的配置。修改后请先保存。</p>
             <div class="webdav-actions">
               <button class="btn btn-primary" onclick="saveWebDAVConfig()">保存配置</button>
               <button class="btn btn-outline" onclick="testWebDAV()">测试连接</button>
@@ -116,7 +109,6 @@ export const libraryHtml = `
           </div>
           <section class="lib-sync">
             <h3>远程备份</h3>
-            <p class="lib-hint">推送当前订阅 ZIP，或从远程文件列表选择一份备份恢复。</p>
             <div class="webdav-actions">
               <button class="btn btn-outline" onclick="pushWebDAV()">${svg("upload", 16)}推送备份</button>
               <button class="btn btn-outline" onclick="pullWebDAV()">${svg("download", 16)}选择备份恢复</button>
@@ -190,24 +182,26 @@ export const libraryScript = String.raw`
         '<small>' + two(date.getHours()) + ':' + two(date.getMinutes()) + ':' + two(date.getSeconds()) + '</small>';
     }
 
+    function versionName(name, createdAt) {
+      const date = new Date(createdAt);
+      const time = createdAt && Number.isFinite(date.getTime()) ? date.toLocaleString('zh-CN', { hour12: false }) : '';
+      return '“' + name + '”' + (time ? ' ' + time + ' 的版本' : '的历史版本');
+    }
+
     function renderVersionDetails(entry) {
       const v = entry.version;
       const date = new Date(v.createdAt);
       const fields = [
-        ['订阅标识', entry.slug, true],
         ['发布时间', v.createdAt && Number.isFinite(date.getTime()) ? date.toLocaleString('zh-CN', { hour12: false }) : '—'],
         ['来源', v.sourceHost === 'manual' ? '手动上传' : v.sourceHost],
         ['节点数', v.nodeCount],
-        ['节点文件', Number.isFinite(v.contentLength) ? (v.contentLength / 1024).toFixed(1) + ' KiB' : '—'],
-        ['版本标识', v.versionId, true],
-        ['摘要前缀', v.sha256Prefix ? 'SHA-256 · ' + v.sha256Prefix : '—', true]
+        ['文件大小', Number.isFinite(v.contentLength) ? (v.contentLength / 1024).toFixed(1) + ' KB' : '—']
       ];
       return '<div class="lib-detail-name"><strong>' + esc(entry.name || entry.slug) + '</strong>' +
         (v.isCurrent ? '<span class="lib-current">当前版本</span>' : '<small>历史版本</small>') + '</div>' +
-        '<dl class="lib-detail-list">' + fields.map(([label, value, mono]) =>
-          '<dt>' + label + '</dt><dd' + (mono ? ' class="mono"' : '') + '>' + esc(value ?? '—') + '</dd>'
-        ).join('') + '</dl><details class="lib-detail-raw"><summary>查看原始 JSON</summary><pre>' +
-        esc(JSON.stringify(v, null, 2)) + '</pre></details>';
+        '<dl class="lib-detail-list">' + fields.map(([label, value]) =>
+          '<dt>' + label + '</dt><dd>' + esc(value ?? '—') + '</dd>'
+        ).join('') + '</dl>';
     }
 
     function deleteButton(label, subject) {
@@ -221,14 +215,14 @@ export const libraryScript = String.raw`
       const list = entries.filter(e => (!slug || e.slug === slug) &&
         (type === 'all' || (type === 'current') === !!e.version.isCurrent));
       if (!list.length) {
-        el.innerHTML = '<div class="empty">' + (entries.length ? '当前筛选条件下没有版本' : '暂无版本，订阅更新成功后会显示在这里。') + '</div>';
+        el.innerHTML = '<div class="empty">' + (entries.length ? '当前筛选条件下没有版本' : '暂无历史版本') + '</div>';
         return;
       }
       list.sort((a,b) => new Date(b.version.createdAt) - new Date(a.version.createdAt));
       let html = '<div class="lib-row lib-version lib-head" aria-hidden="true"><span>订阅与来源</span><span>发布时间</span><span>节点与大小</span><span>操作</span></div>';
       for (const e of list) {
         const v = e.version;
-        const subject = (e.name || e.slug) + ' ' + v.versionId;
+        const subject = versionName(e.name || e.slug, v.createdAt);
         html += '<div class="lib-row lib-version" data-history-slug="' + esc(e.slug) + '" data-history-version="' + esc(v.versionId) + '">';
         html += '<div><strong>' + esc(e.name || e.slug) + (v.isCurrent ? '<span class="lib-current">当前</span>' : '') + '</strong>';
         html += '<small>' + esc(e.slug) + (v.sourceHost ? ' · ' + esc(v.sourceHost === 'manual' ? '手动上传' : v.sourceHost) : '') + '</small></div>';
@@ -273,9 +267,8 @@ export const libraryScript = String.raw`
 
     function renderLlmKeys(keys) {
       const el = document.getElementById('llm-keys-list');
-      document.getElementById('llm-count').textContent = '共 ' + keys.length + ' 个密钥';
       if (!keys.length) {
-        el.innerHTML = '<div class="empty"><span class="tile">' + icon('key', 22) + '</span><strong>还没有密钥</strong>点击「添加密钥」保存第一条。</div>';
+        el.innerHTML = '<div class="empty"><span class="tile">' + icon('key', 22) + '</span><strong>还没有密钥</strong></div>';
         return;
       }
       let html = '<div class="lib-row lib-key lib-head" aria-hidden="true"><span>名称与标识</span><span>密钥</span><span>更新时间</span><span>操作</span></div>';

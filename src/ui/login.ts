@@ -12,7 +12,6 @@ export const loginForm = `
     </div>
     <div class="auth-content">
       <h2 id="auth-title">账号登录</h2>
-      <p>管理你的订阅、API 密钥与备份</p>
       <form id="auth-form" aria-labelledby="auth-title" method="post" onsubmit="doAuth(event)">
         <div class="auth-field">
           <label for="username-input">用户名</label>
@@ -158,11 +157,6 @@ export const loginStyles = `
   font-size: 30px;
   line-height: 1.35;
 }
-.auth-content p {
-  margin-top: 8px;
-  font-size: 15px;
-  color: var(--muted);
-}
 #auth-form {
   margin-top: 36px;
 }
@@ -254,7 +248,7 @@ export const loginStyles = `
   .auth-content { padding-block: 16px; }
   .auth-cover { padding-block: 12px; }
   #auth-form, .auth-field + .auth-field, #login-button { margin-top: 14px; }
-  .auth-content p, .cover-caption { display: none; }
+  .cover-caption { display: none; }
 }
 @media (max-height: 570px) and (max-width: 760px) {
   .auth-cover { height: 60px; }
