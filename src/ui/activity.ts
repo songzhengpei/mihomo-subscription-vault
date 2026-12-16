@@ -1,3 +1,5 @@
+import { svg } from "./icons.ts";
+
 export const activityHtml = `
     <div class="tab-content" id="tab-activity">
       <section class="card activity-card" aria-label="订阅更新记录">
@@ -12,9 +14,9 @@ export const activityHtml = `
             </select>
             <span id="activity-total"></span>
           </div>
-          <div class="activity-actions">
-            <button type="button" class="history-link" onclick="openActivityHistory()">历史版本</button>
-            <button class="btn btn-outline btn-sm" type="button" id="activity-clear" onclick="clearActivity()" disabled>清空记录</button>
+          <div class="row-tools row-pair">
+            <button type="button" class="row-main history-link" onclick="openActivityHistory()">${svg("history", 16)}历史版本</button>
+            <button class="row-danger" type="button" id="activity-clear" onclick="clearActivity()" disabled>${svg("trash-2", 15)}清空记录</button>
           </div>
         </div>
         <div id="activity-list"></div>
@@ -143,6 +145,12 @@ export const activityScript = String.raw`
         .sort((a, b) => b.started - a.started);
     }
 
+    function updateActivityViews() {
+      // The subscriptions tab needs the live result and badge, not a hidden log.
+      if (byId('tab-activity').classList.contains('active')) renderActivity();
+      else renderActivityNotice();
+    }
+
     function startUpdate(slug, name, fetchMode) {
       const item = {
         id: ++updateSequence, slug: String(slug || ''), name: activityText(name || slug),
@@ -151,7 +159,7 @@ export const activityScript = String.raw`
       };
       updateEntries.unshift(item);
       byId('activity-live').textContent = item.name + ' 正在更新';
-      renderActivity();
+      updateActivityViews();
       if (updateTimer === null) updateTimer = setInterval(tickActivity, 1000);
       return item.id;
     }
@@ -197,7 +205,7 @@ export const activityScript = String.raw`
         updateTimer = null;
       }
       byId('activity-live').textContent = [item.name, activityLabels[item.state].title, item.reason].filter(Boolean).join(' ');
-      renderActivity();
+      updateActivityViews();
     }
 
     function activityDuration(ms) {
@@ -288,7 +296,18 @@ export const activityScript = String.raw`
       return '<dl>' + rows.filter(pair => pair[1]).map(pair => '<dt>' + pair[0] + '</dt><dd>' + esc(pair[1]) + '</dd>').join('') + '</dl>';
     }
 
+    // Keep the native details keyboard behaviour. Only the first expansion
+    // of a row needs the formatted trace, and it never requires another fetch.
+    const visibleActivity = new Map();
+    byId('activity-list').addEventListener('toggle', ({ target }) => {
+      const item = visibleActivity.get(target.id);
+      if (!target.open || !item) return;
+      const body = target.querySelector('.activity-detail');
+      if (!body.firstChild) body.innerHTML = activityDetails(item);
+    }, true);
+
     function activityRow(item) {
+      visibleActivity.set('activity-item-' + item.id, item);
       const name = item.name || activityText(cachedProviders.find(p => p.slug === item.slug)?.name || item.slug);
       const summary = activitySummary(item);
       return '<details class="activity-item activity-' + item.state + '" id="activity-item-' + item.id + '">' +
@@ -298,7 +317,7 @@ export const activityScript = String.raw`
         '<span class="activity-time">' + activityTime(item.started) + '</span>' +
         '<span class="activity-result">' + activityLabels[item.state].title + '</span>' +
         '<span class="activity-chevron" aria-hidden="true">' + icon('chevron-down', 16) + '</span></summary>' +
-        '<div class="activity-detail">' + activityDetails(item) + '</div></details>';
+        '<div class="activity-detail"></div></details>';
     }
 
     function activityBrief(item) {
@@ -325,9 +344,10 @@ export const activityScript = String.raw`
         '<button type="button" class="show-log" aria-expanded="' + item.expanded + '" aria-controls="' + detailId +
         '" onclick="toggleDetail(' + item.id + ')">' + (item.expanded ? '收起详情' : '查看详情') + ' ' + icon('chevron-down', 13) +
         '</button>' + dismiss + '</div><div class="result-body" id="' + detailId + '"' +
-        (item.expanded ? '' : ' hidden') + '>' + activityDetails(item) + '</div>';
+        (item.expanded ? '>' + activityDetails(item) : ' hidden>') + '</div>';
     }
 
+    const noticeKeys = new WeakMap();
     function renderActivityNotice() {
       const restoreFocus = rememberRow();
       const badge = updateEntries.filter(row => row.state === 'running' || !row.seen).length;
@@ -335,13 +355,23 @@ export const activityScript = String.raw`
         el.hidden = !badge;
         el.textContent = badge ? String(badge) : '';
       });
+      const latest = new Map();
+      for (const item of updateEntries) {
+        // Dismissing an update must not reveal an older one for this slug.
+        if (!latest.has(item.slug)) latest.set(item.slug, item);
+      }
       for (const row of document.querySelectorAll('tr[data-provider-slug]')) {
         const result = row.querySelector('.feedback');
         if (!result) continue;
-        // A dismissed result must not reveal an earlier update for the same slug.
-        const item = updateEntries.find(entry => entry.slug === row.dataset.providerSlug);
-        if (!item || item.closed) result.replaceChildren();
-        else result.innerHTML = activityFeedback(item);
+        const item = latest.get(row.dataset.providerSlug);
+        if (!item || item.closed) {
+          if (noticeKeys.delete(result)) result.replaceChildren();
+          continue;
+        }
+        const key = item.id + ':' + item.state + ':' + item.expanded;
+        if (noticeKeys.get(result) === key) continue;
+        result.innerHTML = activityFeedback(item);
+        noticeKeys.set(result, key);
       }
       tickActivity();
       restoreFocus();
@@ -373,7 +403,7 @@ export const activityScript = String.raw`
       if (!hasEntries && activityLoading) return '<div class="activity-empty" role="status">正在加载记录…</div>';
       if (!hasEntries && activityFailed) {
         return '<div class="activity-empty"><strong role="alert">更新记录加载失败</strong>' +
-          '<button type="button" class="history-link" onclick="loadActivity()">重试</button></div>';
+          '<button type="button" class="btn btn-outline" onclick="loadActivity()">重试</button></div>';
       }
       return '<div class="activity-empty">' + icon('history', 32) + '<strong>' +
         (hasEntries ? '暂无符合条件的记录' : '还没有更新记录') +
@@ -392,8 +422,8 @@ export const activityScript = String.raw`
       const focused = list.contains(document.activeElement) ? document.activeElement.closest('details')?.id : '';
       const clear = byId('activity-clear');
       clear.disabled = activityClearing || !entries.some(row => row.state !== 'running');
-      clear.innerHTML = icon('trash-2', 15) + '清空记录';
       byId('activity-total').textContent = visible.length + ' 条';
+      visibleActivity.clear();
       list.innerHTML = visible.length ? visible.map(activityRow).join('') : emptyActivity(entries.length > 0);
       for (const id of expanded) {
         const item = byId(id);

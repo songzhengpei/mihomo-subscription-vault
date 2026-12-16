@@ -12,7 +12,7 @@ export const favicon =
 
 const darkPalette = `
   color-scheme: dark;
-  --paper: #191a18;
+  --paper: #181918;
   --accent: #ffa071;
   --accent-line: #f88852;
   --ink: #f1f1eb;
@@ -21,7 +21,7 @@ const darkPalette = `
   --light: #96968d;
   --line: #3e3f38;
   --quiet: #2c2e28;
-  --menu: #252622;
+  --menu: #222321;
   --strong: #edede5;
   --ok: #9fc4a0;
   --warn: #e4b474;
@@ -31,16 +31,16 @@ const darkPalette = `
 export const theme = `
 :root {
   color-scheme: light;
-  --paper: #faf9f6;
-  --accent: #a74119;
+  --paper: #f8f8f6;
+  --accent: #b04315;
   --accent-line: #dd5b25;
-  --ink: #242421;
+  --ink: #22231f;
   --sub: #53534e;
-  --muted: #6f6e65;
+  --muted: #6b6c65;
   --light: #8a8b84;
-  --line: #e1dfd8;
-  --quiet: #f0eee8;
-  --menu: #fffffd;
+  --line: #e6e5df;
+  --quiet: #f1f1ed;
+  --menu: #ffffff;
   --strong: #252622;
   --ok: #416848;
   --warn: #876125;

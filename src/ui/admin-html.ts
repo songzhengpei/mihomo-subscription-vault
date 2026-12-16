@@ -1,10 +1,11 @@
-import { appName, brand, favicon } from "./identity.ts";
+import { appName, favicon } from "./identity.ts";
 import { iconSprite, svg } from "./icons.ts";
 import { sortingScript } from "./sorting.ts";
-import { landscape } from "./landscape.ts";
+import { loginForm, loginScript, loginStyles } from "./login.ts";
 import { styles } from "./styles.ts";
 import {
   masthead,
+  sheetHeading,
   heading,
   subscriptions,
   utilityDialogs,
@@ -21,33 +22,11 @@ export function getAdminHtml(): string {
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
   <title>${appName}</title>
   ${favicon}
-  <style>${styles}</style>
+  <style>${styles}${loginStyles}</style>
 </head>
 <body>
   ${iconSprite}
-  <div id="auth-screen">
-    ${landscape}
-    <div class="auth-box">
-      <h1>${brand}</h1>
-      <h2 id="auth-title">账号登录</h2>
-      <form id="auth-form" aria-labelledby="auth-title" onsubmit="doAuth(event)">
-        <div class="auth-field">
-          <label class="sr" for="username-input">用户名</label>
-          <input type="text" id="username-input" name="username" placeholder="请输入用户名" autocomplete="username" autofocus required>
-        </div>
-        <div class="auth-field">
-          <label class="sr" for="password-input">密码</label>
-          <div class="password-wrap">
-            <input type="password" id="password-input" name="password" placeholder="请输入密码" autocomplete="current-password" required>
-            <button type="button" class="password-toggle" id="password-toggle" onclick="togglePassword()" aria-label="显示密码">显示</button>
-          </div>
-        </div>
-        <div id="auth-error" class="auth-error" role="alert" aria-live="polite"></div>
-        <button id="login-button" type="submit" class="btn btn-primary">登录</button>
-      </form>
-    </div>
-  </div>
-
+  ${loginForm}
 
   <div id="main-screen" style="display:none">
     ${masthead}
@@ -57,7 +36,7 @@ export function getAdminHtml(): string {
         ${subscriptions}
         <div id="add-subscription-section" class="modal-overlay">
           <form id="add-form" class="modal" onsubmit="event.preventDefault();doUpdate()">
-            <div class="sheet-heading"><h3>添加订阅</h3><button type="button" class="icon-btn" aria-label="关闭" onclick="closeAdd()">${svg("x")}</button></div>
+            ${sheetHeading("添加订阅", "folder")}
             <div class="sheet-body">
               <div class="form-grid">
                 <div class="form-group">
@@ -87,7 +66,7 @@ export function getAdminHtml(): string {
                   <label for="update-url">订阅地址</label>
                   <input id="update-url" inputmode="url" autocapitalize="none" spellcheck="false" placeholder="https://…" autocomplete="off">
                 </div>
-                <div class="form-group" data-online="update">
+                <div class="form-group full" data-online="update">
                   <label for="update-user-agent-select">客户端标识</label>
                   <select id="update-user-agent-select" onchange="changeUserAgentMode('update')">
                     <option value="clash-verge/v2.4.5">clash-verge/v2.4.5</option>
@@ -99,9 +78,11 @@ export function getAdminHtml(): string {
                 </div>
               </div>
               <p class="sync-hint">固定标识用在订阅链接中。限 63 个字符，可用小写字母、数字和短横线，首尾不能是短横线。保存后不能修改。</p>
-              <div class="modal-actions"><button type="button" class="btn btn-outline" onclick="closeAdd()">取消</button>
-              <button id="update-save" type="submit" class="btn btn-primary">测试并添加</button></div>
               <div id="update-status" class="status-msg" role="status"></div>
+            </div>
+            <div class="modal-actions">
+              <button type="button" class="btn btn-outline" onclick="closeAdd()">取消</button>
+              <button id="update-save" type="submit" class="btn btn-primary">测试并添加</button>
             </div>
           </form>
         </div>
@@ -114,56 +95,55 @@ export function getAdminHtml(): string {
   <!-- Edit subscription modal -->
   <div id="edit-modal" class="modal-overlay">
     <div class="modal">
-      <h3>编辑订阅</h3>
-      <div class="form-group">
-        <label for="edit-name">订阅名称</label>
-        <input id="edit-name">
-      </div>
-      <div class="form-group">
-        <label for="edit-mode">获取方式</label>
-        <select id="edit-mode" onchange="changeSourceMode('edit')">
-          <option value="auto">自动（直连遇到 403 时回退）</option>
-          <option value="direct">仅直连</option>
-          <option value="browser">仅浏览器</option>
-          <option value="relay">仅私有中继</option>
-          <option value="upload">上传订阅文件</option>
-        </select>
-      </div>
-      <div class="form-group" id="edit-upload" style="display:none;grid-column:1 / -1">
-        <label for="edit-file">Mihomo 配置或节点文件</label>
-        <input type="file" id="edit-file" accept=".yaml,.yml,.txt,text/plain,application/yaml">
-        <p class="sync-hint">上传后沿用固定链接，保留已有上游地址。下次可再次上传，或改用在线获取。文件不含上游响应头，流量与到期信息可能缺失。ZIP 请到备份页导入。</p>
-      </div>
-      <div class="form-group" data-online="edit">
-        <label for="edit-url">订阅地址</label>
-        <input id="edit-url" inputmode="url" autocapitalize="none" spellcheck="false" placeholder="https://…" autocomplete="off">
-      </div>
-      <div class="form-group" data-online="edit">
-        <label for="edit-user-agent-select">客户端标识</label>
-        <select id="edit-user-agent-select" onchange="changeUserAgentMode('edit')">
-          <option value="clash-verge/v2.4.5">clash-verge/v2.4.5</option>
-          <option value="clash.meta/1.19.20">clash.meta/1.19.20</option>
-          <option value="SlClash clash-verge Platform/android">SlClash clash-verge Platform/android</option>
-          <option value="__custom__">自定义</option>
-        </select>
-        <input id="edit-user-agent-custom" maxlength="256" placeholder="输入自定义客户端标识" style="display:none;margin-top:8px">
+      ${sheetHeading("编辑订阅", "folder")}
+      <div class="sheet-body">
+        <div class="form-group">
+          <label for="edit-name">订阅名称</label>
+          <input id="edit-name">
+        </div>
+        <div class="form-group">
+          <label for="edit-mode">获取方式</label>
+          <select id="edit-mode" onchange="changeSourceMode('edit')">
+            <option value="auto">自动（直连遇到 403 时回退）</option>
+            <option value="direct">仅直连</option>
+            <option value="browser">仅浏览器</option>
+            <option value="relay">仅私有中继</option>
+            <option value="upload">上传订阅文件</option>
+          </select>
+        </div>
+        <div class="form-group" id="edit-upload" style="display:none;grid-column:1 / -1">
+          <label for="edit-file">Mihomo 配置或节点文件</label>
+          <input type="file" id="edit-file" accept=".yaml,.yml,.txt,text/plain,application/yaml">
+          <p class="sync-hint">上传后沿用固定链接，保留已有上游地址。下次可再次上传，或改用在线获取。文件不含上游响应头，流量与到期信息可能缺失。ZIP 请到备份页导入。</p>
+        </div>
+        <div class="form-group" data-online="edit">
+          <label for="edit-url">订阅地址</label>
+          <input id="edit-url" inputmode="url" autocapitalize="none" spellcheck="false" placeholder="https://…" autocomplete="off">
+        </div>
+        <div class="form-group" data-online="edit">
+          <label for="edit-user-agent-select">客户端标识</label>
+          <select id="edit-user-agent-select" onchange="changeUserAgentMode('edit')">
+            <option value="clash-verge/v2.4.5">clash-verge/v2.4.5</option>
+            <option value="clash.meta/1.19.20">clash.meta/1.19.20</option>
+            <option value="SlClash clash-verge Platform/android">SlClash clash-verge Platform/android</option>
+            <option value="__custom__">自定义</option>
+          </select>
+          <input id="edit-user-agent-custom" maxlength="256" placeholder="输入自定义客户端标识" style="display:none;margin-top:8px">
+        </div>
+        <div id="edit-status" class="status-msg" role="status"></div>
       </div>
       <div class="modal-actions">
-        <button class="btn btn-outline btn-sm" onclick="closeEditModal()">取消</button>
-        <button class="btn btn-primary btn-sm" id="edit-save" onclick="saveEdit()">保存并更新</button>
+        <button class="btn btn-outline" onclick="closeEditModal()">取消</button>
+        <button class="btn btn-primary" id="edit-save" onclick="saveEdit()">保存并更新</button>
       </div>
-      <div id="edit-status" class="status-msg" role="status"></div>
     </div>
   </div>
 
   <!-- Metadata modal -->
   <div id="meta-modal" class="modal-overlay">
     <div class="modal">
-      <h3>版本元数据</h3>
-      <div id="meta-content"></div>
-      <div class="close-btn">
-        <button class="btn btn-outline btn-sm" onclick="closeModal()">关闭</button>
-      </div>
+      ${sheetHeading("版本详情", "file-text")}
+      <div class="sheet-body"><div id="meta-content"></div></div>
     </div>
   </div>
 
@@ -171,38 +151,41 @@ export function getAdminHtml(): string {
        opens it is already the explicit reveal step. -->
   <div id="llm-view-modal" class="modal-overlay">
     <div class="modal modal-sm">
-      <h3 id="llm-view-title" class="modal-title"></h3>
-      <div class="modal-subtitle">API 密钥</div>
-      <span id="llm-view-secret" class="secret-value"></span>
-      <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px;flex-wrap:wrap">
-        <button class="btn btn-primary btn-sm" id="llm-copy" disabled onclick="copyLlmPlain()">复制</button>
-        <button class="btn btn-outline btn-sm" onclick="closeLlmView()">关闭</button>
+      ${sheetHeading("", "key", "llm-view-title")}
+      <div class="sheet-body">
+        <div class="modal-subtitle">API 密钥</div>
+        <span id="llm-view-secret" class="secret-value"></span>
+        <div id="llm-view-status" class="status-msg" role="status" aria-live="polite"></div>
       </div>
-      <div id="llm-view-status" class="status-msg" role="status" aria-live="polite"></div>
+      <div class="modal-actions">
+        <button class="btn btn-primary" id="llm-copy" disabled onclick="copyLlmPlain()">${svg("copy", 16)}复制</button>
+      </div>
     </div>
   </div>
 
   <!-- LLM credential modal -->
   <div id="llm-modal" class="modal-overlay">
     <div class="modal">
-      <h3>编辑大模型密钥</h3>
-      <div class="form-group">
-        <label for="llm-name">名称</label>
-        <input id="llm-name" maxlength="64">
-      </div>
-      <div class="form-group">
-        <label for="llm-slug">固定标识</label>
-        <input id="llm-slug" disabled>
-      </div>
-      <div class="form-group">
-        <label for="llm-api-key">API 密钥</label>
-        <input id="llm-api-key" type="password" autocomplete="off" placeholder="留空表示不修改">
+      ${sheetHeading("编辑大模型密钥", "key")}
+      <div class="sheet-body">
+        <div class="form-group">
+          <label for="llm-name">名称</label>
+          <input id="llm-name" maxlength="64">
+        </div>
+        <div class="form-group">
+          <label for="llm-slug">固定标识</label>
+          <input id="llm-slug" disabled>
+        </div>
+        <div class="form-group">
+          <label for="llm-api-key">API 密钥</label>
+          <input id="llm-api-key" type="password" autocomplete="off" placeholder="留空表示不修改">
+        </div>
+        <div id="llm-modal-status" class="status-msg" role="status"></div>
       </div>
       <div class="modal-actions">
-        <button class="btn btn-outline btn-sm" onclick="closeLlmModal()">取消</button>
-        <button class="btn btn-primary btn-sm" id="llm-edit-save" onclick="saveLlmEdit()">保存并更新</button>
+        <button class="btn btn-outline" onclick="closeLlmModal()">取消</button>
+        <button class="btn btn-primary" id="llm-edit-save" onclick="saveLlmEdit()">保存并更新</button>
       </div>
-      <div id="llm-modal-status" class="status-msg" role="status"></div>
     </div>
   </div>
 
@@ -210,10 +193,12 @@ export function getAdminHtml(): string {
   <script>
     ${workspaceScript}
     ${activityScript}
-    function showMainScreen() {
+    function openWorkspace() {
       loggedIn=true;
       document.getElementById('auth-screen').style.display = 'none';
       document.getElementById('main-screen').style.display = 'block';
+      showLoadingPlaceholders();
+      openInitialPage();
     }
 
     function showAuthScreen() {
@@ -228,7 +213,7 @@ export function getAdminHtml(): string {
       document.querySelectorAll('.modal-overlay.show').forEach(dismissModal);
       providersLoaded=historyLoaded=webdavLoaded=llmLoaded=false;
       cachedProviders=[];llmKeys=[];cachedHistoryEntries=[];
-      for(const id of ['providers-list','history-list','llm-keys-list','toast','meta-content','llm-status','webdav-status','import-status','history-slug'])byId(id).textContent='';
+      for(const id of ['providers-list','history-list','llm-keys-list','llm-count','toast','meta-content','llm-status','webdav-status','import-status','history-slug'])byId(id).textContent='';
       for(const id of ['webdav-password','webdav-url','webdav-username','webdav-remote-path','llm-add-key','edit-url','find-value','import-file'])byId(id).value='';
       byId('history-type').value='all';
       pendingImportFile=null;
@@ -238,63 +223,11 @@ export function getAdminHtml(): string {
       byId('match-count').textContent='';
       backToRow=null;
       document.querySelectorAll('.status-msg').forEach(el=>{el.className='status-msg';el.textContent=''});
-      byId('password-input').type='password';
-      byId('password-toggle').textContent='显示';
-      byId('password-toggle').setAttribute('aria-label','显示密码');
-      document.title='登录 · ${appName}';
-      document.getElementById('main-screen').style.display = 'none';
-      document.getElementById('auth-screen').style.display = 'grid';
-      document.getElementById('password-input').value = '';
-      document.getElementById('username-input').focus();
+      byId('main-screen').style.display='none';
+      showLogin();
     }
 
-    function togglePassword() {
-      const input = document.getElementById('password-input');
-      const button = document.getElementById('password-toggle');
-      const showing = input.type === 'text';
-      input.type = showing ? 'password' : 'text';
-      button.textContent = showing ? '显示' : '隐藏';
-      button.setAttribute('aria-label', showing ? '显示密码' : '隐藏密码');
-      input.focus();
-    }
-
-    async function doAuth(event) {
-      event.preventDefault();
-      const username = document.getElementById('username-input').value.trim();
-      const passwordInput = document.getElementById('password-input');
-      const password = passwordInput.value;
-      const error = document.getElementById('auth-error');
-      const button = document.getElementById('login-button');
-      if (!username || !password) {
-        error.textContent = '请输入用户名和密码';
-        return;
-      }
-      error.textContent = '';
-      button.disabled = true;
-      button.textContent = '正在登录…';
-      try {
-        const response = await fetch('/api/auth/login', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username, password }),
-        });
-        const result = await response.json().catch(() => null);
-        if (!response.ok || !result?.ok) {
-          error.textContent = result?.error?.message || '登录失败，请稍后重试';
-          passwordInput.select();
-          return;
-        }
-        passwordInput.value = '';
-        showMainScreen();
-        openInitialPage();
-      } catch {
-        error.textContent = '无法连接到服务，请检查网络后重试';
-      } finally {
-        button.disabled = false;
-        button.textContent = '登录';
-      }
-    }
+    ${loginScript}
 
     // Placeholders so a panel never looks broken while its data is in flight.
     function showLoadingPlaceholders() {
@@ -315,26 +248,6 @@ export function getAdminHtml(): string {
     function openInitialPage() {
       const name=location.hash.slice(1);
       goTab(Object.hasOwn(pages,name)?name:'list',false);
-    }
-
-    async function checkSession() {
-      // Verify the session before revealing the shell: rendering it first made
-      // an unauthenticated visit flash the admin layout before bouncing to the
-      // login form. The remaining panels load on first visit.
-      try {
-        const response = await fetch('/api/auth/session', {
-          credentials: 'same-origin',
-          cache: 'no-store',
-        });
-        const result = await response.json();
-        if (response.ok && result?.data?.authenticated) {
-          showMainScreen();
-          showLoadingPlaceholders();
-          openInitialPage();
-          return;
-        }
-      } catch { /* Show the login form below. */ }
-      showAuthScreen();
     }
 
     async function doLogout() {
@@ -420,7 +333,6 @@ export function getAdminHtml(): string {
     }
 
     function populateSlugDropdowns(providers) {
-      cachedProviders = providers;
       for (const selectId of ['history-slug']) {
         const sel = document.getElementById(selectId);
         const current = sel.value;
@@ -649,10 +561,6 @@ export function getAdminHtml(): string {
       document.getElementById('meta-modal').classList.add('show');
     }
 
-    function closeModal() {
-      dismissModal(byId('meta-modal'));
-    }
-
     async function doRollback(slug, versionId) {
       if (!await ask('恢复历史版本','确认回滚到版本 ' + versionId + '？','恢复版本',true)) return;
       const generation=sessionGeneration;
@@ -733,7 +641,7 @@ export function getAdminHtml(): string {
         if(generation!==sessionGeneration)return;
         if(!res.ok){
           webdavLoaded=false;
-          showStatus(byId('webdav-status'),false,'读取配置失败，请重新进入备份页。');
+          showStatus(byId('webdav-config-status'),false,'读取配置失败，请重新进入备份页。');
           return;
         }
         if (res.ok && res.data) {
@@ -746,7 +654,7 @@ export function getAdminHtml(): string {
     }
 
     async function saveWebDAVConfig() {
-      const el = document.getElementById('webdav-status');
+      const el = document.getElementById('webdav-config-status');
       const config = {
         url: document.getElementById('webdav-url').value.trim(),
         username: document.getElementById('webdav-username').value.trim(),
@@ -770,7 +678,7 @@ export function getAdminHtml(): string {
     }
 
     async function testWebDAV() {
-      const el = document.getElementById('webdav-status');
+      const el = document.getElementById('webdav-config-status');
       showStatus(el, true, '正在测试连接...');
       try {
         const res = await api('/api/webdav/test');
@@ -1045,13 +953,15 @@ export function getAdminHtml(): string {
     ${libraryScript}
     async function loadLlmKeys(opts) {
       const silent = !!(opts && opts.silent);
-      if (!silent) setLlmStatus(true, '正在加载…');
+      const refresh = byId('llm-refresh');
+      refresh.disabled = true;
+      const prior = llmKeys;
       const generation=sessionGeneration;
       try {
         const result = await api('/api/llm/keys');
-        if(generation!==sessionGeneration)return;
+        if(generation!==sessionGeneration || llmKeys !== prior)return;
         if (!result.ok) {
-          renderLlmKeys([]);
+          if (!llmLoaded) byId('llm-keys-list').replaceChildren();
           setLlmStatus(false, result.error && result.error.message ? result.error.message : '加载失败');
           return;
         }
@@ -1068,6 +978,8 @@ export function getAdminHtml(): string {
         if(!silent)byId('llm-status').className='status-msg';
       } catch (error) {
         setLlmStatus(false, error && error.message ? error.message : '加载失败');
+      } finally {
+        if (generation === sessionGeneration) refresh.disabled = false;
       }
     }
 
@@ -1316,7 +1228,7 @@ export function getAdminHtml(): string {
     }
 
     bindImportDrop();
-    queueMicrotask(() => checkSession());
+    queueMicrotask(openWorkspace);
   </script>
 </body>
 </html>`;

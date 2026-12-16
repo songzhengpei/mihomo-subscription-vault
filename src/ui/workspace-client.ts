@@ -50,7 +50,6 @@ function goTab(name, push = true) {
   }
   if (name === 'llm' && !llmLoaded) loadLlmKeys();
   if (name === 'activity') {
-    renderActivity();
     loadActivity();
     if (!providersLoaded)
       loadProviders({ silent: true }).then(() => {
@@ -120,7 +119,7 @@ const focusable =
   'input:not([disabled]):not([type=hidden]),select:not([disabled]),textarea,button:not([disabled]),[href],summary';
 // The keyboard can resize the layout or just pan and shrink its visible area.
 // Only reserve the part that still overlaps the fixed overlay.
-const smallScreen = window.matchMedia('(max-width: 760px)');
+const smallScreen = window.matchMedia('(max-width: 760px), (pointer: coarse)');
 const viewport = window.visualViewport;
 let sheetFrame = 0;
 let revealField = false;
@@ -230,7 +229,20 @@ function fmtTime(value) {
     pad(date.getHours()) + ':' + pad(date.getMinutes()),
   ];
 }
+let renderedDay = '';
 function renderProviders(providers) {
+  // Reconciliation can return newer source settings with identical visible
+  // cells. Keep the new data for edit/update without replacing the table.
+  const today = new Date().toDateString();
+  const unchanged = today === renderedDay && providers.length > 0 &&
+    providers.length === cachedProviders.length && providers.every((p, i) => {
+      const old = cachedProviders[i];
+      return p.slug === old.slug && p.name === old.name && p.nodeCount === old.nodeCount &&
+        !!p.sourceUrl === !!old.sourceUrl && p.latestVersion?.updatedAt === old.latestVersion?.updatedAt;
+    });
+  cachedProviders = providers;
+  if (unchanged) return;
+  renderedDay = today;
   populateSlugDropdowns(providers);
   renderSubscriptionRows();
 }
@@ -265,6 +277,17 @@ function rememberRow() {
   };
 }
 
+// Derive the folder tint from the identifier so it follows the row when sorted.
+function folderTone(slug) {
+  let hash = 0;
+  for (const ch of slug) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
+  return hash % 8;
+}
+
+function updateLabel(provider, busy) {
+  if (busy) return '更新中';
+  return provider?.sourceUrl ? '更新' : '上传更新';
+}
 function renderSubscriptionRows() {
   closeMenu();
   cancelProviderDrag();
@@ -272,7 +295,7 @@ function renderSubscriptionRows() {
   byId('match-count').textContent = '共 ' + cachedProviders.length + ' 个订阅';
   if (!cachedProviders.length) {
     rows.innerHTML =
-      '<div class="empty"><strong>还没有订阅</strong>添加订阅地址，或上传本地配置文件。<button class="btn btn-primary" onclick="openAdd()">添加第一个订阅</button></div>';
+      '<div class="empty"><span class="folder">' + icon('folder', 26) + '</span><strong>还没有订阅</strong>添加订阅地址，或上传本地配置文件。<button class="btn btn-primary" onclick="openAdd()">添加第一个订阅</button></div>';
     return;
   }
   const restoreFocus = rememberRow();
@@ -286,14 +309,14 @@ function renderSubscriptionRows() {
       const grip = sortable
         ? '<span class="grip" title="拖动排序">' + icon('grip-vertical', 15) + '</span>'
         : '';
-      const action = busy ? '更新中' : p.sourceUrl ? '更新' : '上传更新';
+      const action = updateLabel(p, busy);
       return (
         '<tr data-provider-slug="' +
         slug +
         '">' +
         '<td class="name-cell">' +
         grip +
-        '<b>' +
+        '<span class="folder tone-' + folderTone(p.slug) + '">' + icon('folder', 23) + '</span><b>' +
         name +
         '</b></td>' +
         '<td class="slug-cell" dir="ltr">' +
@@ -308,7 +331,7 @@ function renderSubscriptionRows() {
         localDate(updated) +
         '</time></td>' +
         '<td class="action-cell"><div class="row-tools">' +
-        '<button data-sub="copy" aria-label="复制链接或下载配置，' +
+        '<button class="row-main" data-sub="copy" aria-label="复制链接或下载配置，' +
         name +
         '" aria-expanded="false" aria-controls="sub-menu">复制链接' +
         icon('chevron-down', 15) +
@@ -321,7 +344,7 @@ function renderSubscriptionRows() {
         '<button data-sub="edit" ' +
         (busy ? 'disabled' : '') +
         '>编辑</button>' +
-        '<button data-sub="more" title="历史版本与移除订阅" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" aria-controls="sub-menu" aria-expanded="false" aria-label="' +
+        '<button class="row-icon" data-sub="more" title="历史版本与移除订阅" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" aria-controls="sub-menu" aria-expanded="false" aria-label="' +
         name +
         ' 更多操作">' +
         icon('ellipsis', 20) +
@@ -526,6 +549,18 @@ async function exportLink(slug, kind) {
     if (active()) showToast(kind === 'download' ? '下载失败，请稍后重试' : '获取链接失败，请稍后重试');
   }
 }
+// Starting or finishing an operation only changes two controls. Preserve
+// unrelated rows, selection and focus until the provider data actually changes.
+function setRowBusy(slug, busy) {
+  const row = document.querySelector('[data-provider-slug="' + CSS.escape(slug) + '"]');
+  if (!row) return;
+  const update = row.querySelector('[data-sub="update"]');
+  const edit = row.querySelector('[data-sub="edit"]');
+  if (busy && (document.activeElement === update || document.activeElement === edit))
+    row.querySelector('[data-sub="copy"]').focus({ preventScroll: true });
+  update.disabled = edit.disabled = busy;
+  update.textContent = updateLabel(cachedProviders.find(p => p.slug === slug), busy);
+}
 async function runUpdate(prefix, slug, name, url, userAgent, fetchMode) {
   if (pending.has(slug)) return showToast('此订阅正在更新，请稍候');
   const isAdd = prefix === 'update',
@@ -548,7 +583,7 @@ async function runUpdate(prefix, slug, name, url, userAgent, fetchMode) {
   const id = startUpdate(slug, name, fetchMode);
   if (button) button.disabled = true;
   if (status) showStatus(status, true, '正在获取并校验订阅，请稍候…');
-  renderSubscriptionRows();
+  setRowBusy(slug, true);
   try {
     const res = await publishSubscription(prefix, slug, name, url, userAgent, fetchMode);
     if (!loggedIn || generation !== sessionGeneration) return;
@@ -581,7 +616,7 @@ async function runUpdate(prefix, slug, name, url, userAgent, fetchMode) {
     if (button) button.disabled = false;
     if (loggedIn && generation === sessionGeneration) {
       pending.delete(slug);
-      renderSubscriptionRows();
+      setRowBusy(slug, false);
     }
   }
 }
@@ -657,7 +692,7 @@ function findItems() {
           kind +
           '" data-found="' +
           esc(x.slug) +
-          '"><b>' +
+          '"><span class="tile">' + icon(kind === 'list' ? 'folder' : 'key', 17) + '</span><b>' +
           esc(x.name || x.slug) +
           '</b><small>' +
           esc(x.slug) +

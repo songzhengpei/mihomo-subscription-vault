@@ -69,7 +69,7 @@ export default {
 
       // Admin page
       if (path === "/admin" && request.method === "GET") {
-        return handleAdmin();
+        return handleAdmin(await hasValidAdminSession(request, env));
       }
 
       // Provider download: GET/HEAD /provider/:slug/:downloadToken

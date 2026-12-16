@@ -1,4 +1,5 @@
 import { svg } from "./icons.ts";
+import { sheetHeading } from "./workspace.ts";
 
 export const libraryHtml = `
     <div id="tab-llm" class="tab-content">
@@ -7,17 +8,17 @@ export const libraryHtml = `
         <div id="llm-status" class="status-msg" role="status" aria-live="polite"></div>
         <div id="llm-keys-list"></div>
       </div>
-      <footer><button onclick="loadLlmKeys()">${svg("refresh-cw", 14)}刷新列表</button></footer>
+      <footer><span id="llm-count" aria-live="polite"></span><button id="llm-refresh" onclick="loadLlmKeys()">${svg("refresh-cw", 14)}刷新列表</button></footer>
       <div id="llm-add-panel" class="modal-overlay">
         <form class="modal" role="dialog" aria-modal="true" aria-labelledby="llm-add-title" onsubmit="event.preventDefault(); submitLlmAdd(this)">
-          <div class="sheet-heading"><h3 id="llm-add-title">添加大模型密钥</h3><button type="button" class="icon-btn brief" aria-label="关闭" onclick="closeLlmAdd()">${svg("x")}</button></div>
+          ${sheetHeading("添加大模型密钥", "key", "llm-add-title")}
           <div class="sheet-body">
             <div class="form-group">
               <label for="llm-add-name">名称</label>
               <input id="llm-add-name" required maxlength="64" placeholder="例如 DeepSeek 工作账号" autocomplete="off">
             </div>
             <div class="form-group">
-              <label for="llm-add-slug">唯一标识</label>
+              <label for="llm-add-slug">固定标识</label>
               <input id="llm-add-slug" required maxlength="63" autocapitalize="none" spellcheck="false" autocomplete="off" placeholder="deepseek-work" pattern="[a-z0-9]([a-z0-9\\-]*[a-z0-9])?" aria-describedby="llm-slug-help">
               <p class="lib-hint" id="llm-slug-help">使用小写字母、数字或中间的短横线。保存后不可修改。</p>
             </div>
@@ -26,10 +27,10 @@ export const libraryHtml = `
               <input id="llm-add-key" required type="password" minlength="8" maxlength="512" autocomplete="new-password" placeholder="粘贴完整密钥">
             </div>
             <div id="llm-add-status" class="status-msg" role="status" aria-live="polite"></div>
-            <div class="lib-form-actions">
-              <button class="btn btn-outline" type="button" onclick="closeLlmAdd()">取消</button>
-              <button class="btn btn-primary" type="submit">保存并添加</button>
-            </div>
+          </div>
+          <div class="modal-actions">
+            <button class="btn btn-outline" type="button" onclick="closeLlmAdd()">取消</button>
+            <button class="btn btn-primary" type="submit">保存并添加</button>
           </div>
         </form>
       </div>
@@ -46,7 +47,7 @@ export const libraryHtml = `
               <option value="past">历史版本</option>
             </select>
           </div>
-          <button class="btn btn-outline lib-refresh" aria-label="刷新历史版本" title="刷新历史版本" onclick="loadHistory()">${svg("refresh-cw", 17)}</button>
+          <button class="btn btn-outline btn-icon" aria-label="刷新历史版本" title="刷新历史版本" onclick="loadHistory()">${svg("refresh-cw", 17)}</button>
         </div>
         <div id="history-status" class="status-msg" role="status"></div>
         <div id="history-list"></div>
@@ -58,23 +59,24 @@ export const libraryHtml = `
       <div class="backup-grid">
         <div class="card backup-col">
           <div class="lib-heading">
-            <div><h2 class="card-title">本地备份</h2><p class="lib-hint">与 SlClash 互导订阅 ZIP</p></div>
+            <span class="tile">${svg("archive", 22)}</span>
+            <div><h2 class="card-title">本地备份</h2><p class="lib-hint">通过 ZIP 与 SlClash 互导订阅</p></div>
           </div>
           <section class="lib-sync">
             <h3>从云端导出</h3>
-            <p class="lib-hint">将全部订阅和版本依赖打包，下载到这台设备。</p>
+            <p class="lib-hint">下载全部订阅及版本依赖，保存在这台设备上。</p>
             <div class="backup-actions"><button class="btn btn-primary" onclick="doUnifiedExport()">${svg("download", 17)}下载订阅 ZIP</button></div>
             <div id="unified-export-status" class="status-msg" role="status" aria-live="polite"></div>
           </section>
           <section class="lib-sync">
             <h3>从本地导入</h3>
-            <p class="lib-hint">选一个 ZIP 校验后写入云端，会创建可回滚的新版本。</p>
+            <p class="lib-hint">校验 ZIP 后写入云端，生成可回滚的新版本。</p>
             <div class="lib-drop">
               <input id="import-file" class="file-input-hidden" type="file" accept=".zip,application/zip">
               <label id="import-drop" class="file-drop" for="import-file">
                 ${svg("upload", 21)}
                 <span id="import-file-name">选择 ZIP 文件</span>
-                <small>或拖放到这里，最大 20 MiB</small>
+                <small><span class="drop-hint">或拖放到这里，</span>最大 20 MiB</small>
               </label>
             </div>
             <div class="backup-actions"><button id="import-button" class="btn btn-primary" onclick="doUnifiedImport()" disabled>验证并导入</button></div>
@@ -83,15 +85,16 @@ export const libraryHtml = `
         </div>
         <div class="card backup-col">
           <div class="lib-heading">
+            <span class="tile tone-2">${svg("cloud", 23)}</span>
             <div><h2 class="card-title">WebDAV 同步</h2><p class="lib-hint">连接自己的远程存储</p></div>
           </div>
           <div class="lib-sync">
             <div class="form-grid webdav-fields">
-              <div class="form-group">
+              <div class="form-group full">
                 <label for="webdav-url">WebDAV 地址</label>
                 <input id="webdav-url" type="url" autocapitalize="none" spellcheck="false" placeholder="https://dav.example.com/dav/">
               </div>
-              <div class="form-group">
+              <div class="form-group full">
                 <label for="webdav-remote-path">远程路径</label>
                 <input id="webdav-remote-path" autocapitalize="none" spellcheck="false" placeholder="/mihomo-vault/通用-backup-v1.zip" value="/clash-verge-rev-backup/worker-backup.zip">
               </div>
@@ -104,11 +107,12 @@ export const libraryHtml = `
                 <input id="webdav-password" type="password" autocomplete="new-password" placeholder="应用专用密码">
               </div>
             </div>
-            <p class="lib-hint">修改后先保存。测试、推送和恢复都使用已保存的配置。</p>
+            <p class="lib-hint">测试、推送和恢复使用已保存的配置。修改后请先保存。</p>
             <div class="webdav-actions">
               <button class="btn btn-primary" onclick="saveWebDAVConfig()">保存配置</button>
               <button class="btn btn-outline" onclick="testWebDAV()">测试连接</button>
             </div>
+            <div id="webdav-config-status" class="status-msg" role="status" aria-live="polite"></div>
           </div>
           <section class="lib-sync">
             <h3>远程备份</h3>
@@ -123,9 +127,8 @@ export const libraryHtml = `
       </div>
       <div id="backup-picker-modal" class="modal-overlay">
         <div class="modal" role="dialog" aria-modal="true" aria-labelledby="backup-picker-title">
-          <h3 id="backup-picker-title">选择要恢复的备份</h3>
-          <div id="backup-picker-list"></div>
-          <div class="lib-form-actions"><button class="btn btn-outline" onclick="closeBackupPicker()">取消</button></div>
+          ${sheetHeading("选择要恢复的备份", "archive", "backup-picker-title")}
+          <div class="sheet-body"><div id="backup-picker-list"></div></div>
         </div>
       </div>
     </div>
@@ -207,9 +210,9 @@ export const libraryScript = String.raw`
         esc(JSON.stringify(v, null, 2)) + '</pre></details>';
     }
 
-    function libraryIconButton(action, symbol, label, subject) {
-      return '<button class="lib-icon-btn' + (action === 'delete' ? ' lib-delete' : '') + '" data-lib-action="' + action +
-        '" title="' + label + '" aria-label="' + esc(label + ' ' + subject) + '">' + icon(symbol,17) + '</button>';
+    function deleteButton(label, subject) {
+      return '<button class="row-icon row-danger" data-lib-action="delete" title="' + label +
+        '" aria-label="' + esc(label + ' ' + subject) + '">' + icon('trash-2',17) + '</button>';
     }
 
     function renderHistory(entries, slug) {
@@ -230,12 +233,14 @@ export const libraryScript = String.raw`
         html += '<div><strong>' + esc(e.name || e.slug) + (v.isCurrent ? '<span class="lib-current">当前</span>' : '') + '</strong>';
         html += '<small>' + esc(e.slug) + (v.sourceHost ? ' · ' + esc(v.sourceHost === 'manual' ? '手动上传' : v.sourceHost) : '') + '</small></div>';
         html += '<div class="lib-date">' + libraryDate(v.createdAt) + '</div>';
-        html += '<div class="lib-size">' + esc(v.nodeCount ?? '—') + ' 个<small>' + (v.contentLength / 1024).toFixed(1) + ' KB</small></div>';
-        html += '<div class="lib-actions">';
-        html += '<button class="btn btn-outline btn-sm" title="下载完整配置" data-lib-action="download">下载配置</button>';
-        if (!v.isCurrent) html += '<button class="btn btn-outline btn-sm" data-lib-action="rollback">回滚</button>';
-        html += libraryIconButton('details','file-text','版本详情',subject);
-        if (!v.isCurrent) html += libraryIconButton('delete','trash-2','删除版本',subject);
+        html += '<div class="lib-size">' + esc(v.nodeCount ?? '—') + ' 个节点<small>' + (v.contentLength / 1024).toFixed(1) + ' KB</small></div>';
+        html += '<div class="row-tools' + (v.isCurrent ? ' row-pair' : '') + '">';
+        html += '<button class="row-main" title="下载完整配置" data-lib-action="download">下载配置</button>';
+        html += '<button data-lib-action="details" aria-label="版本详情 ' + esc(subject) + '">详情</button>';
+        if (!v.isCurrent) {
+          html += '<button data-lib-action="rollback">回滚</button>';
+          html += deleteButton('删除版本',subject);
+        }
         html += '</div></div>';
       }
       el.innerHTML = html;
@@ -268,21 +273,22 @@ export const libraryScript = String.raw`
 
     function renderLlmKeys(keys) {
       const el = document.getElementById('llm-keys-list');
+      document.getElementById('llm-count').textContent = '共 ' + keys.length + ' 个密钥';
       if (!keys.length) {
-        el.innerHTML = '<div class="empty">还没有密钥，点击「添加密钥」保存第一条。</div>';
+        el.innerHTML = '<div class="empty"><span class="tile">' + icon('key', 22) + '</span><strong>还没有密钥</strong>点击「添加密钥」保存第一条。</div>';
         return;
       }
       let html = '<div class="lib-row lib-key lib-head" aria-hidden="true"><span>名称与标识</span><span>密钥</span><span>更新时间</span><span>操作</span></div>';
       for (const item of keys) {
         html += '<div class="lib-row lib-key" data-llm-slug="' + esc(item.slug) + '">';
-        html += '<div class="lib-name"><div><strong>' + esc(item.name || item.slug) + '</strong><small class="mono">' + esc(item.slug) + '</small></div></div>';
+        html += '<div class="lib-name"><span class="tile">' + icon('key', 20) + '</span><div><strong>' + esc(item.name || item.slug) + '</strong><small class="mono">' + esc(item.slug) + '</small></div></div>';
         html += '<span class="mono lib-mask">' + maskedLlmHint(item) + '</span>';
         html += '<div class="lib-date">' + libraryDate(item.updatedAt) + '</div>';
         const disabled = item.secretPresent ? '' : ' disabled';
-        html += '<div class="lib-actions"><button class="btn btn-outline btn-sm" data-lib-action="copy"' + disabled + '>复制</button>';
-        html += '<button class="btn btn-outline btn-sm" data-lib-action="view"' + disabled + '>查看</button>';
-        html += '<button class="btn btn-outline btn-sm" data-lib-action="edit">编辑</button>';
-        html += libraryIconButton('delete','trash-2','删除密钥',item.name || item.slug);
+        html += '<div class="row-tools"><button class="row-main" data-lib-action="copy"' + disabled + '>' + icon('copy', 15) + '复制密钥</button>';
+        html += '<button data-lib-action="view"' + disabled + '>查看</button>';
+        html += '<button data-lib-action="edit">编辑</button>';
+        html += deleteButton('删除密钥',item.name || item.slug);
         html += '</div></div>';
       }
       el.innerHTML = html;

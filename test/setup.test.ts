@@ -206,6 +206,22 @@ describe("first-run setup", () => {
     );
     expect(setup.status).toBe(201);
 
+    const visit = (cookie: string) =>
+      worker.fetch(
+        new Request("https://vault.example/admin", {
+          headers: { Cookie: cookie },
+        }),
+        env,
+        executionContext,
+      );
+    for (const cookie of ["", "__Host-msv_admin_session=payload.invalid"]) {
+      const response = await visit(cookie);
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+      const html = await response.text();
+      expect(html).toContain('id="auth-form"');
+      expect(html).not.toContain('id="main-screen"');
+    }
+
     const login = await worker.fetch(
       new Request("https://vault.example/api/auth/login", {
         method: "POST",
@@ -225,5 +241,8 @@ describe("first-run setup", () => {
     expect(login.headers.get("Set-Cookie")).toContain(
       "__Host-msv_admin_session=",
     );
+    const admin = await visit(login.headers.get("Set-Cookie")!.split(";")[0]!);
+    expect(admin.headers.get("Cache-Control")).toBe("no-store");
+    expect(await admin.text()).toContain('id="main-screen"');
   });
 });

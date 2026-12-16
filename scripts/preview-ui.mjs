@@ -41,7 +41,7 @@ const keep = args.includes("--keep");
 const probe = args.includes("--probe");
 
 /** Stubbed API payloads. Kept close to the shapes the routes actually return. */
-function installPreview(zip) {
+function installPreview(zip, startOnLogin) {
   let providers = [
     {
       slug: "main",
@@ -145,7 +145,8 @@ function installPreview(zip) {
     },
   ];
 
-  let signedIn = !/[?&]tab=login(?:&|$)/.test(location.search);
+  const requestedTab = new URLSearchParams(location.search).get("tab");
+  let signedIn = requestedTab ? requestedTab !== "login" : !startOnLogin;
   let seq = 0;
   const versions = new Map();
   const secrets = new Map(
@@ -300,9 +301,8 @@ function installPreview(zip) {
     });
   }
   const activities = [];
-  function logUpdate(slug, started, data) {
+  function logUpdate(slug, started, data, done = Date.now()) {
     const id = (++seq).toString(16).padStart(16, "0");
-    const done = Date.now();
     const mode = data?.fetchMethod || "direct";
     const elapsed = Math.max(0, done - started);
     const fetch = Math.max(0, elapsed - (data ? 50 : 0));
@@ -351,6 +351,28 @@ function installPreview(zip) {
           400,
         );
   }
+  // Show persisted results without creating live notices or contacting an upstream.
+  for (const p of providers.slice().reverse()) {
+    const done = Date.parse(p.latestVersion.updatedAt);
+    logUpdate(
+      p.slug,
+      done - (p.sourceUrl ? 1620 : 280),
+      {
+        versionId: p.latestVersion.versionId,
+        nodeCount: p.nodeCount,
+        fetchMethod: p.sourceUrl ? p.fetchMode || "direct" : "upload",
+        isNew: p.slug !== "jp",
+        mainConfigSync:
+          p.slug === "main"
+            ? { status: "updated" }
+            : p.slug === "backup"
+              ? { status: "failed", message: "专用 DNS 验证未通过" }
+              : undefined,
+      },
+      done,
+    );
+  }
+  logUpdate("hk", Date.now() - 600900, null, Date.now() - 600000);
   // No real fetch fallback, including for fixed links and unrecognized requests.
   window.fetch = async function (input, options = {}) {
     const u = new URL(
@@ -362,7 +384,6 @@ function installPreview(zip) {
     const method = options.method || "GET";
     const body =
       typeof options.body === "string" ? JSON.parse(options.body) : {};
-    if (path === "/api/auth/session") return ok({ authenticated: signedIn });
     if (path === "/api/auth/logout") {
       signedIn = false;
       return ok({});
@@ -707,6 +728,7 @@ function installPreview(zip) {
       document.body.appendChild(pre);
     }, 900);
   }
+  return signedIn;
 }
 
 function findChrome() {
@@ -744,8 +766,12 @@ async function buildHtml() {
   });
   const { getAdminHtml } = await import(pathToFileURL(modulePath).href);
 
+  // In production the Worker chooses the initial screen from the session cookie.
+  const admin = getAdminHtml().replace(
+    "queueMicrotask(openWorkspace);",
+    "queueMicrotask(previewSignedIn ? openWorkspace : showAuthScreen);",
+  );
   // Embed the same icon for the self-contained, offline preview.
-  const admin = getAdminHtml();
   const mark = admin.match(
     /<svg [^>]*class="brand-mark"[^>]*>[\s\S]*?<\/svg>/,
   )?.[0];
@@ -765,9 +791,11 @@ async function buildHtml() {
   });
   const fixture =
     zip.outputFiles[0].text +
-    ";(" +
+    ";const previewSignedIn = (" +
     installPreview.toString() +
-    ")(previewZip);";
+    ")(previewZip," +
+    (tab === "login") +
+    ");";
   const charset = '<meta charset="UTF-8">';
   const head = html.indexOf(charset);
   if (head < 0) throw new Error("admin html has no UTF-8 declaration");

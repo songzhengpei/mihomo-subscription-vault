@@ -1,7 +1,8 @@
 import { getAdminHtml } from "../ui/admin-html.ts";
+import { getLoginHtml } from "../ui/login.ts";
 
-export function handleAdmin(): Response {
-  return new Response(getAdminHtml(), {
+export function handleAdmin(authenticated: boolean): Response {
+  return new Response(authenticated ? getAdminHtml() : getLoginHtml(), {
     status: 200,
     headers: {
       "Content-Type": "text/html; charset=utf-8",

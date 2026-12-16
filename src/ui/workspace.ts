@@ -14,8 +14,14 @@ function tab(
   label: string,
   short = label,
 ) {
+  const glyph = {
+    list: "list",
+    llm: "key",
+    backup: "archive",
+    activity: "activity",
+  }[key];
   return `<button class="tab" data-tab="${key}" aria-label="${label}">
-    <span>${label}</span><span class="brief">${short}</span>
+    ${svg(glyph)}<span>${label}</span><span class="brief">${short}</span>
     ${key === "activity" ? "<small data-activity-count hidden></small>" : ""}
   </button>`;
 }
@@ -62,32 +68,45 @@ export const subscriptions = `
   </footer>
 </section>`;
 
+export function sheetHeading(
+  title: string,
+  glyph: string,
+  id = "",
+  native = false,
+) {
+  const label = id ? ` id="${id}"` : "";
+  const close = native
+    ? 'type="submit" value="dismiss"'
+    : 'onclick="dismissModal()" type="button"';
+  return `<div class="sheet-heading"><span class="tile">${svg(glyph, 20)}</span><h3${label}>${title}</h3><button class="icon-btn" aria-label="关闭" ${close}>${svg("x")}</button></div>`;
+}
+
 export const utilityDialogs = `
 <div id="find-modal" class="modal-overlay">
   <div class="modal">
-    <div class="sheet-heading">
-      <h3>搜索</h3>
-      <button onclick="dismissModal()" aria-label="关闭搜索" class="icon-btn">${svg("x")}</button>
+    ${sheetHeading("搜索", "search")}
+    <div class="sheet-body">
+      <input placeholder="搜索订阅或 API 密钥的名称、标识" aria-label="搜索订阅或 API 密钥" id="find-value" type="search" autocomplete="off" oninput="findItems()">
+      <div id="find-results"></div>
     </div>
-    <input placeholder="搜索订阅或 API 密钥的名称、标识" aria-label="搜索订阅或 API 密钥" id="find-value" type="search" autocomplete="off" oninput="findItems()">
-    <div id="find-results"></div>
   </div>
 </div>
 <div id="manual-copy" class="modal-overlay">
   <div class="modal modal-sm">
-    <h3>手动复制链接</h3>
-    <p class="sync-hint">浏览器无法写入剪贴板，请复制下方链接。</p>
-    <textarea id="copy-text" aria-label="待复制的链接" rows="4" readonly></textarea>
+    ${sheetHeading("手动复制链接", "copy")}
+    <div class="sheet-body">
+      <p class="sync-hint">浏览器无法写入剪贴板，请复制下方链接。</p>
+      <textarea id="copy-text" aria-label="待复制的链接" rows="4" readonly></textarea>
+    </div>
     <div class="modal-actions">
-      <button class="btn btn-outline" onclick="dismissModal()">关闭</button>
       <button class="btn btn-primary" onclick="document.getElementById('copy-text').select()">全选链接</button>
     </div>
   </div>
 </div>
 <dialog id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-body">
   <form method="dialog">
-    <h3 id="confirm-title"></h3>
-    <p id="confirm-body"></p>
+    ${sheetHeading("", "circle-alert", "confirm-title", true)}
+    <p class="sheet-body" id="confirm-body"></p>
     <div class="modal-actions">
       <button value="cancel" class="btn btn-outline" autofocus>取消</button>
       <button id="confirm-ok" value="ok" class="btn btn-primary">确认</button>

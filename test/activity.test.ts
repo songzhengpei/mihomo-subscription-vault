@@ -7,6 +7,7 @@ function activityPage(...slugs: string[]) {
   let now = 1_000_000;
   const element = () => ({
     hidden: false,
+    addEventListener: vi.fn(),
     disabled: false,
     value: "all",
     innerHTML: "",
@@ -109,6 +110,18 @@ function activityPage(...slugs: string[]) {
     restoreFocus,
     advance: (ms: number) => (now += ms),
     list: () => get("activity-list").innerHTML,
+    expand(index = 0) {
+      const list = get("activity-list");
+      const id = Array.from(
+        list.innerHTML.matchAll(/id="(activity-item-\d+)"/g),
+      )[index]![1];
+      const body = element();
+      const [event, listener, capture] = list.addEventListener.mock.calls[0]!;
+      expect(event).toBe("toggle");
+      expect(capture).toBe(true);
+      listener({ target: { id, open: true, querySelector: () => body } });
+      return body.innerHTML;
+    },
     live: () => get("activity-live").textContent,
     notice: (slug = slugs[0]!) => feedback.get(slug)!.innerHTML,
   };
@@ -120,6 +133,8 @@ describe("subscription update activity", () => {
     const id = page.startUpdate("main", "主订阅");
     expect(page.notice()).toContain("正在更新");
     expect(page.live()).toContain("主订阅 正在更新");
+    expect(page.list()).toBe("");
+    page.renderActivity();
     expect(page.get("activity-clear").disabled).toBe(true);
     page.finishUpdate(id, {
       ok: true,
@@ -137,6 +152,9 @@ describe("subscription update activity", () => {
     expect(page.live()).toContain("主订阅 已完成");
     expect(page.notice()).toContain("更新完成");
     expect(page.list()).toContain("主订阅");
+    expect(page.list()).not.toContain("<dl>");
+    expect(page.notice()).not.toContain("<dl>");
+    page.toggleDetail(id);
     for (const field of [
       "已发布新版本",
       "主配置已同步",
@@ -149,7 +167,9 @@ describe("subscription update activity", () => {
     }
     page.hideResult(id);
     expect(page.notice()).toBe("");
-    expect(page.list()).toContain("20261215T123411Z-aabbccdd-123456789abcdef0");
+    expect(page.expand()).toContain(
+      "20261215T123411Z-aabbccdd-123456789abcdef0",
+    );
     expect(page.badge.hidden).toBe(true);
     expect(page.clearTimer).toHaveBeenCalledWith(7);
   });
@@ -157,6 +177,7 @@ describe("subscription update activity", () => {
   it("distinguishes file updates, unchanged content and partial commits", () => {
     const page = activityPage("one", "imm");
     const id = page.startUpdate("one", "机场", "upload");
+    page.toggleDetail(id);
     expect(page.notice()).toContain("文件上传");
     page.advance(480);
     page.finishUpdate(id, {
@@ -171,7 +192,8 @@ describe("subscription update activity", () => {
     expect(page.notice()).toContain("主配置无需变更");
     expect(page.notice()).toContain("0 个节点");
     expect(page.notice()).toContain("480 毫秒");
-    page.finishUpdate(page.startUpdate("imm", "Imm"), {
+    const imm = page.startUpdate("imm", "Imm");
+    page.finishUpdate(imm, {
       ok: true,
       data: {
         settingsSaved: false,
@@ -180,6 +202,7 @@ describe("subscription update activity", () => {
     });
     expect(page.notice("imm")).toContain("部分成功");
     expect(page.notice("imm")).toContain("来源设置未保存");
+    page.toggleDetail(imm);
     expect(page.notice("imm")).toContain("DNS 验证失败");
     page.get("activity-filter").value = "partial";
     page.renderActivity();
@@ -208,6 +231,7 @@ describe("subscription update activity", () => {
     expect(page.live()).toContain("Second 更新失败 上游返回 HTTP 403");
     expect(page.badge.textContent).toBe("2");
     expect(page.clearTimer).not.toHaveBeenCalled();
+    page.goTab("activity");
     page.confirm.mockReturnValueOnce(false);
     await page.clearActivity();
     expect(page.list()).toContain("Second");
@@ -234,6 +258,7 @@ describe("subscription update activity", () => {
           "<script> https://host.test/path?token=sensitive token=anotherSecret",
       },
     });
+    page.goTab("activity");
     expect(page.list()).toContain("&lt;img&gt;");
     expect(page.list() + page.notice()).not.toMatch(
       /<script>|host\.test|sensitive|anotherSecret/,
@@ -271,6 +296,7 @@ describe("subscription update activity", () => {
     page.renderActivityNotice();
     expect(page.notice("a")).toBe("");
     expect(page.notice("b")).toBe(secondMarkup);
+    page.goTab("activity");
     expect(page.list()).toContain("First");
     expect(page.list()).toContain("上游超时");
   });
@@ -284,6 +310,8 @@ describe("subscription update activity", () => {
         data: {},
       });
     }
+    expect(page.list()).toBe("");
+    page.goTab("activity");
     expect(page.get("activity-total").textContent).toBe("101 条");
     expect(page.list()).not.toContain("Result-0<");
     expect(page.notice()).toContain("正在更新");
@@ -395,6 +423,7 @@ describe("saved activity", () => {
     expect(page.notice()).toContain("2 个节点");
     page.get("activity-filter").value = "partial";
     page.renderActivity();
+    const detail = page.expand();
     for (const value of [
       "0 个节点",
       "内容未变化",
@@ -405,7 +434,7 @@ describe("saved activity", () => {
       "v1",
       "DNS 超时",
     ]) {
-      expect(page.list()).toContain(value);
+      expect(detail).toContain(value);
     }
   });
 
@@ -434,7 +463,7 @@ describe("saved activity", () => {
       ],
     });
     await page.loadActivity();
-    expect(page.list()).not.toMatch(
+    expect(page.list() + page.expand()).not.toMatch(
       /example\.invalid|abcd|short|credential|private-id|hiddenValue|<img>|broken/,
     );
     expect(page.list()).toContain("&lt;img&gt; HTTP 403");
@@ -476,6 +505,7 @@ describe("saved activity", () => {
       ])
         expect(text).toContain(label);
     };
+    page.toggleDetail(local);
     check(page.notice("main"));
     page.logout();
     page.login();
@@ -486,7 +516,7 @@ describe("saved activity", () => {
       ],
     });
     await page.loadActivity();
-    check(page.list());
+    check(page.expand());
   });
 
   it("ignores superseded loads and responses arriving after logout", async () => {

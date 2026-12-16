@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { getAdminHtml } from "../src/ui/admin-html.ts";
+import { getLoginHtml } from "../src/ui/login.ts";
 import { workspaceScript } from "../src/ui/workspace-client.ts";
 
 describe("admin unified import UI", () => {
@@ -106,12 +107,46 @@ describe("admin unified import UI", () => {
   it("updates provider views without replacing them with a loading screen", () => {
     const html = getAdminHtml();
 
-    expect(html).toContain("queueMicrotask(() => checkSession())");
+    expect(html).toContain("queueMicrotask(openWorkspace)");
     expect(html).toContain("renderProviders(cachedProviders.filter");
     expect(html).toContain("loadProviders({ silent: true })");
     expect(html).toContain("name === 'list' && !providersLoaded");
     expect(html).toContain("name === 'history' && !historyLoaded");
     expect(html).toContain("name === 'backup' && !webdavLoaded");
+  });
+
+  it("keeps refreshed source data without rebuilding unchanged subscription rows", () => {
+    const render = vi.fn();
+    const code = workspaceScript.slice(
+      workspaceScript.indexOf("let renderedDay"),
+      workspaceScript.indexOf("function localDate"),
+    );
+    const page = new Function(
+      "renderSubscriptionRows",
+      "populateSlugDropdowns",
+      "let cachedProviders = [];" +
+        code +
+        ";return {renderProviders, current:()=>cachedProviders}",
+    )(render, vi.fn());
+    const provider = {
+      slug: "main",
+      name: "主订阅",
+      nodeCount: 42,
+      sourceUrl: "https://example.com/old",
+      latestVersion: { updatedAt: "2026-12-01T00:00:00Z" },
+    };
+    page.renderProviders([provider]);
+    const refreshed = { ...provider, sourceUrl: "https://example.com/new" };
+    page.renderProviders([refreshed]);
+    expect(render).toHaveBeenCalledOnce();
+    expect(page.current()[0]).toBe(refreshed);
+
+    page.renderProviders([{ ...refreshed, sourceUrl: "" }]);
+    page.renderProviders([{ ...refreshed, sourceUrl: "", nodeCount: 43 }]);
+    page.renderProviders([refreshed, { ...provider, slug: "secondary" }]);
+    page.renderProviders([...page.current()].reverse());
+    page.renderProviders([]);
+    expect(render).toHaveBeenCalledTimes(6);
   });
 
   it("uses username and password with a short server-side session", () => {
@@ -120,7 +155,7 @@ describe("admin unified import UI", () => {
     expect(html).toContain('autocomplete="username"');
     expect(html).toContain('autocomplete="current-password"');
     expect(html).toContain("/api/auth/login");
-    expect(html).toContain("/api/auth/session");
+    expect(html).not.toContain("/api/auth/session");
     expect(html).toContain("/api/auth/logout");
     expect(html).toContain("显示密码");
     expect(html).toContain("收藏馆</span></h1>");
@@ -307,13 +342,22 @@ describe("admin unified import UI", () => {
     expect(html).toContain("e.shiftKey");
   });
 
-  it("keeps the heading and close button outside the scroll area of both add forms", () => {
-    const html = getAdminHtml();
+  it("keeps every sheet's close control above its scrollable content", () => {
+    const html = getAdminHtml().split("<script>")[0]!;
     for (const [panel, field] of [
       ["add-subscription-section", "update-name"],
+      ["edit-modal", "edit-name"],
       ["llm-add-panel", "llm-add-name"],
+      ["llm-modal", "llm-name"],
+      ["llm-view-modal", "llm-view-secret"],
+      ["manual-copy", "copy-text"],
+      ["find-modal", "find-value"],
+      ["backup-picker-modal", "backup-picker-list"],
+      ["meta-modal", "meta-content"],
     ] as const) {
-      const form = html.split('id="' + panel + '"')[1]!.split("</form>")[0]!;
+      const form = html
+        .split('id="' + panel + '"')[1]!
+        .split(/<div id="[^"]+" class="modal-overlay"/)[0]!;
       expect(form).toMatch(
         /class="sheet-heading">.*aria-label="关闭".*<\/div>\s*<div class="sheet-body">/,
       );
@@ -334,7 +378,8 @@ describe("admin unified import UI", () => {
     const viewport = new EventTarget();
     Object.assign(viewport, { height: 300, offsetTop: 24 });
     const frame: (() => void)[] = [];
-    const narrow = Object.assign(new EventTarget(), { matches: true });
+    // A landscape phone can be wider than the narrow layout breakpoint.
+    const touchScreen = Object.assign(new EventTarget(), { matches: false });
     let top = 350;
     const field = {
       matches: () => true,
@@ -353,7 +398,10 @@ describe("admin unified import UI", () => {
         selector === ".sheet-body" ? sheet : outer,
     };
     const browser = Object.assign(new EventTarget(), {
-      matchMedia: () => narrow,
+      matchMedia: (query: string) => {
+        touchScreen.matches = query.includes("(pointer: coarse)");
+        return touchScreen;
+      },
       visualViewport: viewport,
     });
     new Function("document", "window", "requestAnimationFrame", code)(
@@ -390,7 +438,7 @@ describe("admin unified import UI", () => {
       "--sheet-bottom",
       "0px",
     );
-    narrow.matches = false;
+    touchScreen.matches = false;
     sheet.scrollTop = 30;
     viewport.dispatchEvent(new Event("resize"));
     frame.shift()!();
@@ -564,7 +612,10 @@ describe("admin LLM credential UI", () => {
     expect(modal).toContain('class="modal-subtitle">API 密钥<');
     expect(modal).toContain('id="llm-view-secret"');
     expect(modal).toContain('onclick="copyLlmPlain()"');
-    expect(modal).toContain('onclick="closeLlmView()"');
+    expect(modal).toContain('aria-label="关闭" onclick="dismissModal()"');
+    expect(workspaceScript).toContain(
+      "panel.id === 'llm-view-modal') return closeLlmView()",
+    );
     // Compact popup, and exactly two actions.
     expect(modal).toContain('class="modal modal-sm"');
     expect(modal).not.toContain('id="llm-view-name"');
@@ -582,25 +633,30 @@ describe("admin LLM credential UI", () => {
     expect(html).not.toContain("copyLlmKey");
   });
 
-  it("verifies the session before revealing the shell, then loads secondary data on demand", () => {
+  it("ships a standalone login page without console code or a session round trip", () => {
+    const html = getLoginHtml();
+    expect(html).toContain('id="auth-form"');
+    expect(html).toContain('autocomplete="current-password"');
+    expect(html).toContain("/api/auth/login");
+    expect(html).toContain("location.reload()");
+    expect(html).not.toContain("/api/auth/session");
+    expect(html).not.toContain('id="main-screen"');
+    expect(html).not.toContain("/api/providers");
+    const script = html.split("<script>")[1]!.split("</script>")[0]!;
+    expect(() => new Function(script)).not.toThrow();
+  });
+
+  it("opens the verified console with secondary data loaded on demand", () => {
     const html = getAdminHtml();
-    const check = html.slice(
-      html.indexOf("async function checkSession"),
-      html.indexOf("async function doLogout"),
+    const open = html.slice(
+      html.indexOf("function openWorkspace"),
+      html.indexOf("function showAuthScreen"),
     );
-
-    // No flash of the admin layout on an unauthenticated visit: the session is
-    // checked first, so the login form stays up until it is confirmed.
-    expect(check.indexOf("await fetch('/api/auth/session'")).toBeLessThan(
-      check.indexOf("showMainScreen()"),
-    );
-    expect(check).toContain("showLoadingPlaceholders()");
-    expect(check).toContain("openInitialPage()");
-
-    // Keep credential metadata, history and WebDAV settings out of the default visit.
+    expect(open).toContain("showLoadingPlaceholders()");
+    expect(open).toContain("openInitialPage()");
     const all = html.slice(
       html.indexOf("function openInitialPage"),
-      html.indexOf("async function checkSession"),
+      html.indexOf("async function doLogout"),
     );
     expect(all).toContain("goTab(");
     expect(html).toMatch(

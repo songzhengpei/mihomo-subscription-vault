@@ -8,12 +8,18 @@ function createView() {
     {
       value: string;
       innerHTML: string;
+      textContent: string;
       addEventListener: ReturnType<typeof vi.fn>;
     }
   >();
   const getElementById = (id: string) => {
     if (!nodes.has(id))
-      nodes.set(id, { value: "", innerHTML: "", addEventListener: vi.fn() });
+      nodes.set(id, {
+        value: "",
+        innerHTML: "",
+        textContent: "",
+        addEventListener: vi.fn(),
+      });
     return nodes.get(id)!;
   };
   getElementById("history-type").value = "all";
@@ -104,10 +110,13 @@ describe("Credential, history and backup screens", () => {
     ];
     const rows = getElementById("llm-keys-list");
     renderLlmKeys(keys);
+    expect(getElementById("llm-count").textContent).toContain("1 个密钥");
     expect(rows.innerHTML).toContain("&lt;demo>");
     expect(rows.innerHTML).toContain("••••99ea");
     expect(rows.innerHTML).not.toContain("never-render-this");
-    expect(rows.innerHTML).toContain('data-lib-action="copy">复制</button>');
+    expect(rows.innerHTML).toContain(
+      'data-lib-action="copy">复制密钥</button>',
+    );
     expect(rows.innerHTML).toContain('data-lib-action="view">查看</button>');
     renderLlmKeys([{ ...keys[0], secretPresent: false }]);
     expect(rows.innerHTML).not.toContain("99ea");
@@ -116,6 +125,7 @@ describe("Credential, history and backup screens", () => {
     expect(rows.innerHTML).toContain('data-lib-action="edit">编辑</button>');
     expect(rows.innerHTML).toContain('data-lib-action="delete"');
     renderLlmKeys([]);
+    expect(getElementById("llm-count").textContent).toContain("0 个密钥");
     expect(rows.innerHTML).toContain("添加密钥");
     expect(rows.innerHTML).not.toContain("data-llm-slug=");
     for (const name of icons)
@@ -188,6 +198,7 @@ describe("Credential, history and backup screens", () => {
       "unified-export-status",
       "import-status",
       "webdav-status",
+      "webdav-config-status",
     ])
       expect(libraryHtml).toContain(
         `id="${id}" class="status-msg" role="status"`,
