@@ -86,18 +86,61 @@ function ask(title, message, label = '确认', danger = false) {
     d.addEventListener('close', () => resolve(d.returnValue === 'ok'), { once: true })
   );
 }
-let addRevision = 0;
 function openAdd() {
-  ++addRevision;
   byId('update-status').className = 'status-msg';
   byId('add-subscription-section').classList.add('show');
 }
 function closeAdd() {
-  ++addRevision;
   byId('add-subscription-section').classList.remove('show');
   byId('add-form').reset();
   changeSourceMode('update');
   changeUserAgentMode('update');
+}
+// A save can finish after more typing, or after the same item has been reopened.
+// Track only an opaque marker, never a copy of a URL or a credential.
+const modalSaves = new WeakMap();
+function trackModalSave(id) {
+  const panel = byId(id);
+  const marker = {};
+  modalSaves.set(panel, marker);
+  return () => panel.classList.contains('show') && modalSaves.get(panel) === marker;
+}
+function bindModalEvents(panel) {
+  // When a selection ends outside an input, the browser can target the click
+  // at the common ancestor of the press and release (the backdrop itself).
+  let down = null;
+  let released = false;
+  function resetPointer() {
+    down = null;
+    released = false;
+  }
+  panel.addEventListener('pointerdown', (e) => {
+    resetPointer();
+    if (e.isPrimary && e.button === 0 && e.target === panel) down = e.pointerId;
+  }, true);
+  panel.addEventListener('pointerup', (e) => {
+    // Touch may implicitly capture the pointer, so check the physical endpoint too.
+    released = down === e.pointerId && e.target === panel &&
+      document.elementFromPoint(e.clientX, e.clientY) === panel;
+  }, true);
+  panel.addEventListener('pointercancel', resetPointer, true);
+  panel.addEventListener('click', (e) => {
+    const outside = released && e.target === panel;
+    resetPointer();
+    if (outside) dismissModal(panel);
+  });
+  function invalidateSave() {
+    if (modalSaves.delete(panel)) panel.querySelector('.status-msg')?.classList.remove('show');
+  }
+  panel.addEventListener('input', invalidateSave);
+  panel.addEventListener('change', (e) => {
+    // Blur can commit a text edit made before the save was submitted.
+    if (e.target.matches('select,input[type=file]')) invalidateSave();
+  });
+  return () => {
+    resetPointer();
+    modalSaves.delete(panel);
+  };
 }
 function dismissModal(panel = document.querySelector('.modal-overlay.show')) {
   if (!panel) return;
@@ -162,8 +205,10 @@ document.querySelectorAll('.modal-overlay').forEach((panel) => {
   node.setAttribute('aria-modal', 'true');
   node.tabIndex = -1;
   node.addEventListener('focusin', () => sizeSheet(true));
+  const resetModal = bindModalEvents(panel);
   let previous;
   new MutationObserver(() => {
+    resetModal();
     if (panel.classList.contains('show')) {
       previous = document.activeElement;
       const target =
@@ -181,12 +226,9 @@ document.querySelectorAll('.modal-overlay').forEach((panel) => {
       sizeSheet(true);
     } else if (previous && previous.isConnected) previous.focus({ preventScroll: true });
   }).observe(panel, { attributes: true, attributeFilter: ['class'] });
-  panel.addEventListener('click', (e) => {
-    if (e.target === panel) dismissModal(panel);
-  });
 });
 document.addEventListener('keydown', (e) => {
-  if (byId('confirm-dialog').open) return;
+  if (e.isComposing || e.keyCode === 229 || e.defaultPrevented || byId('confirm-dialog').open) return;
   if (e.key === 'Escape') {
     if (!byId('sub-menu').hidden) {
       closeMenu(true);
@@ -556,7 +598,6 @@ async function runUpdate(prefix, slug, name, url, userAgent, fetchMode) {
   if (pending.has(slug)) return showToast('此订阅正在更新，请稍候');
   const isAdd = prefix === 'update',
     isQuick = prefix === 'quick';
-  const revision = addRevision;
   const status = byId(prefix + '-status'),
     button = byId(prefix + '-save');
   const generation = sessionGeneration;
@@ -564,12 +605,14 @@ async function runUpdate(prefix, slug, name, url, userAgent, fetchMode) {
     showStatus(status, false, '请选择非空的订阅文件');
     return;
   }
+  const current = isQuick ? null : trackModalSave(isAdd ? 'add-subscription-section' : 'edit-modal');
   if (
     isAdd &&
     cachedProviders.some((p) => p.slug === slug) &&
     !(await ask('标识已存在', '将更新同一条订阅并继续沿用已有固定链接。是否继续？', '继续更新'))
   )
     return;
+  if (current && !current()) return;
   pending.add(slug);
   const id = startUpdate(slug, name);
   if (button) button.disabled = true;
@@ -580,17 +623,16 @@ async function runUpdate(prefix, slug, name, url, userAgent, fetchMode) {
     if (!loggedIn || generation !== sessionGeneration) return;
     finishUpdate(id, res);
     if (!res.ok || !res.data) {
-      if (status && (isAdd ? revision === addRevision : editingSlug === slug))
+      if (status && current?.())
         showStatus(status, false, res.error?.code === 'UPDATE_FAILED'
           ? updateFailure(res.error.message) || '请检查历史版本后重试'
           : activityText(res.error?.message || '更新失败，请检查来源后重试'));
       return;
     }
-    if (isAdd) {
-      if (revision === addRevision) {
-        closeAdd();
-      }
-    } else if (!isQuick && editingSlug === slug) closeEditModal();
+    if (current?.()) {
+      if (isAdd) closeAdd();
+      else closeEditModal();
+    }
     const d = res.data;
     invalidateSecondaryViews();
     upsertProviderLocal({

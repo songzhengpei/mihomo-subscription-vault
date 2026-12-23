@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { getAdminHtml } from "../src/ui/admin-html.ts";
 import { getLoginHtml } from "../src/ui/login.ts";
 import { workspaceScript } from "../src/ui/workspace-client.ts";
+import { sortingScript } from "../src/ui/sorting.ts";
 
 describe("admin unified import UI", () => {
   it("emits syntactically valid inline JavaScript", () => {
@@ -228,7 +229,7 @@ describe("admin unified import UI", () => {
     // swipe still scrolls; the desktop drag handle stays as the visible grip.
     expect(html).toContain("TOUCH_HOLD_MS");
     expect(html).toContain('class="grip"');
-    expect(html).not.toContain("elementFromPoint");
+    expect(sortingScript).not.toContain("elementFromPoint");
     expect(html).toContain('class="register"');
   });
 

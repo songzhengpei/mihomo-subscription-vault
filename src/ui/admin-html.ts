@@ -209,6 +209,7 @@ export function getAdminHtml(): string {
       if(byId('confirm-dialog').open) byId('confirm-dialog').close();
       document.querySelectorAll('.modal-overlay.show').forEach(dismissModal);
       providersLoaded=historyLoaded=webdavLoaded=llmLoaded=false;
+      webdavEdits.clear();
       cachedProviders=[];llmKeys=[];cachedHistoryEntries=[];
       for(const id of ['providers-list','history-list','llm-keys-list','toast','meta-content','llm-status','webdav-status','import-status','history-slug'])byId(id).textContent='';
       for(const id of ['webdav-password','webdav-url','webdav-username','webdav-remote-path','llm-add-key','edit-url','find-value','import-file'])byId(id).value='';
@@ -417,13 +418,11 @@ export function getAdminHtml(): string {
           const input = document.getElementById(prefix + '-file');
           const file = input.files[0];
           if (!file || !file.size) return { ok: false, error: { message: '请选择非空的订阅文件' } };
-          const result = await api(base + '/upload', {
+          return await api(base + '/upload', {
             method: 'POST',
             headers: { 'Content-Type': 'application/octet-stream', 'X-Vault-Name': encodeURIComponent(name) },
             body: file,
           });
-          if (result.ok && input.files[0]===file) input.value = '';
-          return result;
         }
         return await api(base + '/update', {
           method: 'POST',
@@ -638,6 +637,15 @@ export function getAdminHtml(): string {
 
     // --- WebDAV sync ---
 
+    // Never replace text entered while a load/save was in flight. Only keep
+    // field IDs and revision numbers here, including for the password.
+    const webdavEdits = new Map();
+    let webdavRevision = 0;
+    document.querySelector('.webdav-fields').addEventListener('input', (event) => {
+      webdavEdits.set(event.target.id, ++webdavRevision);
+      byId('webdav-config-status').classList.remove('show');
+    });
+
     async function loadWebDAVConfig() {
       try {
         const generation=sessionGeneration;
@@ -649,16 +657,21 @@ export function getAdminHtml(): string {
           return;
         }
         if (res.ok && res.data) {
-          document.getElementById('webdav-url').value = res.data.url || '';
-          document.getElementById('webdav-username').value = res.data.username || '';
-          document.getElementById('webdav-password').value = res.data.password || '';
-          document.getElementById('webdav-remote-path').value = res.data.remotePath || '/mihomo-vault/通用-backup-v1.zip';
+          const populate = (id, value) => {
+            if (!webdavEdits.has(id)) byId(id).value = value;
+          };
+          populate('webdav-url', res.data.url || '');
+          populate('webdav-username', res.data.username || '');
+          populate('webdav-password', res.data.password || '');
+          populate('webdav-remote-path', res.data.remotePath || '/mihomo-vault/通用-backup-v1.zip');
         }
       } catch {}
     }
 
     async function saveWebDAVConfig() {
       const el = document.getElementById('webdav-config-status');
+      const generation = sessionGeneration;
+      const revision = webdavRevision;
       const config = {
         url: document.getElementById('webdav-url').value.trim(),
         username: document.getElementById('webdav-username').value.trim(),
@@ -671,13 +684,17 @@ export function getAdminHtml(): string {
       }
       try {
         const res = await api('/api/webdav/config', { method: 'POST', body: JSON.stringify(config) });
+        if (generation !== sessionGeneration) return;
         if (res.ok) {
-          byId('webdav-password').value='***';
-          showStatus(el, true, '配置已保存');
+          if ((webdavEdits.get('webdav-password') || 0) <= revision)
+            byId('webdav-password').value='***';
+          if (webdavRevision === revision) showStatus(el, true, '配置已保存');
         }
-        else showStatus(el, false, '保存失败: ' + (res.error?.message || res.error || '未知错误'));
+        else if (revision === webdavRevision)
+          showStatus(el, false, '保存失败: ' + (res.error?.message || res.error || '未知错误'));
       } catch (e) {
-        showStatus(el, false, '保存失败: ' + e.message);
+        if (generation === sessionGeneration && revision === webdavRevision)
+          showStatus(el, false, '保存失败: ' + e.message);
       }
     }
 
@@ -1019,6 +1036,7 @@ export function getAdminHtml(): string {
       // before showing anything is what made adding feel slow.
       const generation=sessionGeneration;
       const previous = llmKeys.filter((item) => item.slug === slug)[0] || null;
+      const current = trackModalSave('llm-add-panel');
       const optimistic = {
         slug: slug,
         name: name,
@@ -1038,18 +1056,16 @@ export function getAdminHtml(): string {
           // Roll the optimistic row back to whatever was there before.
           if (previous) upsertLlmKeyLocal(previous);
           else removeLlmKeyLocal(slug);
-          showStatus(status, false, result.error && result.error.message ? result.error.message : '保存失败');
+          if (current()) showStatus(status, false, result.error && result.error.message ? result.error.message : '保存失败');
           return;
         }
-        document.getElementById('llm-add-name').value = '';
-        document.getElementById('llm-add-slug').value = '';
-        document.getElementById('llm-add-key').value = '';
-        closeLlmAdd();setLlmStatus(true, '已添加：' + name);
+        if (current()) closeLlmAdd();
+        setLlmStatus(true, '已添加：' + name);
       } catch (error) {
         if(generation!==sessionGeneration)return;
         if (previous) upsertLlmKeyLocal(previous);
         else removeLlmKeyLocal(slug);
-        showStatus(status, false, error && error.message ? error.message : '保存失败');
+        if (current()) showStatus(status, false, error && error.message ? error.message : '保存失败');
       }
     }
 
@@ -1067,6 +1083,7 @@ export function getAdminHtml(): string {
       if(button.disabled)return;
       button.disabled=true;
       const editingSlug = llmEditingSlug;
+      const current = trackModalSave('llm-modal');
       const generation=sessionGeneration;
       try {
         const payload = { name: name };
@@ -1077,10 +1094,10 @@ export function getAdminHtml(): string {
         });
         if(generation!==sessionGeneration)return;
         if (!result.ok) {
-          showStatus(status, false, result.error && result.error.message ? result.error.message : '保存失败');
+          if (current()) showStatus(status, false, result.error && result.error.message ? result.error.message : '保存失败');
           return;
         }
-        if(llmEditingSlug===editingSlug)closeLlmModal();
+        if (current()) closeLlmModal();
         const entry = {
           slug: editingSlug,
           name: name,
@@ -1093,7 +1110,8 @@ export function getAdminHtml(): string {
         upsertLlmKeyLocal(entry);
         setLlmStatus(true, '已更新：' + name);
       } catch (error) {
-        showStatus(status, false, error && error.message ? error.message : '保存失败');
+        if (generation === sessionGeneration && current())
+          showStatus(status, false, error && error.message ? error.message : '保存失败');
       } finally {
         button.disabled=false;
       }
