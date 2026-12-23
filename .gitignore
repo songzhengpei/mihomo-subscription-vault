@@ -3,8 +3,14 @@ dist/
 .wrangler/
 .dev.vars
 deploy/vps-relay/.env
-deploy/vps-relay/tunnel-token
 deploy/vps-relay/tailscale-state/
+# Private home relay settings, recovery credentials and generated backups
+docker-compose.override.yml
+docker-compose.override.yml.disabled
+direct-????????-??????/
+probe.curl
+tunnel-token
+watch.state
 wrangler.production.jsonc
 DEPLOY-INFO.md
 *.log

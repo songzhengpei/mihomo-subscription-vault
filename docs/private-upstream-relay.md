@@ -54,6 +54,66 @@ docker compose logs --tail 30 tunnel
 
 预期返回 `{"ok":true}`，Relay 为 healthy，Tunnel 注册 QUIC 连接。基础模板使用 `unless-stopped`。保持 `RELAY_USE_ENV_PROXY=0`、`RELAY_HTTP_PROXY=`，不要添加 Tailscale Compose 文件或在壳层覆盖这些变量。仅提供 VPC HTTP 服务时无需 ICMP 代理。确认真实 HTTP 请求通过，避免单凭 Tunnel 在线或 ICMP 告警判断结果。
 
+### iStoreOS 与 OpenClash 共用路由器
+
+如果容器正在运行，Cloudflare 却显示离线，先看 cloudflared 的 QUIC 超时日志。若目标落在 `198.18.0.0/15`，检查路由器是否返回了 Fake-IP。即使容器没有配置 HTTP 代理，OpenClash 仍可能接管 host 网络的 TCP 和 UDP。重启容器会沿用已有的 DNS 和用户组。
+
+#### 首次启用直连
+
+适用于按上文部署的两个容器。先确认路由器已为 GID 65534 放行本机 TCP 和 UDP，且两条规则排在重定向和标记规则之前。确认 WAN 解析文件里的 IPv4 DNS 可从宽带直接访问。以下结果仅供本机查看。
+
+```sh
+nft list chain inet fw4 openclash_output
+nft list chain inet fw4 openclash_mangle_output
+grep '^nameserver' /tmp/resolv.conf.d/resolv.conf.auto
+```
+
+在 Windows 仓库根目录运行下列命令。将 `home-router` 换成已核对 SSH 主机指纹的地址或别名。部署目录与上文不同时传入 `-Directory`。两项服务会短暂中断，现有 R2 快照仍可下载。
+
+```powershell
+./deploy/update-istoreos-relay.ps1 -Router home-router -CheckEgress
+```
+
+- [生成配置](../deploy/render-istoreos-direct.sh)会检查两条放行规则，从 WAN 读取最多三个 IPv4 DNS，排除回环地址和 Fake-IP。两个容器保持非 root 身份，主组改为 65534。Tunnel 保留附加组 65532 以读取原 Token。主机防火墙与其他容器不变。
+- [应用配置](../deploy/activate-istoreos-direct.sh)会检查部署路径及本地镜像，遇到已有覆盖文件或多文件部署会停止。它在部署目录下备份基础配置，使用现有镜像重建这两个服务。Relay 健康且 Tunnel 注册后才保存 `docker-compose.override.yml`。启动或注册失败时尝试恢复原服务。后续公网检查失败不会触发回滚。
+- 日常在部署目录运行 `docker compose up -d`，让 Compose 自动加载覆盖文件。只指定 `-f docker-compose.yml` 会漏载它。WAN DNS 是生成时的快照。更换宽带或升级 OpenClash 后重新核对 DNS 和放行规则。需要调整时，在私有部署目录更新两个服务的 `dns` 并重建。
+
+#### 验证与排障
+
+已有覆盖文件时可以单独运行[只读检查](../deploy/check-istoreos-relay.sh)。它通过本机 Relay 访问四个公开 IP 查询服务，这些站点会看到请求的来源 IP。检查不使用订阅地址，默认只报告对比结果和计数。
+
+```powershell
+./deploy/update-istoreos-relay.ps1 -Router home-router -CheckOnly
+```
+
+| 检查项 | 如何判断 |
+|---|---|
+| 本地状态 | 两个有效 GID 都是 65534，Relay 健康，隧道域名解析在 Fake-IP 范围外 |
+| 实际出口 | 至少两个站点成功且出口一致。若能取得 Tailscale STUN 参考值，再核对是否一致。共享地址或多 WAN 可能造成差异，需要结合实际线路判断 |
+| 分流记录 | 直连计数应增长。日志匹配数只作辅助，其他同时访问同一站点的进程也可能计入 |
+| 端到端 | Cloudflare 隧道为 healthy。配置了[自动恢复](#隧道自动恢复)时，按下文验证 `relay:ok 200`。日志中的历史注册次数不能代表当前连接数 |
+
+个别查询站拒绝连接不代表整个隧道故障。没有独立出口参考时，即使多个站点返回相同地址，也要单独核对家庭出口。出口检查不足两次成功、结果不一致或与参考值不符时，脚本会返回非零状态。
+
+要排查重启后离线，可以在路由器部署目录对比以下结果。若路由器返回 Fake-IP 而容器返回真实地址，说明两条 DNS 路径已分开。Docker 随系统启动会沿用已有容器的设置，手动修改 Compose 文件后应先重建服务。
+
+```sh
+docker compose config --quiet
+docker inspect -f '{{.Name}} {{.HostConfig.RestartPolicy.Name}} {{.Config.User}}' mihomo-subscription-relay mihomo-subscription-relay-tunnel
+nslookup region1.v2.argotunnel.com 127.0.0.1
+docker exec mihomo-subscription-relay node -e 'require("node:dns").resolve4("region1.v2.argotunnel.com", console.log)'
+```
+
+#### 回滚
+
+仅在确认覆盖文件由本脚本生成后执行。保留原 Token、基础 Compose 和备份文件。回滚后复查隧道及健康探测。
+
+```sh
+test ! -e docker-compose.override.yml.disabled &&
+  mv docker-compose.override.yml docker-compose.override.yml.disabled &&
+  docker compose up -d --no-build --pull never relay tunnel
+```
+
 ## 3. 绑定 Worker
 
 回到开发机仓库。新环境创建指向本机回环的 [VPC Service](https://developers.cloudflare.com/workers-vpc/configuration/vpc-services/)。在下面和后续命令中替换占位符。已有绑定无需重复创建。
