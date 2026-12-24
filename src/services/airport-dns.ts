@@ -2,8 +2,8 @@ import { Buffer } from "node:buffer";
 import { isIP } from "node:net";
 import { decode, encode } from "dns-packet";
 import { isReservedAddress, validateUrl } from "../security/ssrf.ts";
-import type { DnsDiagnostics, DnsMode } from "../types.ts";
-import { sha256Hex } from "./storage.ts";
+import type { DnsDiagnostics, DnsMode, Env, FetchMode } from "../types.ts";
+import { sha256Hex, readNetworkSettings } from "./storage.ts";
 
 export type DnsResolutionMode = "off" | "required" | "explicit-policy";
 
@@ -316,22 +316,130 @@ function publicAnswers(
 
 type Lookup = Omit<ResolvedDnsRecord, "ip"> & { addresses: string[] };
 
-// Lifetime: exactly one update/refresh. Both consumers share the network promise,
-// including a failed lookup. Only persisted records obey cross-task TTL reuse.
+// One budget spans all subscriptions and transports in a cascade.
+export class DnsBudget {
+  private active = 0;
+  private readonly waiting: (() => void)[] = [];
+  private readonly deadline = Date.now() + 15000;
+  private remaining: number;
+  constructor(limit = hardLimit) {
+    this.remaining = Number.isSafeInteger(limit)
+      ? Math.min(limit, hardLimit)
+      : 12;
+  }
+  async acquire() {
+    if (this.active >= 2)
+      await new Promise<void>((ready) => this.waiting.push(ready));
+    else this.active++;
+  }
+  release() {
+    const next = this.waiting.shift();
+    if (next) next();
+    else this.active--;
+  }
+  get left() {
+    return this.deadline - Date.now();
+  }
+  attempt(endpoints: number) {
+    const left = this.left;
+    if (this.remaining <= 0 || left <= 0)
+      throw new AirportDnsError("budget_exceeded");
+    this.remaining--;
+    const ms = Math.min(
+      left,
+      5000,
+      Math.max(1500, Math.floor(left / endpoints)),
+    );
+    return {
+      signal: AbortSignal.timeout(ms),
+      timeoutMs: Math.max(500, ms - 500),
+    };
+  }
+}
+
+type Routing = {
+  mode: FetchMode;
+  relay?: Env["UPSTREAM_RELAY"];
+  verify?: () => Promise<void>;
+};
+
+export function effectiveMode(
+  env: Env,
+  slug: string,
+  mode?: FetchMode,
+): FetchMode {
+  return mode ?? (slug === "imm" && env.UPSTREAM_RELAY ? "relay" : "auto");
+}
+
+export function createDnsResolver(
+  env: Env,
+  slug: string,
+  mode: FetchMode,
+  budget = new DnsBudget(),
+  verify?: () => Promise<void>,
+): AirportDnsResolver {
+  return new WorkerDnsResolver({
+    budget,
+    routing: {
+      mode,
+      relay: env.UPSTREAM_RELAY,
+      verify: async () => {
+        await verify?.();
+        const current = await readNetworkSettings(
+          env.SUBSCRIPTION_BUCKET,
+          slug,
+        );
+        if (
+          current.corrupted ||
+          (mode !== "relay" &&
+            effectiveMode(env, slug, current.fetchMode) !== mode)
+        )
+          throw new AirportDnsError("network");
+      },
+    },
+  });
+}
+
+async function relayDnsTransport(
+  relay: NonNullable<Env["UPSTREAM_RELAY"]>,
+  url: URL,
+  payload: Uint8Array,
+  signal: AbortSignal,
+  timeoutMs: number,
+) {
+  const response = await relay.fetch("http://upstream-relay.internal/doh", {
+    method: "POST",
+    signal,
+    redirect: "manual",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      url: url.href,
+      query: Buffer.from(payload).toString("base64"),
+      timeoutMs,
+    }),
+  });
+  const error = response.headers.get("x-vault-relay-error");
+  if (error !== null || response.headers.get("x-vault-relay") !== "1") {
+    await response.body?.cancel();
+    throw new AirportDnsError(error === "TIMEOUT" ? "timeout" : "network");
+  }
+  return response;
+}
+
+// Per-subscription cache. Managed and SR consumers share successes and failures.
 export class WorkerDnsResolver implements AirportDnsResolver {
   private readonly pending = new Map<string, Promise<Lookup>>();
   private readonly endpointHashes = new Map<string, Promise<string>>();
-  private readonly waiting: Array<() => void> = [];
-  private active = 0;
-  private remaining: number;
-  private deadline?: number;
-
-  constructor({ maxRequests = 12 }: { maxRequests?: number } = {}) {
-    this.remaining = Number.isSafeInteger(maxRequests)
-      ? Math.min(maxRequests, hardLimit)
-      : 12;
+  private readonly budget: DnsBudget;
+  private readonly routing: Routing;
+  constructor({
+    maxRequests = 12,
+    budget = new DnsBudget(maxRequests),
+    routing = { mode: "direct" },
+  }: { maxRequests?: number; budget?: DnsBudget; routing?: Routing } = {}) {
+    this.budget = budget;
+    this.routing = routing;
   }
-
   async resolveA(query: AirportDnsQuery): Promise<ResolvedDnsRecord> {
     const domain = hostname(query.domain);
     if (!domain) throw new AirportDnsError("no_public_ipv4");
@@ -378,9 +486,7 @@ export class WorkerDnsResolver implements AirportDnsResolver {
     domain: string,
     options: { url: string; hash: string }[],
   ): Promise<Lookup> {
-    if (this.active >= 2)
-      await new Promise<void>((ready) => this.waiting.push(ready));
-    else this.active++;
+    await this.budget.acquire();
     try {
       const payload = encode({
         type: "query",
@@ -388,26 +494,45 @@ export class WorkerDnsResolver implements AirportDnsResolver {
         flags: 256,
         questions: [{ name: domain, type: "A" }],
       });
-      this.deadline ??= Date.now() + 15000;
       let failure: Failure = "network";
-      for (const endpoint of options) {
-        const left = this.deadline - Date.now();
-        if (this.remaining-- <= 0 || left <= 0)
-          throw new AirportDnsError("budget_exceeded");
-        const signal = AbortSignal.timeout(Math.min(3000, left));
+      for (const [index, endpoint] of options.entries()) {
+        let signal: AbortSignal | undefined;
+        let checkingPolicy = false;
         try {
           const url = new URL(endpoint.url);
           url.hash = "";
-          const response = await fetch(url, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/dns-message",
-              Accept: "application/dns-message",
-            },
-            body: new Uint8Array(payload),
-            redirect: "manual",
-            signal,
-          });
+          const { mode, relay, verify } = this.routing;
+          const attempt = async (useRelay: boolean) => {
+            if (useRelay && !relay) throw new AirportDnsError("network");
+            checkingPolicy = true;
+            await verify?.();
+            checkingPolicy = false;
+            const timing = this.budget.attempt(options.length - index);
+            signal = timing.signal;
+            if (useRelay)
+              return relayDnsTransport(
+                relay!,
+                url,
+                payload,
+                signal,
+                timing.timeoutMs,
+              );
+            return fetch(url, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/dns-message",
+                Accept: "application/dns-message",
+              },
+              body: new Uint8Array(payload),
+              redirect: "manual",
+              signal,
+            });
+          };
+          let response = await attempt(mode === "relay");
+          if (response.status === 403 && mode === "auto" && relay) {
+            await response.body?.cancel();
+            response = await attempt(true);
+          }
           if (
             !response.ok ||
             response.headers
@@ -421,6 +546,7 @@ export class WorkerDnsResolver implements AirportDnsResolver {
               response.status === 408 || response.status === 504
                 ? "timeout"
                 : "network";
+            if (response.status === 401 || response.status === 429) break;
             continue;
           }
           const age = response.headers.get("Age") ?? "0";
@@ -430,7 +556,7 @@ export class WorkerDnsResolver implements AirportDnsResolver {
             domain,
             /^\d+$/.test(age) ? Number(age) : Infinity,
           );
-          if (result && Date.now() < this.deadline) {
+          if (result && this.budget.left > 0) {
             return {
               ...result,
               domain,
@@ -444,9 +570,15 @@ export class WorkerDnsResolver implements AirportDnsResolver {
               ? "no_public_ipv4"
               : "empty";
         } catch (error) {
+          if (checkingPolicy) throw new AirportDnsError("network");
+          if (
+            error instanceof AirportDnsError &&
+            error.kind === "budget_exceeded"
+          )
+            throw error;
           // Never expose fetch/decode diagnostics, which may include credentials.
           failure =
-            signal.aborted ||
+            signal?.aborted ||
             (error instanceof Error &&
               (error.name === "TimeoutError" || error.name === "AbortError"))
               ? "timeout"
@@ -455,11 +587,11 @@ export class WorkerDnsResolver implements AirportDnsResolver {
                 : "network";
         }
       }
-      throw new AirportDnsError(failure);
+      throw new AirportDnsError(
+        this.budget.left <= 0 ? "budget_exceeded" : failure,
+      );
     } finally {
-      const next = this.waiting.shift();
-      if (next) next();
-      else this.active--;
+      this.budget.release();
     }
   }
 }

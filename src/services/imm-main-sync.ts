@@ -1,7 +1,8 @@
 import {
   AirportDnsError,
   type AirportDnsResolver,
-  WorkerDnsResolver,
+  createDnsResolver,
+  effectiveMode,
   airportDnsTargets,
   dohServers,
   hostname,
@@ -13,6 +14,7 @@ import type { Env, ProxyNode } from "../types.ts";
 import { verifyDownloadAuth } from "../security/auth.ts";
 import {
   getLatest,
+  readNetworkSettings,
   managedProfileKey,
   getProviderSourceSettings,
   PublicProviderError,
@@ -249,10 +251,13 @@ export async function syncImmMainConfig(
     proxies: ProxyNode[];
   },
   requestId?: string,
-  resolver: AirportDnsResolver = new WorkerDnsResolver({ maxRequests: 24 }),
+  resolver?: AirportDnsResolver,
 ): Promise<ImmMainSyncResult | undefined> {
   try {
     const bucket = env.SUBSCRIPTION_BUCKET;
+    const settings = await readNetworkSettings(bucket, "imm");
+    if (settings.corrupted) throw new ImmSyncError("无法确认订阅出口");
+    if (settings.dnsMode === "off") return;
     const active = await currentProfile(bucket, "main");
     if (!active) return;
     const baseVersion = active.pointer.versionId;
@@ -373,7 +378,12 @@ export async function syncImmMainConfig(
     const started = Date.now();
     if (!reuse) {
       const records = await resolveDnsTargets(
-        resolver,
+        resolver ??
+          createDnsResolver(
+            env,
+            "imm",
+            effectiveMode(env, "imm", settings.fetchMode),
+          ),
         imm.targets,
         age >= 0 && age < 86400000 ? (receipt?.preferred ?? []) : [],
       ).catch((error) => {

@@ -723,6 +723,9 @@ describe("admin unified import UI", () => {
       "auto",
     );
     expect(JSON.parse(api.mock.calls[2]![1].body)).not.toHaveProperty(
+      "fetchMode",
+    );
+    expect(JSON.parse(api.mock.calls[2]![1].body)).not.toHaveProperty(
       "dnsMode",
     );
   });

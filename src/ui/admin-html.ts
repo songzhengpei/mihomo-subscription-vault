@@ -493,7 +493,8 @@ export function getAdminHtml(): string {
         }
         return await api(base + '/update', {
           method: 'POST',
-          body: JSON.stringify({ name, sourceUrl: url, userAgent, fetchMode, dnsMode }),
+          // A quick update must not overwrite a route changed in another session.
+          body: JSON.stringify({ name, sourceUrl: url, userAgent, fetchMode: prefix === 'quick' || prefix === 'batch' ? undefined : fetchMode, dnsMode }),
         });
       } catch (e) {
         return { ok: false, error: { message: e.message || '未收到响应，请检查历史版本后重试' } };

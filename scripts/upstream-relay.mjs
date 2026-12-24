@@ -1,3 +1,6 @@
+import { request as httpsRequest } from "node:https";
+import { Readable } from "node:stream";
+import { createGunzip, createBrotliDecompress } from "node:zlib";
 import { lookup } from "node:dns/promises";
 import { setDefaultResultOrder } from "node:dns";
 import { createServer } from "node:http";
@@ -85,15 +88,10 @@ function isPrivateIPv6(address) {
   if (mapped) return isPrivateIPv4(mapped);
   const first = groups[0];
   return (
-    groups.slice(0, 6).every((word) => word === 0) || // ::/96 includes :: and ::1
-    (first === 0x64 &&
-      groups[1] === 0xff9b &&
-      groups.slice(2, 6).every((word) => word === 0)) || // NAT64
+    (first & 0xe000) !== 0x2000 || // only global unicast 2000::/3
+    (first === 0x2001 && (groups[1] < 0x200 || groups[1] === 0xdb8)) ||
     first === 0x2002 || // 6to4
-    (first & 0xfe00) === 0xfc00 ||
-    (first & 0xffc0) === 0xfe80 ||
-    (first & 0xffc0) === 0xfec0 ||
-    (first & 0xff00) === 0xff00
+    (first === 0x3fff && groups[1] < 0x1000) // documentation 3fff::/20
   );
 }
 
@@ -117,6 +115,7 @@ async function resolveWithDoh(hostname, fetchImpl = fetch) {
     endpoint.searchParams.set("name", hostname);
     endpoint.searchParams.set("type", type);
     const response = await fetchImpl(endpoint, {
+      redirect: "manual",
       headers: { Accept: "application/dns-json" },
       signal: AbortSignal.timeout(5000),
     });
@@ -156,10 +155,31 @@ export async function resolvePublicAddresses(
   return localAddresses;
 }
 
+const DEFAULT_DOH_PORTS = [443, 44443];
+function dohPorts() {
+  const ports = new Set(DEFAULT_DOH_PORTS);
+  for (const part of (process.env.RELAY_DOH_PORTS || "").split(",")) {
+    const value = part.trim();
+    if (!value) continue;
+    const port = Number(value);
+    if (
+      !/^[0-9]+$/.test(value) ||
+      (port !== 443 && (port < 1024 || port > 65535))
+    )
+      throw new Error("URL_PORT");
+    ports.add(port);
+  }
+  return ports;
+}
+
 export async function validateRemoteUrl(
   urlString,
   resolver = resolvePublicAddresses,
 ) {
+  return (await resolveTarget(urlString, resolver)).url;
+}
+
+async function resolveTarget(urlString, resolver, ports = new Set([443])) {
   let url;
   try {
     url = new URL(urlString);
@@ -168,7 +188,7 @@ export async function validateRemoteUrl(
   }
   if (url.protocol !== "https:") throw new Error("URL_PROTOCOL");
   if (url.username || url.password) throw new Error("URL_CREDENTIALS");
-  if (url.port && url.port !== "443") throw new Error("URL_PORT");
+  if (!ports.has(Number(url.port || 443))) throw new Error("URL_PORT");
 
   const hostname = url.hostname
     .toLowerCase()
@@ -193,7 +213,71 @@ export async function validateRemoteUrl(
   ) {
     throw new Error("URL_PRIVATE");
   }
-  return url;
+  return {
+    url,
+    addresses: addresses.map(({ address }) => ({
+      address,
+      family: isIP(address),
+    })),
+  };
+}
+
+// A fresh agent prevents connection reuse across validation decisions. Keep
+// the URL hostname for Host, SNI and normal certificate verification.
+function pinnedFetch(url, { method, headers, body, signal, addresses }) {
+  return new Promise((resolve, reject) => {
+    const req = httpsRequest(
+      url,
+      {
+        method,
+        headers,
+        signal,
+        agent: false,
+        lookup(_host, opts, done) {
+          if (opts.all) done(null, addresses);
+          else done(null, addresses[0].address, addresses[0].family);
+        },
+      },
+      (res) => {
+        try {
+          const headers = new Headers();
+          for (const [name, value] of Object.entries(res.headers))
+            if (typeof value === "string") headers.set(name, value);
+          const encoding = headers
+            .get("content-encoding")
+            ?.trim()
+            .toLowerCase();
+          const decoder =
+            encoding === "gzip"
+              ? createGunzip()
+              : encoding === "br"
+                ? createBrotliDecompress()
+                : null;
+          if (encoding && encoding !== "identity" && !decoder)
+            throw new Error("RESPONSE_BODY");
+          if (decoder) {
+            headers.delete("content-length");
+            headers.delete("content-encoding");
+            res.on("error", (e) => decoder.destroy(e));
+            decoder.on("close", () => res.destroy());
+          }
+          const empty = [204, 205, 304].includes(res.statusCode);
+          if (empty) res.destroy();
+          resolve(
+            new Response(
+              empty ? null : Readable.toWeb(decoder ? res.pipe(decoder) : res),
+              { status: res.statusCode, headers },
+            ),
+          );
+        } catch (error) {
+          res.destroy();
+          reject(error);
+        }
+      },
+    );
+    req.on("error", (error) => reject(signal?.aborted ? signal.reason : error));
+    req.end(body);
+  });
 }
 
 function boundedInteger(value, fallback, minimum, maximum) {
@@ -252,7 +336,7 @@ async function readResponseBody(response, maxBytes) {
 
 export async function fetchRemoteSubscription(
   input,
-  { fetchImpl = fetch, resolver = resolvePublicAddresses } = {},
+  { fetchImpl = pinnedFetch, resolver = resolvePublicAddresses } = {},
 ) {
   const maxBytes = boundedInteger(
     input.maxBytes,
@@ -273,10 +357,12 @@ export async function fetchRemoteSubscription(
     60_000,
   );
   const userAgent = normalizeUserAgent(input.userAgent);
-  let currentUrl = await validateRemoteUrl(input.url, resolver);
+  let target = await resolveTarget(input.url, resolver);
 
   for (let redirectCount = 0; ; redirectCount += 1) {
+    const { url: currentUrl, addresses } = target;
     const response = await fetchImpl(currentUrl, {
+      addresses,
       method: "GET",
       headers: {
         "User-Agent": userAgent,
@@ -292,7 +378,7 @@ export async function fetchRemoteSubscription(
     if (response.status >= 300 && response.status < 400 && location) {
       await response.body?.cancel();
       if (redirectCount >= maxRedirects) throw new Error("REDIRECT_LIMIT");
-      currentUrl = await validateRemoteUrl(
+      target = await resolveTarget(
         new URL(location, currentUrl).toString(),
         resolver,
       );
@@ -308,12 +394,83 @@ export async function fetchRemoteSubscription(
   }
 }
 
-async function readJsonRequest(request) {
+const DNS_TYPE = "application/dns-message";
+export async function fetchRemoteDoh(
+  input,
+  { fetchImpl = pinnedFetch, resolver = resolvePublicAddresses } = {},
+) {
+  const { query, url } = input;
+  if (
+    typeof url !== "string" ||
+    url.length > 2048 ||
+    typeof query !== "string" ||
+    query.length > 5464
+  )
+    throw new Error("REQUEST_BODY");
+  const body = Buffer.from(query, "base64");
+  if (
+    body.length < 12 ||
+    body.length > 4096 ||
+    body.toString("base64") !== query
+  )
+    throw new Error("REQUEST_BODY");
+  const signal = AbortSignal.timeout(
+    boundedInteger(input.timeoutMs, 4500, 500, 15000),
+  );
+  const run = async () => {
+    const target = await resolveTarget(url, resolver, dohPorts());
+    signal.throwIfAborted();
+    const upstream = await fetchImpl(target.url, {
+      addresses: target.addresses,
+      method: "POST",
+      body,
+      signal,
+      redirect: "manual",
+      headers: {
+        "Content-Type": DNS_TYPE,
+        Accept: DNS_TYPE,
+        "Content-Length": String(body.length),
+      },
+    });
+    const type = upstream.headers
+      .get("content-type")
+      ?.split(";")[0]
+      .trim()
+      .toLowerCase();
+    if (!upstream.ok || type !== DNS_TYPE) {
+      await upstream.body?.cancel();
+      if (upstream.ok) throw new Error("RESPONSE_BODY");
+      return { status: upstream.status, body: Buffer.alloc(0) };
+    }
+    const age = upstream.headers.get("age");
+    return {
+      status: upstream.status,
+      body: await readResponseBody(upstream, 65535),
+      age: age && /^[0-9]+$/.test(age) ? age : undefined,
+    };
+  };
+  // DNS lookup itself may outlive the timeout. Never connect after expiry.
+  try {
+    return await Promise.race([
+      run(),
+      new Promise((_, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason), {
+          once: true,
+        }),
+      ),
+    ]);
+  } catch (error) {
+    if (signal.aborted) throw signal.reason;
+    throw error;
+  }
+}
+
+async function readJsonRequest(request, limit = MAX_REQUEST_BYTES) {
   const chunks = [];
   let total = 0;
   for await (const chunk of request) {
     total += chunk.byteLength;
-    if (total > MAX_REQUEST_BYTES) throw new Error("REQUEST_TOO_LARGE");
+    if (total > limit) throw new Error("REQUEST_TOO_LARGE");
     chunks.push(chunk);
   }
   const body = Buffer.concat(chunks).toString("utf8");
@@ -331,13 +488,34 @@ export function createRelayServer(options = {}) {
       response.end('{"ok":true}');
       return;
     }
-    if (request.method !== "POST" || request.url !== "/fetch") {
+    if (request.method === "GET" && request.url === "/capabilities") {
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({ version: 2, fetch: true, doh: true }));
+      return;
+    }
+    const doh = request.url === "/doh";
+    if (request.method !== "POST" || (!doh && request.url !== "/fetch")) {
       response.writeHead(404);
       response.end();
       return;
     }
 
     try {
+      if (doh) {
+        const result = await fetchRemoteDoh(
+          await readJsonRequest(request, 8192),
+          options,
+        );
+        const headers = {
+          "X-Vault-Relay": "1",
+          "Content-Length": String(result.body.byteLength),
+        };
+        if (result.body.byteLength) headers["Content-Type"] = DNS_TYPE;
+        if (result.age) headers.Age = result.age;
+        response.writeHead(result.status, headers);
+        response.end(result.body);
+        return;
+      }
       const input = await readJsonRequest(request);
       const result = await fetchRemoteSubscription(input, options);
       const headers = {
@@ -354,14 +532,21 @@ export function createRelayServer(options = {}) {
       response.end(result.body);
     } catch (error) {
       const code =
-        error instanceof Error && /^[A-Z_]+$/.test(error.message)
+        error instanceof Error &&
+        /^(URL_(FORMAT|PROTOCOL|CREDENTIALS|PORT|PRIVATE)|REQUEST_(BODY|TOO_LARGE)|RESPONSE_(BODY|TOO_LARGE)|DNS_LOOKUP|USER_AGENT|REDIRECT_LIMIT)$/.test(
+          error.message,
+        )
           ? error.message
-          : error instanceof DOMException && error.name === "TimeoutError"
+          : (error instanceof DOMException && error.name === "TimeoutError") ||
+              (error instanceof Error &&
+                error.cause instanceof DOMException &&
+                error.cause.name === "TimeoutError")
             ? "TIMEOUT"
             : "FETCH_FAILED";
       response.writeHead(502, {
         "Content-Type": "application/json",
         "X-Vault-Relay-Error": code,
+        ...(doh ? { "X-Vault-Relay": "1" } : {}),
       });
       response.end(JSON.stringify({ ok: false, error: code }));
     }
@@ -372,6 +557,8 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
+  if (process.env.NODE_USE_ENV_PROXY === "1")
+    throw new Error("PROXY_UNSUPPORTED");
   if (process.env.RELAY_PREFER_IPV6 === "1") {
     setDefaultResultOrder("ipv6first");
   }

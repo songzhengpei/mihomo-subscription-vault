@@ -12,6 +12,7 @@ services:
     network_mode: host
     init: true
     environment:
+      RELAY_DOH_PORTS: ${RELAY_DOH_PORTS:-}
       RELAY_HOST: 127.0.0.1
       RELAY_PORT: "8788"
       RELAY_PREFER_IPV6: ${RELAY_PREFER_IPV6:-0}

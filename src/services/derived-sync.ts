@@ -1,12 +1,16 @@
 import type {
   DnsDiagnostics,
   Env,
+  FetchMode,
   LatestVersionPointer,
   ProviderVersionMeta,
 } from "../types.ts";
 import {
   AirportDnsError,
-  WorkerDnsResolver,
+  createDnsResolver,
+  DnsBudget,
+  effectiveMode,
+  dohServers,
   type AirportDnsResolver,
   type ResolvedDnsRecord,
 } from "./airport-dns.ts";
@@ -21,6 +25,7 @@ import {
 import { syncImmMainConfig, type ImmMainSyncResult } from "./imm-main-sync.ts";
 import {
   isAggregate,
+  loadProjectionSource,
   isPolicyCurrent,
   type ProjectionSource,
   renderShadowrocket,
@@ -29,7 +34,8 @@ import {
 import {
   readVerifiedRaw,
   getLatest,
-  getProviderSourceSettings,
+  readNetworkSettings,
+  listSlugs,
   PublicProviderError,
   resolveProviderBundleMetadata,
 } from "./storage.ts";
@@ -132,7 +138,8 @@ export async function syncShadowrocket(
     )
       throw new DerivedStorageError("CONFLICT");
     if (isAggregate(meta)) return { status: "failed", code: "UNAVAILABLE" };
-    const { dnsMode } = await getProviderSourceSettings(bucket, slug);
+    const { dnsMode, corrupted } = await readNetworkSettings(bucket, slug);
+    if (corrupted) throw new AirportDnsError("network");
     const input = await shadowrocketInput(pointer, dnsMode);
     const result = await publishDerived(
       bucket,
@@ -165,8 +172,11 @@ export async function syncShadowrocket(
             meta,
             {
               source: options.source,
-              resolver:
-                options.resolver ?? new WorkerDnsResolver({ maxRequests: 24 }),
+              resolver: options.resolver ?? {
+                async resolveA() {
+                  throw new AirportDnsError("network");
+                },
+              },
               previous: await cachedDns(bucket, previous),
               force: options.force,
             },
@@ -207,6 +217,22 @@ interface Change {
   base?: Pinned;
   deleted?: boolean;
   force?: boolean;
+  floor?: FetchMode;
+  blocked?: boolean;
+}
+
+function endpointSet(dns: unknown) {
+  const endpoints = new Set<string>();
+  const seen = new Set<unknown>();
+  function visit(value: unknown) {
+    if (seen.has(value)) return;
+    seen.add(value);
+    if (value && typeof value === "object")
+      for (const entry of Object.values(value)) visit(entry);
+    else for (const url of dohServers(value)) endpoints.add(url);
+  }
+  visit(dns);
+  return endpoints;
 }
 
 // One publication/import is one DNS job. Capture main's CAS baseline before
@@ -218,18 +244,40 @@ async function cascade(
   imm?: Parameters<typeof syncImmMainConfig>[1],
 ) {
   const bucket = env.SUBSCRIPTION_BUCKET;
-  const resolver = new WorkerDnsResolver({ maxRequests: 24 });
+  const budget = new DnsBudget();
   const changed = new Map(changes.map((c) => [c.slug, c]));
+  const resolvers = new Map<string, AirportDnsResolver>();
+  async function policy(slug: string) {
+    const change = changed.get(slug);
+    const settings = await readNetworkSettings(bucket, slug);
+    if (settings.corrupted || change?.blocked)
+      throw new AirportDnsError("network");
+    const mode =
+      change?.floor === "relay"
+        ? "relay"
+        : effectiveMode(env, slug, settings.fetchMode);
+    return { ...settings, mode };
+  }
+  async function resolverFor(slug: string) {
+    const { mode } = await policy(slug);
+    const key = slug + ":" + mode;
+    let resolver = resolvers.get(key);
+    if (!resolver) {
+      resolver = createDnsResolver(env, slug, mode, budget);
+      resolvers.set(key, resolver);
+    }
+    return resolver;
+  }
   const main = changed.get("main");
   let managed: ReturnType<typeof syncImmMainConfig> | undefined;
   // The managed Clash template is specific to ImmTelecom. The SR dependency
   // policy below is independent of this legacy template.
   const syncManaged = () =>
-    (managed ??= getProviderSourceSettings(bucket, "imm")
-      .then(({ dnsMode }) =>
+    (managed ??= policy("imm")
+      .then(async ({ dnsMode }) =>
         dnsMode === "off"
           ? undefined
-          : syncImmMainConfig(env, imm, requestId, resolver),
+          : syncImmMainConfig(env, imm, requestId, await resolverFor("imm")),
       )
       .catch(() => ({
         status: "failed" as const,
@@ -240,14 +288,19 @@ async function cascade(
     const { slug, base, versionId, force } = change;
     const done = results.get(slug);
     if (done) return done;
-    const result = await syncShadowrocket(bucket, slug, {
-      base,
-      source,
-      expectedVersionId: versionId,
-      resolver,
-      force,
-      syncManaged: slug === "imm" ? syncManaged : undefined,
-    });
+    let result: ShadowrocketSync;
+    try {
+      result = await syncShadowrocket(bucket, slug, {
+        base,
+        source,
+        expectedVersionId: versionId,
+        resolver: await resolverFor(slug),
+        force,
+        syncManaged: slug === "imm" ? syncManaged : undefined,
+      });
+    } catch (error) {
+      result = syncError(error);
+    }
     results.set(slug, result);
     return result;
   };
@@ -272,7 +325,41 @@ async function cascade(
       )
     )
       throw new ProjectionError("Missing internal dependency");
-    const { dnsMode } = await getProviderSourceSettings(bucket, "main");
+    const { dnsMode, mode } = await policy("main");
+    // A copied DNS endpoint can survive removal of a provider reference.
+    // Compare only normalized HTTPS endpoints, never log them.
+    const inline = endpointSet(plan.dns);
+    const checked = new Map<string, string>();
+    async function protectedInline() {
+      for (const { slug } of plan.dependencies)
+        if ((await policy(slug)).mode === "relay") return true;
+      if (!inline.size) return false;
+      for (const slug of await listSlugs(bucket)) {
+        if (slug === "main" || (await policy(slug)).mode !== "relay") continue;
+        try {
+          const child = await resolveProviderBundleMetadata(bucket, slug);
+          // Recheck the pointer on retries but never parse an unchanged bundle twice.
+          if (checked.get(slug) === child.pointer.metaSha256) continue;
+          const source = await loadProjectionSource(bucket, child.meta);
+          for (const url of endpointSet(source.config?.dns))
+            if (inline.has(url)) return true;
+          checked.set(slug, child.pointer.metaSha256);
+        } catch (e) {
+          if (!(
+            e instanceof PublicProviderError && e.code === "CONFIG_NOT_FOUND"
+          ))
+            throw e;
+        }
+      }
+      return false;
+    }
+    const autoInline = dnsMode === "required" && mode === "auto";
+    const route = autoInline && (await protectedInline()) ? "relay" : mode;
+    const resolver = createDnsResolver(env, "main", route, budget, async () => {
+      if (autoInline && route !== "relay" && (await protectedInline()))
+        throw new AirportDnsError("network");
+    });
+
     const input = await shadowrocketInput(pointer, dnsMode);
     const missing = new Set<string>();
     let failure: ShadowrocketSync | undefined;
@@ -419,11 +506,12 @@ export async function syncAfterPublish(
   base: Pinned,
   requestId: string,
   imm?: Parameters<typeof syncImmMainConfig>[1],
+  floor?: FetchMode,
 ) {
   const { providerSlug: slug, versionId } = base.pointer;
   const { results, mainConfigSync } = await cascade(
     env,
-    [{ slug, versionId, base }],
+    [{ slug, versionId, base, floor }],
     requestId,
     imm,
   );
@@ -448,8 +536,15 @@ export async function syncImported(
   env: Env,
   providers: Imported,
   dependencies: Imported,
+  failedSettings: readonly string[] = [],
 ) {
   // Reconcile only committed pointers, once for the whole ZIP.
   if (providers.length || dependencies.length)
-    await cascade(env, [...providers, ...dependencies]);
+    await cascade(
+      env,
+      [...providers, ...dependencies].map((c) => ({
+        ...c,
+        blocked: failedSettings.includes(c.slug),
+      })),
+    );
 }

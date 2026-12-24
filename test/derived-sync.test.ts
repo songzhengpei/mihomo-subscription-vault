@@ -9,6 +9,8 @@ import { syncShadowrocket } from "../src/services/derived-sync.ts";
 import { buildUnifiedExport } from "../src/services/unified-export.ts";
 import {
   derivedVersionPrefix,
+  deleteProviderPointer,
+  getProviderSourceSettings,
   getVersionKeys,
   getVersionYaml,
   readStoredLatestPointer,
@@ -218,28 +220,7 @@ describe("single subscription derived lifecycle", () => {
 
   it("uses one query for managed Imm and SR, preserving both TLS identities", async () => {
     const { env, store } = fixture();
-    const main = `airportPrivateDNS: &airportPrivateDNS [https://dns.example/dns-query]
-proxy-providers:
-  ImmTelecom:
-    url: https://vault.example/provider/imm/download-token
-dns:
-  proxy-server-nameserver-policy: {}
-  nameserver-policy: {}
-  fake-ip-filter: []
-hosts: {}
-rules: [MATCH,DIRECT]
-`;
-    await publishProviderVersion(store.bucket, {
-      providerSlug: "main",
-      subscriptionId: "main",
-      uid: "R11223344",
-      generatorVersion: "1",
-      nodeCount: 0,
-      rawContent: main,
-      providerYaml: "proxies: []",
-      profileYaml: main,
-      distribution: { providerName: "main", sourceHost: "manual" },
-    });
+    await publishManagedMain(store);
     const { fetch } = dns();
     const result = await upload(env);
     expect(result.mainConfigSync).toEqual({ status: "updated" });
@@ -419,4 +400,377 @@ rules: [MATCH,DIRECT]
     expect(response?.status).toBe(200);
     expect((await uris(env))[0]?.hostname).toBe("8.8.8.8");
   });
+});
+
+function privateFixture() {
+  const { env, store } = fixture();
+  const upstream = dns().fetch;
+  const directFetch = vi.fn().mockRejectedValue(new Error("unexpected direct"));
+  vi.stubGlobal("fetch", directFetch);
+  const relay = vi.fn(async (path: string, init: RequestInit) => {
+    const data = JSON.parse(String(init.body));
+    if (path === "http://upstream-relay.internal/fetch")
+      return new Response(source, {
+        headers: {
+          "X-Vault-Relay": "1",
+          "X-Vault-Upstream-Host": "source.example",
+        },
+      });
+    const response = await upstream(new URL(data.url), {
+      method: init.method,
+      body: new Uint8Array(Buffer.from(data.query, "base64")),
+    });
+    response.headers.set("X-Vault-Relay", "1");
+    return response;
+  });
+  env.UPSTREAM_RELAY = { fetch: relay } as unknown as Fetcher;
+  function verify(count = 1) {
+    expect(directFetch).not.toHaveBeenCalled();
+    const calls = relay.mock.calls.filter(
+      ([url]) => url === "http://upstream-relay.internal/doh",
+    );
+    expect(calls).toHaveLength(count);
+    for (const [, init] of calls) {
+      const data = JSON.parse(String(init.body));
+      expect(init.method).toBe("POST");
+      expect(data.url).toBe("https://dns.example/dns-query");
+      expect(data.timeoutMs).toBeLessThanOrEqual(4500);
+      expect(
+        decode(Buffer.from(data.query, "base64")).questions?.[0]?.type,
+      ).toBe("A");
+    }
+  }
+  return { store, env, relay, verify, directFetch };
+}
+const online = {
+  name: "imm",
+  sourceUrl: "https://source.example/sub",
+  fetchMode: "relay",
+};
+function failSettings(store: ReturnType<typeof fixture>["store"]) {
+  const put = store.put.bind(store);
+  vi.spyOn(store, "put").mockImplementation(async (key, ...args) => {
+    if (key.endsWith("source-url.json")) throw new Error("write failed");
+    return put(key, ...args);
+  });
+}
+async function importZip(env: Env, bytes: ArrayBuffer) {
+  const path = "/api/unified-import";
+  return (await handleApi(
+    new Request("https://vault.example" + path, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer " + env.ADMIN_TOKEN,
+        "Content-Type": "application/zip",
+      },
+      body: bytes,
+    }),
+    env,
+    path,
+  ))!;
+}
+
+describe("private DNS routing", () => {
+  it.each([false, true])(
+    "T01/T02 preserves relay across uploads, deleted=%s",
+    async (deleted) => {
+      const { env, store, relay, verify } = privateFixture();
+      expect((await admin(env, "update", online)).status).toBe(200);
+      expect(relay.mock.calls[0]?.[0]).toBe(
+        "http://upstream-relay.internal/fetch",
+      );
+      expect(JSON.parse(String(relay.mock.calls[0]?.[1].body)).url).toBe(
+        online.sourceUrl,
+      );
+      verify();
+      if (deleted) await deleteProviderPointer(store.bucket, "imm");
+      relay.mockClear();
+      const r = await upload(
+        env,
+        source.replaceAll("edge.example", "other.example"),
+      );
+      expect(r.shadowrocketSync?.status).toBe("ready");
+      expect(
+        await getProviderSourceSettings(store.bucket, "imm"),
+      ).toMatchObject({
+        fetchMode: "relay",
+        sourceUrl: deleted ? "" : online.sourceUrl,
+      });
+      verify();
+    },
+  );
+  it("T03 blocks both publish sync and later DNS refresh after failed settings", async () => {
+    const { env, store, relay, verify } = privateFixture();
+    await saveSourceUrl(
+      store.bucket,
+      "imm",
+      online.sourceUrl,
+      undefined,
+      "auto",
+    );
+    failSettings(store);
+    const r = await admin(env, "update", online);
+    expect(await r.json()).toMatchObject({
+      data: {
+        settingsSaved: false,
+        shadowrocketSync: { code: "DNS_NOT_READY" },
+      },
+    });
+    expect(relay).toHaveBeenCalledOnce();
+    expect(relay.mock.calls[0]?.[0]).toBe(
+      "http://upstream-relay.internal/fetch",
+    );
+    expect(JSON.parse(String(relay.mock.calls[0]?.[1].body)).url).toBe(
+      online.sourceUrl,
+    );
+    expect((await admin(env, "refresh-dns")).status).toBe(503);
+    verify(0);
+  });
+  it.each(["{", '{"fetchMode":"invalid"}'])(
+    "T04 refuses invalid settings %s",
+    async (content) => {
+      const { env, store, relay, verify } = privateFixture();
+      await upload(env);
+      verify();
+      relay.mockClear();
+      await store.put("providers/imm/source-url.json", content);
+      expect((await admin(env, "refresh-dns")).status).toBe(503);
+      expect(
+        (await admin(env, "update", { ...online, fetchMode: "auto" })).ok,
+      ).toBe(false);
+      expect(relay).not.toHaveBeenCalled();
+      verify(0);
+    },
+  );
+  it("T05 routes a new ZIP import through the bound relay", async () => {
+    const a = privateFixture();
+    await upload(a.env);
+    a.verify();
+    const bytes = await new Response(
+      (await buildUnifiedExport(a.store.bucket, a.env)).stream,
+    ).arrayBuffer();
+    const b = privateFixture();
+    // Worker archives reference the original immutable raw objects. No settings or pointers are restored.
+    for (const [key, body] of a.store.values)
+      if (key.endsWith("/raw.yaml")) await b.store.put(key, body);
+    const res = await importZip(b.env, bytes);
+    expect(res.status, await res.text()).toBe(200);
+    expect((await uris(b.env))[0]?.hostname).toBe("8.8.8.8");
+    b.verify();
+  });
+  it("T07 forces a fresh lookup", async () => {
+    const { env, verify, relay } = privateFixture();
+    await upload(env);
+    verify();
+    relay.mockClear();
+    expect((await admin(env, "refresh-dns")).status).toBe(200);
+    verify();
+  });
+  it.each([true, false])(
+    "T08/T09 protects inline DNS with explicit dependency=%s",
+    async (depends) => {
+      const { env, store, verify, relay } = privateFixture();
+      await upload(env);
+      verify();
+      await upload(
+        env,
+        source.replaceAll("edge.example", "flower.example"),
+        "flower",
+      );
+      await saveSourceUrl(
+        store.bucket,
+        "flower",
+        "",
+        undefined,
+        "direct",
+        "off",
+      );
+      relay.mockClear();
+      const profile =
+        source.replaceAll("edge.example", "inline.example") +
+        "proxy-providers:\n  Flower: {type: http, url: https://vault.example/provider/flower/download-token}\n" +
+        (depends
+          ? "  Imm: {type: http, url: https://vault.example/provider/imm/download-token}\n"
+          : "") +
+        "rules: [MATCH,DIRECT]\n";
+      const result = await updateProvider(
+        store.bucket,
+        "main",
+        { body: new Response(profile).body! },
+        "main",
+        env,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {},
+        "required",
+      );
+      expect(result.shadowrocketSync?.status).toBe("ready");
+      verify();
+    },
+  );
+  it.each([404, 502, "timeout", "offline", "unbound"])(
+    "T10/T13 rejects unavailable relay %s",
+    async (status) => {
+      const { env, store, relay, verify } = privateFixture();
+      await saveSourceUrl(store.bucket, "imm", "", undefined, "relay");
+      if (status === "unbound") delete env.UPSTREAM_RELAY;
+      else if (status === "offline")
+        relay.mockRejectedValue(new Error("offline"));
+      else
+        relay.mockImplementation(
+          async () =>
+            new Response(
+              null,
+              typeof status === "number"
+                ? { status }
+                : {
+                    status: 502,
+                    headers: { "X-Vault-Relay-Error": "TIMEOUT" },
+                  },
+            ),
+        );
+      const result = await upload(env);
+      expect(result.shadowrocketSync).toMatchObject({
+        status: "failed",
+        code: "DNS_NOT_READY",
+        diagnostics: { kind: status === "timeout" ? "timeout" : "network" },
+      });
+      verify(status === "unbound" ? 0 : 1);
+    },
+  );
+  it("T15 fences refresh during the gap between publication and saving relay", async () => {
+    const { env, store, verify } = privateFixture();
+    await saveSourceUrl(store.bucket, "imm", "", undefined, "auto");
+    const put = store.put.bind(store);
+    let refreshStatus = 0;
+    vi.spyOn(store, "put").mockImplementation(async (key, ...args) => {
+      if (key.endsWith("source-url.json"))
+        refreshStatus = (await admin(env, "refresh-dns")).status;
+      return put(key, ...args);
+    });
+    expect((await admin(env, "update", online)).status).toBe(200);
+    expect(refreshStatus).toBe(503);
+    verify();
+  });
+});
+
+it("T06 blocks just the failed ZIP source including later refreshes", async () => {
+  const { parseUnifiedImport, executeUnifiedImport } =
+    await import("../src/services/unified-import.ts");
+  const { syncImported } = await import("../src/services/derived-sync.ts");
+  const { env, store, verify, relay } = privateFixture();
+  await upload(env);
+  verify();
+  const bytes = await new Response(
+    (await buildUnifiedExport(store.bucket, env)).stream,
+  ).arrayBuffer();
+  const plan = await parseUnifiedImport(
+    new Uint8Array(bytes),
+    env.PUBLIC_BASE_URL!,
+  );
+  plan.providers[0]!.sourceUrl = online.sourceUrl;
+  await saveSourceUrl(store.bucket, "imm", "", undefined, "auto");
+  await store.delete(
+    [...store.values.keys()].filter((key) => key.startsWith("vault/derived/")),
+  );
+  relay.mockClear();
+  failSettings(store);
+  const result = await executeUnifiedImport(store.bucket, plan);
+  expect(result.failedSettings).toEqual(["imm"]);
+  await syncImported(
+    env,
+    result.providers,
+    result.dependencies,
+    result.failedSettings,
+  );
+  expect((await admin(env, "refresh-dns")).status).toBe(503);
+  expect((await download(env)).status).toBe(503);
+  verify(0);
+});
+
+async function publishManagedMain(store: ReturnType<typeof fixture>["store"]) {
+  const main = `airportPrivateDNS: &airportPrivateDNS [https://dns.example/dns-query]
+proxy-providers:
+  ImmTelecom:
+    url: https://vault.example/provider/imm/download-token
+dns:
+  proxy-server-nameserver-policy: {}
+  nameserver-policy: {}
+  fake-ip-filter: []
+hosts: {}
+rules: [MATCH,DIRECT]
+`;
+  await publishProviderVersion(store.bucket, {
+    providerSlug: "main",
+    subscriptionId: "main",
+    uid: "R11223344",
+    generatorVersion: "1",
+    nodeCount: 0,
+    rawContent: main,
+    providerYaml: "proxies: []",
+    profileYaml: main,
+    distribution: { providerName: "main", sourceHost: "manual" },
+  });
+}
+it("deduplicates managed and SR requests under the same relay policy", async () => {
+  const { env, store, verify } = privateFixture();
+  await publishManagedMain(store);
+  const result = await upload(env);
+  expect(result.mainConfigSync).toEqual({ status: "updated" });
+  expect(result.shadowrocketSync?.status).toBe("ready");
+  expect((await uris(env, "main"))[0]?.hostname).toBe("8.8.8.8");
+  verify();
+});
+it("rejects implicit network resolution when no task resolver was supplied", async () => {
+  const { env, store, relay, verify } = privateFixture();
+  const uploaded = await upload(env);
+  verify();
+  relay.mockClear();
+  await store.delete(
+    [...store.values.keys()].filter((key) =>
+      key.startsWith(derivedVersionPrefix("imm", uploaded.meta.versionId)),
+    ),
+  );
+  expect(
+    await syncShadowrocket(store.bucket, "imm", { force: true }),
+  ).toMatchObject({ status: "failed", code: "DNS_NOT_READY" });
+  verify(0);
+});
+
+it("T08 keeps direct and relay children isolated during a forced main refresh", async () => {
+  const { env, store, relay, verify, directFetch } = privateFixture();
+  await upload(env);
+  verify();
+  await upload(env, source.replace("dns.example", "other.example"), "flower");
+  await saveSourceUrl(
+    store.bucket,
+    "flower",
+    "",
+    undefined,
+    "direct",
+    "required",
+  );
+  const localReply = dns().fetch;
+  const allowedDirect = vi.fn(async (url: URL, init: RequestInit) => {
+    if (url.href !== "https://other.example/dns-query")
+      return directFetch(url, init);
+    return localReply(new URL("https://dns.example/dns-query"), init);
+  });
+  vi.stubGlobal("fetch", allowedDirect);
+  const main =
+    "proxy-providers:\n  Flower: {type: http, url: https://vault.example/provider/flower/download-token}\n  Imm: {type: http, url: https://vault.example/provider/imm/download-token}\nrules: [MATCH,DIRECT]\n";
+  expect((await upload(env, main, "main")).shadowrocketSync?.status).toBe(
+    "ready",
+  );
+  relay.mockClear();
+  allowedDirect.mockClear();
+  const { syncAfterChange } = await import("../src/services/derived-sync.ts");
+  expect(
+    (await syncAfterChange(env, { slug: "main", force: true })).status,
+  ).toBe("ready");
+  expect(allowedDirect).toHaveBeenCalledOnce();
+  expect(allowedDirect.mock.calls[0]?.[0].hostname).toBe("other.example");
+  verify();
 });

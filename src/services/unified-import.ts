@@ -80,6 +80,7 @@ export interface UnifiedImportPlan {
 export interface UnifiedImportResult {
   orderSaved: boolean;
   settingsSaved: boolean;
+  failedSettings?: string[];
   providers: Array<{ slug: string; versionId: string }>;
   dependencies: Array<{ slug: string; versionId: string }>;
 }
@@ -1533,6 +1534,10 @@ export async function executeUnifiedImport(
   for (const item of preparedProviders) visit(item);
   const publishedIds = new Map<string, string>();
   const committedDeps: Array<{ slug: string; versionId: string }> = [];
+  const guards = new Map<
+    string,
+    Awaited<ReturnType<typeof storage.beginRouteChange>>
+  >();
   const committedProviders: Array<{ slug: string; versionId: string }> = [];
 
   try {
@@ -1559,6 +1564,11 @@ export async function executeUnifiedImport(
 
     // 2. Then publish visible providers
     for (const item of ordered) {
+      if (item.provider.sourceUrl)
+        guards.set(
+          item.provider.slug,
+          await storage.beginRouteChange(bucket, item.provider.slug),
+        );
       const internalDependencies =
         item.provider.publishInput.internalDependencies?.map((dep) => {
           const visible = bySlug.get(dep.slug);
@@ -1582,7 +1592,7 @@ export async function executeUnifiedImport(
       });
     }
 
-    let settingsSaved = true;
+    const failedSettings: string[] = [];
     for (const item of preparedProviders) {
       if (item.provider.sourceUrl) {
         try {
@@ -1595,10 +1605,14 @@ export async function executeUnifiedImport(
             item.provider.slug,
             item.provider.sourceUrl,
             settings.userAgent || undefined,
-            settings.fetchMode,
+            undefined,
           );
+          await guards.get(item.provider.slug)?.("saved", settings.fetchMode);
         } catch {
-          settingsSaved = false;
+          await guards
+            .get(item.provider.slug)?.("failed")
+            .catch(() => {});
+          failedSettings.push(item.provider.slug);
           console.warn("provider-source:import-sync-failed", {
             slug: item.provider.slug,
           });
@@ -1626,9 +1640,17 @@ export async function executeUnifiedImport(
       providers: committedProviders,
       dependencies: committedDeps,
       orderSaved,
-      settingsSaved,
+      settingsSaved: failedSettings.length === 0,
+      ...(failedSettings.length ? { failedSettings } : {}),
     };
   } catch (error) {
+    await Promise.allSettled(
+      [...guards].map(([slug, finish]) =>
+        finish(
+          committedProviders.some((c) => c.slug === slug) ? "failed" : "abort",
+        ),
+      ),
+    );
     const providerConflict =
       error instanceof storage.VersionPublishError &&
       (error.code === "VERSION_CONFLICT" ||
