@@ -716,7 +716,9 @@ export async function handleApi(
       };
       return errorResponse(
         data.code,
-        "无法刷新小火箭订阅",
+        data.reason
+          ? `无法刷新小火箭订阅：${data.reason}`
+          : "无法刷新小火箭订阅",
         statuses[data.code],
       );
     }

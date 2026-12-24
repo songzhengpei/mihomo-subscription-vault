@@ -49,6 +49,7 @@ export type ShadowrocketSync =
         | "BUILD_FAILED"
         | "NOT_FOUND"
         | "UNAVAILABLE";
+      reason?: string;
     };
 
 async function cachedDns(bucket: R2Bucket, manifest: DerivedManifest | null) {
@@ -142,7 +143,7 @@ export async function syncShadowrocket(
 
 function syncError(e: unknown): ShadowrocketSync {
   if (e instanceof AirportDnsError)
-    return { status: "failed", code: "DNS_NOT_READY" };
+    return { status: "failed", code: "DNS_NOT_READY", reason: e.message };
   if (e instanceof DerivedStorageError && e.code !== "CORRUPTED")
     return { status: "failed", code: e.code };
   if (e instanceof PublicProviderError && e.code === "CONFIG_NOT_FOUND")

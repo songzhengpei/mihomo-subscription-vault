@@ -621,7 +621,7 @@ async function refreshDns(slug) {
   try {
     const res = await api('/api/providers/' + encodeURIComponent(slug) + '/refresh-dns', { method: 'POST' });
     if (!loggedIn || generation !== sessionGeneration) return;
-    showToast(res.ok ? '解析 IP 已刷新' : '刷新解析 IP 失败，请稍后重试');
+    showToast(res.ok ? '解析 IP 已刷新' : (res.error?.message || '刷新解析 IP 失败，请稍后重试'));
     await loadProviders({ silent: true });
   } finally {
     if (generation === sessionGeneration) {

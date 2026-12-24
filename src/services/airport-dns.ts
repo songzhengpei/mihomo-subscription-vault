@@ -81,7 +81,11 @@ export function dohServers(input: unknown): string[] {
   return [...endpoints];
 }
 
-export function dnsPolicyValue(policy: unknown, host: string): unknown {
+export function dnsPolicyValue(
+  policy: unknown,
+  host: string,
+  allowMultiLevelStar = false,
+): unknown {
   const name = hostname(host);
   if (!name) return;
   let best = -1,
@@ -94,11 +98,13 @@ export function dnsPolicyValue(policy: unknown, host: string): unknown {
     if (!suffix) continue;
     const subdomain = name.endsWith("." + suffix);
     if (!subdomain && !(prefix === "+." && name === suffix)) continue;
-    if (prefix === "*." && name.slice(0, -suffix.length - 1).includes("."))
-      continue;
+    const multiLevelStar =
+      prefix === "*." && name.slice(0, -suffix.length - 1).includes(".");
+    if (multiLevelStar && !allowMultiLevelStar) continue;
     // Longest suffix first. On ties prefer a single level, then descendants only.
-    const rank =
-      suffix.length * 3 + (prefix === "*." ? 2 : prefix === "." ? 1 : 0);
+    const rank = multiLevelStar
+      ? suffix.length
+      : suffix.length * 4 + (prefix === "*." ? 3 : prefix === "." ? 2 : 1);
     if (rank > best) {
       best = rank;
       value = candidate;
@@ -119,11 +125,9 @@ export function airportDnsTargets(
   const useProxy = Array.isArray(proxy) ? proxy.length > 0 : !!proxy;
   const policy =
     dns[useProxy ? "proxy-server-nameserver-policy" : "nameserver-policy"];
-  const defaults = dohServers(useProxy ? proxy : dns.nameserver);
-  const fallback =
-    mode === "required" && useProxy && !defaults.length
-      ? dohServers(dns.nameserver)
-      : undefined;
+  const proxyDoh = dohServers(proxy);
+  const generalDoh = dohServers(dns.nameserver);
+  const defaults = useProxy ? proxyDoh : generalDoh;
   const seen = new Set<string>();
   for (const domain of domains) {
     if (isIP(domain.replace(/^\[|\]$/g, ""))) continue;
@@ -131,16 +135,37 @@ export function airportDnsTargets(
     if (!target) throw new AirportDnsError(invalidDomain);
     if (seen.has(target)) continue;
     seen.add(target);
-    const override = dnsPolicyValue(policy, target);
-    if (override === undefined && mode === "explicit-policy") continue;
-    let endpoints = override === undefined ? defaults : dohServers(override);
-    if (!endpoints.length && fallback) {
-      // Mixed Mihomo configs may only list plain DNS for proxy servers.
-      // Keep a usable proxy override ahead of the general HTTPS policy.
-      const general = dohServers(
-        dnsPolicyValue(dns["nameserver-policy"], target),
+    let endpoints: string[];
+    if (mode === "required") {
+      // Match historical imm-main-sync compatibility: check proxy policy then
+      // general policy, and fall back to nameserver DoH ahead of public proxy DNS.
+      const proxyOverride = dnsPolicyValue(
+        dns["proxy-server-nameserver-policy"],
+        target,
+        true,
       );
-      endpoints = general.length ? general : fallback;
+      const generalOverride = dnsPolicyValue(
+        dns["nameserver-policy"],
+        target,
+        true,
+      );
+      const override =
+        proxyOverride !== undefined ? proxyOverride : generalOverride;
+      if (override !== undefined) {
+        endpoints = dohServers(override);
+        if (!endpoints.length && generalOverride !== undefined) {
+          endpoints = dohServers(generalOverride);
+        }
+      } else {
+        endpoints = [...new Set([...generalDoh, ...proxyDoh])];
+      }
+      if (!endpoints.length) {
+        endpoints = [...new Set([...generalDoh, ...proxyDoh])];
+      }
+    } else {
+      const override = dnsPolicyValue(policy, target);
+      if (override === undefined && mode === "explicit-policy") continue;
+      endpoints = override === undefined ? defaults : dohServers(override);
     }
     if (!endpoints.length) throw new AirportDnsError(missingEndpoint);
     if (targets.size >= hardLimit) throw new AirportDnsError(budgetExceeded);
@@ -234,7 +259,6 @@ function publicAnswers(
       } else if (publicIPv4(rr.data)) addresses.push(rr.data);
     }
     if (addresses.length) {
-      if (alias) return;
       return { addresses, ttl: Math.max(0, ttl - age) };
     }
     name = alias;

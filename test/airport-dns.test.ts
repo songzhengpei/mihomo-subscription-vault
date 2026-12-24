@@ -129,6 +129,26 @@ describe("airport DNS policy", () => {
         "required",
       ),
     ).toThrow();
+    expect(
+      airportDnsTargets(
+        {
+          "proxy-server-nameserver": [other],
+          nameserver: [endpoint],
+        },
+        [domain],
+        "required",
+      ).get(domain),
+    ).toEqual([endpoint + "#DIRECT", other + "#DIRECT"]);
+    expect(
+      airportDnsTargets(
+        {
+          "proxy-server-nameserver-policy": { "*.example.net": other },
+          nameserver: [endpoint],
+        },
+        ["sub." + domain],
+        "required",
+      ).get("sub." + domain),
+    ).toEqual([other + "#DIRECT"]);
   });
 
   it("rejects insecure, credentialed, local and low-port endpoints before fetching", () => {

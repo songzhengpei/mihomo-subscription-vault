@@ -224,9 +224,10 @@ rules: [MATCH,DIRECT]
     answer.ip = "";
     const b = await upload(env, source.replace("oldpw", "newpw"));
     expect(b.meta.versionId).not.toBe(a.meta.versionId);
-    expect(b.shadowrocketSync).toEqual({
+    expect(b.shadowrocketSync).toMatchObject({
       status: "failed",
       code: "DNS_NOT_READY",
+      reason: "专用 DNS 未返回可用的 IPv4 地址",
     });
     const res = await download(env);
     expect(res.status).toBe(503);
