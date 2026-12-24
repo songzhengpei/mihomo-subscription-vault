@@ -68,6 +68,7 @@ export interface DnsDiagnostics {
   suspectStaleUpstream?: boolean;
 }
 export interface UpdateRequest {
+  expectedFetchMode?: FetchMode;
   dnsMode?: DnsMode;
   fetchMode?: FetchMode;
   name: string;

@@ -519,3 +519,106 @@ it("maps pinned /fetch AbortError timeouts to TIMEOUT and decodes uppercase GZIP
   expect(decoded.headers.has("content-encoding")).toBe(false);
   expect(decoded.headers.has("content-length")).toBe(false);
 });
+
+it("uses a single deadline across redirects and forwards only final subscription metadata", async () => {
+  const fetchImpl = vi
+    .fn()
+    .mockResolvedValueOnce(
+      new Response(null, {
+        status: 302,
+        headers: {
+          Location: "https://cdn.example/sub",
+          "Subscription-Userinfo": "total=1",
+        },
+      }),
+    )
+    .mockResolvedValueOnce(
+      new Response("yaml", {
+        headers: {
+          "Subscription-Userinfo": "up=10; down=20; total=200",
+          "Profile-Update-Interval": "12",
+          "Profile-Web-Page-Url": "https://portal.example",
+          "Set-Cookie": "secret",
+          "Content-Disposition": "private",
+        },
+      }),
+    );
+  await withRelay(fetchImpl, async (base) => {
+    const response = await fetch(base + "/fetch", {
+      method: "POST",
+      body: JSON.stringify({ url: "https://airport.example/sub" }),
+    });
+    expect(await response.text()).toBe("yaml");
+    expect(response.headers.get("subscription-userinfo")).toBe(
+      "up=10; down=20; total=200",
+    );
+    expect(response.headers.get("profile-update-interval")).toBe("12");
+    expect(response.headers.get("profile-web-page-url")).toBe(
+      "https://portal.example",
+    );
+    expect(response.headers.get("x-vault-upstream-host")).toBe("cdn.example");
+    expect(response.headers.has("set-cookie")).toBe(false);
+    expect(response.headers.has("content-disposition")).toBe(false);
+    expect(fetchImpl.mock.calls[0]![1].signal).toBe(
+      fetchImpl.mock.calls[1]![1].signal,
+    );
+  });
+});
+
+it.each([fetchRemoteSubscription, fetchRemoteDoh])(
+  "never connects after client cancellation during DNS (%s)",
+  async (run) => {
+    const client = new AbortController();
+    const fetchImpl = vi.fn();
+    const resolver = vi.fn(async () => {
+      client.abort();
+      return [{ address: "8.8.8.8", family: 4 }];
+    });
+    await expect(
+      run(
+        { ...dohInput, url: "https://airport.example/sub" },
+        { fetchImpl, resolver, clientSignal: client.signal },
+      ),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  },
+);
+
+it("does not turn malformed DNS Age into a fresh answer", async () => {
+  const fetchImpl = vi.fn(
+    async () =>
+      new Response(Buffer.alloc(12), {
+        headers: { "Content-Type": mime, Age: "invalid" },
+      }),
+  );
+  await expect(
+    fetchRemoteDoh(dohInput, { fetchImpl, resolver: publicResolver }),
+  ).rejects.toThrow("RESPONSE_BODY");
+});
+
+it.each([401, 429])(
+  "preserves HTTP %d without consuming the upstream rejection page",
+  async (status) => {
+    const cancel = vi.fn();
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(new ReadableStream({ cancel }), {
+          status,
+          headers: {
+            "Content-Length": "99999999",
+            "Subscription-Userinfo": "total=1",
+          },
+        }),
+    );
+    await withRelay(fetchImpl, async (base) => {
+      const res = await fetch(base + "/fetch", {
+        method: "POST",
+        body: JSON.stringify({ url: "https://airport.example/sub" }),
+      });
+      expect(res.status).toBe(status);
+      expect(await res.text()).toBe("");
+      expect(res.headers.has("subscription-userinfo")).toBe(false);
+      expect(cancel).toHaveBeenCalledOnce();
+    });
+  },
+);

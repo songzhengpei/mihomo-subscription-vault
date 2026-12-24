@@ -226,6 +226,15 @@ async function fetchWithBrowserFallback(
             signal: controller.signal,
             redirect: "follow",
           });
+          if (response.status === 401 || response.status === 429) {
+            await response.body?.cancel().catch(() => {});
+            return {
+              status: response.status,
+              finalUrl: response.url,
+              headers: {} as Record<string, string>,
+              content: "",
+            };
+          }
           const reader = response.body?.getReader();
           if (!reader) throw new Error("No response body");
           const decoder = new TextDecoder();
@@ -318,7 +327,7 @@ async function fetchWithPrivateRelay(
     },
   );
   const relayError = response.headers.get("x-vault-relay-error");
-  if (relayError) {
+  if (relayError !== null) {
     await response.body?.cancel();
     throw new Error(`私有兼容中继请求失败 (${relayError})`);
   }
@@ -328,7 +337,12 @@ async function fetchWithPrivateRelay(
   }
 
   const finalHost = response.headers.get("x-vault-upstream-host");
-  if (!finalHost || finalHost.includes("/") || finalHost.includes("\\")) {
+  if (
+    !finalHost ||
+    !/^(?:[a-z0-9.-]+|\[[a-f0-9:]+\])$/i.test(finalHost) ||
+    !validateUrl(`https://${finalHost}/`).valid ||
+    new URL(`https://${finalHost}/`).hostname !== finalHost.toLowerCase()
+  ) {
     await response.body?.cancel();
     throw new Error("私有兼容中继未返回有效的上游主机");
   }
@@ -484,6 +498,11 @@ async function computeNodeStats(
   };
 }
 
+// Authorization and rate limit responses supersede an earlier direct 403.
+function useFallbackResponse(response: Response) {
+  return response.ok || response.status === 401 || response.status === 429;
+}
+
 async function acquireUpstream(
   sourceUrl: string,
   env: Env,
@@ -528,7 +547,7 @@ async function acquireUpstream(
       const browserResult = await traceFetch(trace, "browser", () =>
         fetchWithBrowserFallback(env, sourceUrl, config, userAgent),
       );
-      if (browserResult.response.ok) {
+      if (useFallbackResponse(browserResult.response)) {
         await fetched.response.body?.cancel?.();
         fetched = browserResult;
         fetchMethod = "browser";
@@ -558,7 +577,7 @@ async function acquireUpstream(
       const relayResult = await traceFetch(trace, "relay", () =>
         fetchWithPrivateRelay(env, sourceUrl, config, userAgent),
       );
-      if (relayResult.response.ok) {
+      if (useFallbackResponse(relayResult.response)) {
         await fetched.response.body?.cancel?.();
         fetched = relayResult;
         fetchMethod = "relay";
@@ -589,6 +608,7 @@ export async function updateProvider(
   requestId = generateRequestId(),
   trace: UpdateTrace = {},
   dnsMode?: DnsMode,
+  expectedFetchMode?: FetchMode,
 ): Promise<{
   meta: ProviderMeta;
   isNew: boolean;
@@ -653,6 +673,16 @@ export async function updateProvider(
       slug,
       online ? (requestedMode ?? prior.fetchMode) : prior.fetchMode,
     );
+    // A stale quick/batch action must never send an old URL via a new exit.
+    if (
+      expectedFetchMode !== undefined &&
+      (!stored ||
+        mode !== expectedFetchMode ||
+        source !== prior.sourceUrl ||
+        userAgent !== normalizeUpstreamUserAgent(prior.userAgent))
+    ) {
+      throw new Error("来源设置已变更，请刷新后重试");
+    }
     const changeSettings = online || !stored || dnsMode !== undefined;
     let finish:
       Awaited<ReturnType<typeof storage.beginRouteChange>> | undefined;

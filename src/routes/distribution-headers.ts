@@ -1,3 +1,4 @@
+import { validUserinfo } from "../services/subscription-userinfo.ts";
 import type { ProviderDistributionMetadata } from "../types.ts";
 import { validateUrl } from "../security/ssrf.ts";
 
@@ -10,19 +11,7 @@ export function distributionHeaders(
 ) {
   const { subscriptionUserinfo, profileUpdateInterval, profileWebPageUrl } =
     metadata;
-  if (
-    subscriptionUserinfo &&
-    subscriptionUserinfo.length <= 1024 &&
-    /^[\x20-\x7e]+$/.test(subscriptionUserinfo) &&
-    subscriptionUserinfo
-      .replace(/;\s*$/, "")
-      .split(";")
-      .every((field) =>
-        /^\s*(?:upload|download|total|expire|up|down)\s*=\s*\d+\s*$/i.test(
-          field,
-        ),
-      )
-  )
+  if (validUserinfo(subscriptionUserinfo))
     headers.set("subscription-userinfo", subscriptionUserinfo);
   if (profileUpdateInterval && /^\d{1,9}$/.test(profileUpdateInterval))
     headers.set("profile-update-interval", profileUpdateInterval);

@@ -108,18 +108,24 @@ function isFakeIpAddress(address) {
   return a === 198 && (b === 18 || b === 19);
 }
 
-async function resolveWithDoh(hostname, fetchImpl = fetch) {
+async function resolveWithDoh(hostname, fetchImpl = fetch, signal) {
   const addresses = [];
   for (const type of ["A", "AAAA"]) {
+    signal?.throwIfAborted();
     const endpoint = new URL("https://dns.google/resolve");
     endpoint.searchParams.set("name", hostname);
     endpoint.searchParams.set("type", type);
     const response = await fetchImpl(endpoint, {
       redirect: "manual",
       headers: { Accept: "application/dns-json" },
-      signal: AbortSignal.timeout(5000),
+      signal: signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(5000)])
+        : AbortSignal.timeout(5000),
     });
-    if (!response.ok) throw new Error("DNS_LOOKUP");
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error("DNS_LOOKUP");
+    }
     const result = await response.json();
     if (result.Status !== 0 && result.Status !== 3)
       throw new Error("DNS_LOOKUP");
@@ -140,7 +146,7 @@ async function resolveWithDoh(hostname, fetchImpl = fetch) {
 
 export async function resolvePublicAddresses(
   hostname,
-  { lookupImpl = lookup, fetchImpl = fetch } = {},
+  { lookupImpl = lookup, fetchImpl = fetch, signal } = {},
 ) {
   const localAddresses = await lookupImpl(hostname, {
     all: true,
@@ -150,7 +156,7 @@ export async function resolvePublicAddresses(
     localAddresses.length > 0 &&
     localAddresses.every(({ address }) => isFakeIpAddress(address))
   ) {
-    return resolveWithDoh(hostname, fetchImpl);
+    return resolveWithDoh(hostname, fetchImpl, signal);
   }
   return localAddresses;
 }
@@ -179,7 +185,12 @@ export async function validateRemoteUrl(
   return (await resolveTarget(urlString, resolver)).url;
 }
 
-async function resolveTarget(urlString, resolver, ports = new Set([443])) {
+async function resolveTarget(
+  urlString,
+  resolver,
+  ports = new Set([443]),
+  signal,
+) {
   let url;
   try {
     url = new URL(urlString);
@@ -206,7 +217,7 @@ async function resolveTarget(urlString, resolver, ports = new Set([443])) {
   const literalFamily = isIP(hostname);
   const addresses = literalFamily
     ? [{ address: hostname, family: literalFamily }]
-    : await resolver(hostname, { all: true, verbatim: true });
+    : await resolver(hostname, { all: true, verbatim: true, signal });
   if (
     addresses.length === 0 ||
     addresses.some(({ address }) => isPrivateAddress(address))
@@ -334,9 +345,35 @@ async function readResponseBody(response, maxBytes) {
   return body;
 }
 
+async function withinDeadline(timeoutMs, clientSignal, run) {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const signal = clientSignal
+    ? AbortSignal.any([clientSignal, timeout])
+    : timeout;
+  signal.throwIfAborted();
+  // DNS lookup itself may outlive the timeout. Never connect after expiry.
+  try {
+    return await Promise.race([
+      run(signal),
+      new Promise((_, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason), {
+          once: true,
+        }),
+      ),
+    ]);
+  } catch (error) {
+    if (signal.aborted) throw signal.reason;
+    throw error;
+  }
+}
+
 export async function fetchRemoteSubscription(
   input,
-  { fetchImpl = pinnedFetch, resolver = resolvePublicAddresses } = {},
+  {
+    fetchImpl = pinnedFetch,
+    resolver = resolvePublicAddresses,
+    clientSignal = /** @type {AbortSignal | undefined} */ (undefined),
+  } = {},
 ) {
   const maxBytes = boundedInteger(
     input.maxBytes,
@@ -357,47 +394,65 @@ export async function fetchRemoteSubscription(
     60_000,
   );
   const userAgent = normalizeUserAgent(input.userAgent);
-  let target = await resolveTarget(input.url, resolver);
+  return withinDeadline(timeoutMs, clientSignal, async (signal) => {
+    let target = await resolveTarget(input.url, resolver, undefined, signal);
 
-  for (let redirectCount = 0; ; redirectCount += 1) {
-    const { url: currentUrl, addresses } = target;
-    const response = await fetchImpl(currentUrl, {
-      addresses,
-      method: "GET",
-      headers: {
-        "User-Agent": userAgent,
-        Accept:
-          "text/yaml, application/yaml, application/json, text/plain, */*",
-        "Accept-Encoding": "gzip, br",
-      },
-      redirect: "manual",
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    for (let redirectCount = 0; ; redirectCount += 1) {
+      signal.throwIfAborted();
+      const { url: currentUrl, addresses } = target;
+      const response = await fetchImpl(currentUrl, {
+        addresses,
+        method: "GET",
+        headers: {
+          "User-Agent": userAgent,
+          Accept:
+            "text/yaml, application/yaml, application/json, text/plain, */*",
+          "Accept-Encoding": "gzip, br",
+        },
+        redirect: "manual",
+        signal,
+      });
 
-    const location = response.headers.get("location");
-    if (response.status >= 300 && response.status < 400 && location) {
-      await response.body?.cancel();
-      if (redirectCount >= maxRedirects) throw new Error("REDIRECT_LIMIT");
-      target = await resolveTarget(
-        new URL(location, currentUrl).toString(),
-        resolver,
-      );
-      continue;
+      if (response.status === 401 || response.status === 429) {
+        await response.body?.cancel().catch(() => {});
+        return {
+          status: response.status,
+          finalHost: currentUrl.hostname,
+          headers: new Headers(),
+          body: new Uint8Array(),
+        };
+      }
+      const location = response.headers.get("location");
+      if (response.status >= 300 && response.status < 400 && location) {
+        await response.body?.cancel();
+        if (redirectCount >= maxRedirects) throw new Error("REDIRECT_LIMIT");
+        target = await resolveTarget(
+          new URL(location, currentUrl).toString(),
+          resolver,
+          undefined,
+          signal,
+        );
+        continue;
+      }
+
+      return {
+        status: response.status,
+        finalHost: currentUrl.hostname,
+        headers: response.headers,
+        body: await readResponseBody(response, maxBytes),
+      };
     }
-
-    return {
-      status: response.status,
-      finalHost: currentUrl.hostname,
-      headers: response.headers,
-      body: await readResponseBody(response, maxBytes),
-    };
-  }
+  });
 }
 
 const DNS_TYPE = "application/dns-message";
 export async function fetchRemoteDoh(
   input,
-  { fetchImpl = pinnedFetch, resolver = resolvePublicAddresses } = {},
+  {
+    fetchImpl = pinnedFetch,
+    resolver = resolvePublicAddresses,
+    clientSignal = /** @type {AbortSignal | undefined} */ (undefined),
+  } = {},
 ) {
   const { query, url } = input;
   if (
@@ -414,11 +469,9 @@ export async function fetchRemoteDoh(
     body.toString("base64") !== query
   )
     throw new Error("REQUEST_BODY");
-  const signal = AbortSignal.timeout(
-    boundedInteger(input.timeoutMs, 4500, 500, 15000),
-  );
-  const run = async () => {
-    const target = await resolveTarget(url, resolver, dohPorts());
+  const timeoutMs = boundedInteger(input.timeoutMs, 4500, 500, 15000);
+  const run = async (signal) => {
+    const target = await resolveTarget(url, resolver, dohPorts(), signal);
     signal.throwIfAborted();
     const upstream = await fetchImpl(target.url, {
       addresses: target.addresses,
@@ -443,26 +496,17 @@ export async function fetchRemoteDoh(
       return { status: upstream.status, body: Buffer.alloc(0) };
     }
     const age = upstream.headers.get("age");
+    if (age !== null && !/^[0-9]+$/.test(age)) {
+      await upstream.body?.cancel();
+      throw new Error("RESPONSE_BODY");
+    }
     return {
       status: upstream.status,
       body: await readResponseBody(upstream, 65535),
-      age: age && /^[0-9]+$/.test(age) ? age : undefined,
+      age: age ?? undefined,
     };
   };
-  // DNS lookup itself may outlive the timeout. Never connect after expiry.
-  try {
-    return await Promise.race([
-      run(),
-      new Promise((_, reject) =>
-        signal.addEventListener("abort", () => reject(signal.reason), {
-          once: true,
-        }),
-      ),
-    ]);
-  } catch (error) {
-    if (signal.aborted) throw signal.reason;
-    throw error;
-  }
+  return withinDeadline(timeoutMs, clientSignal, run);
 }
 
 async function readJsonRequest(request, limit = MAX_REQUEST_BYTES) {
@@ -500,11 +544,16 @@ export function createRelayServer(options = {}) {
       return;
     }
 
+    const client = new AbortController();
+    response.once("close", () => {
+      if (!response.writableFinished) client.abort();
+    });
+    const transport = { ...options, clientSignal: client.signal };
     try {
       if (doh) {
         const result = await fetchRemoteDoh(
           await readJsonRequest(request, 8192),
-          options,
+          transport,
         );
         const headers = {
           "X-Vault-Relay": "1",
@@ -517,7 +566,7 @@ export function createRelayServer(options = {}) {
         return;
       }
       const input = await readJsonRequest(request);
-      const result = await fetchRemoteSubscription(input, options);
+      const result = await fetchRemoteSubscription(input, transport);
       const headers = {
         "Content-Type": "application/octet-stream",
         "Content-Length": String(result.body.byteLength),
@@ -531,6 +580,7 @@ export function createRelayServer(options = {}) {
       response.writeHead(result.status, headers);
       response.end(result.body);
     } catch (error) {
+      if (client.signal.aborted) return;
       const code =
         error instanceof Error &&
         /^(URL_(FORMAT|PROTOCOL|CREDENTIALS|PORT|PRIVATE)|REQUEST_(BODY|TOO_LARGE)|RESPONSE_(BODY|TOO_LARGE)|DNS_LOOKUP|USER_AGENT|REDIRECT_LIMIT)$/.test(

@@ -81,6 +81,7 @@ export function failureSummary(error: unknown, phase?: UpdatePhase): string {
       /\r?\n/,
       1,
     )[0] ?? "";
+  if (message === "来源设置已变更，请刷新后重试") return message;
   if (/^YAML 解析失败/.test(message)) {
     const point = message.match(/\((\d{1,7}):(\d{1,6})\)/);
     const location = point

@@ -1,4 +1,4 @@
-import type { Env } from "../src/types.ts";
+import type { Env, UpdateRequest } from "../src/types.ts";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { updateActivityLog } from "../src/services/activity-log.ts";
 import * as storage from "../src/services/storage.ts";
@@ -910,14 +910,18 @@ describe("update flow", () => {
     "https://upstream.example.com/sub/private-subscription-token";
   const yaml =
     "proxies:\n  - { name: Test, type: ss, server: demo.example.org, port: 443, cipher: aes-128-gcm, password: test }";
-  const runUpdate = async (fetchMode?: string, bindings: Partial<Env> = {}) => {
+  const runUpdate = async (
+    fetchMode?: string,
+    bindings: Partial<Env> = {},
+    overrides: Partial<UpdateRequest> = {},
+  ) => {
     const path = "/api/providers/demo/update";
     return readJson(
       (await handleApi(
         makeRequest(path, {
           method: "POST",
           token: testEnv.ADMIN_TOKEN,
-          body: { name: "demo", sourceUrl, fetchMode },
+          body: { name: "demo", sourceUrl, fetchMode, ...overrides },
         }),
         { ...testEnv, ...bindings },
         path,
@@ -1180,6 +1184,112 @@ describe("update flow", () => {
     expect((await runUpdate("direct")).ok).toBe(true);
     expect(await mockBucket.head("providers/demo/latest.json")).toBeTruthy();
     expect((await activity()).status).toBe(503);
+  });
+
+  it("blocks stale quick and batch updates before any outbound call", async () => {
+    mockFetch(yaml);
+    expect((await runUpdate("direct")).ok).toBe(true);
+    vi.stubGlobal("fetch", vi.fn());
+    const relay = vi.fn();
+    const bindings = { UPSTREAM_RELAY: { fetch: relay } as unknown as Fetcher };
+    for (const stale of [
+      { expectedFetchMode: "relay" },
+      { expectedFetchMode: "direct", sourceUrl: "https://old.example/key" },
+      { expectedFetchMode: "direct", userAgent: "old" },
+    ] as const) {
+      expect(
+        (await runUpdate(undefined, bindings, stale)).error?.message,
+      ).toContain("来源设置已变更");
+    }
+    expect(fetch).not.toHaveBeenCalled();
+    expect(relay).not.toHaveBeenCalled();
+    mockFetch(yaml);
+    expect(
+      (await runUpdate(undefined, bindings, { expectedFetchMode: "direct" }))
+        .ok,
+    ).toBe(true);
+  });
+
+  it.each([
+    "user@public.example",
+    "public.example?token=hidden",
+    "127.0.0.1",
+    "public.example:443",
+  ])("rejects malformed relay host %s before publication", async (host) => {
+    const relay = vi.fn(
+      async () =>
+        new Response(yaml, {
+          headers: { "X-Vault-Relay": "1", "X-Vault-Upstream-Host": host },
+        }),
+    );
+    const result = await runUpdate("relay", {
+      UPSTREAM_RELAY: { fetch: relay } as unknown as Fetcher,
+    });
+    expect(result.ok).toBe(false);
+    expect(JSON.stringify(result)).not.toContain("hidden");
+    expect(await mockBucket.head("providers/demo/latest.json")).toBeFalsy();
+  });
+
+  it("carries traffic-only updates from the private HTTP relay through storage to GET and conditional HEAD", async () => {
+    const { createRelayServer } = await import("../scripts/upstream-relay.mjs");
+    let traffic = "upload=0; download=1; total=100";
+    const upstream = vi.fn(
+      async () =>
+        new Response(yaml, {
+          headers: {
+            "Subscription-Userinfo": traffic,
+            "Profile-Update-Interval": "12",
+            "Profile-Web-Page-Url": "https://portal.example",
+          },
+        }),
+    );
+    const server = createRelayServer({
+      fetchImpl: upstream,
+      resolver: async () => [{ address: "8.8.8.8", family: 4 }],
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    try {
+      const { port } = server.address() as { port: number };
+      const localFetch = fetch;
+      vi.stubGlobal("fetch", vi.fn());
+      const bindings = {
+        UPSTREAM_RELAY: {
+          fetch: (url: string, init: RequestInit) => {
+            expect(url).toBe("http://upstream-relay.internal/fetch");
+            return localFetch("http://127.0.0.1:" + port + "/fetch", init);
+          },
+        } as unknown as Fetcher,
+      };
+      const url = "https://example.com/provider/demo/" + testEnv.DOWNLOAD_TOKEN;
+      expect((await runUpdate("relay", bindings)).ok).toBe(true);
+      const first = await handleProvider(new Request(url), testEnv, "demo");
+      expect(first.headers.get("subscription-userinfo")).toBe(traffic);
+      traffic = "upload=0; download=9; total=100";
+      expect(
+        (await runUpdate(undefined, bindings, { expectedFetchMode: "relay" }))
+          .ok,
+      ).toBe(true);
+      const hit = await handleProvider(
+        new Request(url, {
+          method: "HEAD",
+          headers: { "If-None-Match": first.headers.get("etag")! },
+        }),
+        testEnv,
+        "demo",
+      );
+      expect(hit.status).toBe(304);
+      expect(hit.headers.get("subscription-userinfo")).toBe(traffic);
+      expect(hit.headers.get("profile-update-interval")).toBe("12");
+      expect(hit.headers.get("profile-web-page-url")).toBe(
+        "https://portal.example",
+      );
+      expect(upstream).toHaveBeenCalledTimes(2);
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   it("persists dedicated relay routing without trying direct or browser", async () => {
@@ -1594,6 +1704,54 @@ describe("update flow", () => {
     await request("https://example.org/", 3);
     expect(send).toHaveBeenCalledOnce();
   });
+
+  it.each([401, 429])(
+    "stops automatic fallback and reports HTTP %d even after direct 403",
+    async (status) => {
+      const relay = vi.fn(
+        async () =>
+          new Response(null, {
+            status,
+            headers: {
+              "X-Vault-Relay": "1",
+              "X-Vault-Upstream-Host": "upstream.example.com",
+            },
+          }),
+      );
+      const bindings = {
+        UPSTREAM_RELAY: { fetch: relay } as unknown as Fetcher,
+      };
+      const page = {
+        setUserAgent: vi.fn(),
+        setRequestInterception: vi.fn(),
+        on: vi.fn(),
+        goto: vi.fn(),
+        evaluate: vi.fn().mockResolvedValue({
+          status,
+          finalUrl: sourceUrl,
+          headers: {},
+          content: "",
+        }),
+      };
+      browserMock.launch.mockResolvedValue({
+        newPage: async () => page,
+        close: vi.fn(),
+      });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => new Response("Forbidden", { status: 403 })),
+      );
+      expect(
+        (await runUpdate("auto", { ...bindings, BROWSER: {} as Fetcher })).error
+          ?.message,
+      ).toContain("HTTP " + status);
+      expect(relay).not.toHaveBeenCalled();
+      expect((await runUpdate("auto", bindings)).error?.message).toContain(
+        "HTTP " + status,
+      );
+      expect(relay).toHaveBeenCalledOnce();
+    },
+  );
 
   it("retains the direct 403 and closes a non-ok fallback relay response", async () => {
     vi.stubGlobal(

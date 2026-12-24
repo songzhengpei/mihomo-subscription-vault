@@ -1,3 +1,4 @@
+import { validUserinfo } from "./subscription-userinfo.ts";
 import type {
   Env,
   UnifiedExportErrorCode,
@@ -124,7 +125,7 @@ function validateDownloadToken(token: string): void {
 function parseSubscriptionUserinfo(
   header: string,
 ): { upload: number; download: number; total: number; expire: number } | null {
-  if (!header || typeof header !== "string") return null;
+  if (!validUserinfo(header)) return null;
   const result: Record<string, number> = {};
   for (const part of header.split(";")) {
     const trimmed = part.trim();
@@ -138,8 +139,8 @@ function parseSubscriptionUserinfo(
   }
   if (Object.keys(result).length === 0) return null;
   return {
-    upload: result["upload"] ?? 0,
-    download: result["download"] ?? 0,
+    upload: result["upload"] ?? result["up"] ?? 0,
+    download: result["download"] ?? result["down"] ?? 0,
     total: result["total"] ?? 0,
     expire: result["expire"] ?? 0,
   };

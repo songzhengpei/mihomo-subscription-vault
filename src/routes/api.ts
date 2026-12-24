@@ -444,6 +444,7 @@ export async function handleApi(
     let source: string | { body: ReadableStream<Uint8Array> };
     let name: string;
     let userAgent: string | undefined;
+    let expectedFetchMode: UpdateRequest["expectedFetchMode"];
     let fetchMode: UpdateRequest["fetchMode"];
     let dnsMode: unknown;
     if (updateMatch[2] === "upload") {
@@ -473,6 +474,14 @@ export async function handleApi(
       source = body.sourceUrl;
       name = body.name;
       userAgent = body.userAgent;
+      if (
+        body.expectedFetchMode !== undefined &&
+        (!FETCH_MODES.includes(body.expectedFetchMode) ||
+          body.fetchMode !== undefined ||
+          body.dnsMode !== undefined)
+      )
+        return errorResponse("INVALID_FETCH_MODE", "快速更新参数无效");
+      expectedFetchMode = body.expectedFetchMode;
       fetchMode = body.fetchMode;
       dnsMode = body.dnsMode;
     }
@@ -509,6 +518,7 @@ export async function handleApi(
         activityId,
         trace,
         dnsMode,
+        expectedFetchMode,
       );
       const sync = result.mainConfigSync?.status;
       const notes = [];

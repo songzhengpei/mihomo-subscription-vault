@@ -945,28 +945,30 @@ describe("unified-export", () => {
       expect(option.update_interval).toBe(60);
     });
 
-    it("G6: subscriptionUserinfo parsed into extra", async () => {
-      await seedV1Provider(bucket, {
-        subscriptionUserinfo:
-          "upload=100; download=200; total=1000; expire=1800000000",
-      });
-      const res = await callUnifiedExport(bucket);
-      const data = new Uint8Array(await res.arrayBuffer());
-      const files = parseZip(data);
-      const profilesYaml = new TextDecoder().decode(
-        files.get("profiles.yaml")!,
-      );
-      const jsYaml = await import("js-yaml");
-      const parsed = jsYaml.load(profilesYaml) as {
-        items: Record<string, unknown>[];
-      };
-      const extra = (parsed.items[0] as Record<string, unknown>)
-        .extra as Record<string, unknown>;
-      expect(extra.upload).toBe(100);
-      expect(extra.download).toBe(200);
-      expect(extra.total).toBe(1000);
-      expect(extra.expire).toBe(1800000000);
-    });
+    it.each(["upload=100; download=200", "UP=100; down = 200"])(
+      "G6: subscriptionUserinfo parsed into extra (%s)",
+      async (traffic) => {
+        await seedV1Provider(bucket, {
+          subscriptionUserinfo: traffic + "; total=1000; expire=1800000000",
+        });
+        const res = await callUnifiedExport(bucket);
+        const data = new Uint8Array(await res.arrayBuffer());
+        const files = parseZip(data);
+        const profilesYaml = new TextDecoder().decode(
+          files.get("profiles.yaml")!,
+        );
+        const jsYaml = await import("js-yaml");
+        const parsed = jsYaml.load(profilesYaml) as {
+          items: Record<string, unknown>[];
+        };
+        const extra = (parsed.items[0] as Record<string, unknown>)
+          .extra as Record<string, unknown>;
+        expect(extra.upload).toBe(100);
+        expect(extra.download).toBe(200);
+        expect(extra.total).toBe(1000);
+        expect(extra.expire).toBe(1800000000);
+      },
+    );
 
     it("G7: no subscriptionUserinfo → no extra", async () => {
       await seedV1Provider(bucket); // no subscriptionUserinfo
