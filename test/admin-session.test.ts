@@ -1,4 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { createHmac, pbkdf2Sync } from "node:crypto";
+import {
+  createPasswordHash,
+  verifyPassword,
+} from "../src/security/password.ts";
+import { verifyAdminAuth } from "../src/security/auth.ts";
 import {
   handleAdminAuthRoute,
   hasValidAdminSession,
@@ -54,6 +60,94 @@ function loginRequest(
 }
 
 describe("admin password session", () => {
+  it("interoperates with existing Node password hashes and their exact encoding", async () => {
+    const password = "🔐 原始密码 password";
+    const salt = Buffer.from("0123456789abcdef");
+    const legacy = pbkdf2Sync(password, salt, 100_001, 32, "sha256");
+    const encoded = [
+      "pbkdf2-sha256",
+      "100001",
+      salt.toString("base64url"),
+      legacy.toString("base64url"),
+    ].join("$");
+    expect(await verifyPassword(password, encoded)).toBe(true);
+    expect(await verifyPassword("wrong", encoded)).toBe(false);
+    expect(
+      await verifyPassword(password, encoded.replace("100001", "99999")),
+    ).toBe(false);
+    const [scheme, iterations, encodedSalt, hash] = (
+      await createPasswordHash(password)
+    ).split("$");
+    expect([scheme, iterations]).toEqual(["pbkdf2-sha256", "100000"]);
+    expect(hash).toBe(
+      pbkdf2Sync(
+        password,
+        Buffer.from(encodedSalt!, "base64url"),
+        100_000,
+        32,
+        "sha256",
+      ).toString("base64url"),
+    );
+  });
+
+  it("requires same-origin evidence on cookie writes, including mixed Bearer requests", async () => {
+    const env = await makeEnv();
+    const payload = Buffer.from(
+      JSON.stringify({ v: 1, sub: env.ADMIN_USERNAME, iat: 1000, exp: 29800 }),
+    ).toString("base64url");
+    const signature = createHmac("sha256", env.SESSION_SECRET!)
+      .update(payload)
+      .digest("base64url");
+    const Cookie = `__Host-msv_admin_session=${payload}.${signature}`;
+    const write = (headers: Record<string, string>) =>
+      new Request("https://vault.example/api/providers", {
+        method: "POST",
+        headers,
+      });
+    const bearer = { Authorization: `Bearer ${env.ADMIN_TOKEN}` };
+    expect(verifyAdminAuth(write(bearer), env)).toBe(true);
+    expect(verifyAdminAuth(write({ ...bearer, Cookie }), env)).toBe(false);
+    expect(await hasValidAdminSession(write({ Cookie }), env, 1001)).toBe(
+      false,
+    );
+    expect(
+      await hasValidAdminSession(
+        write({ Cookie, Origin: "https://vault.example" }),
+        env,
+        1001,
+      ),
+    ).toBe(true);
+    expect(
+      await hasValidAdminSession(
+        write({ Cookie, "Sec-Fetch-Site": "same-origin" }),
+        env,
+        1001,
+      ),
+    ).toBe(true);
+    expect(
+      await hasValidAdminSession(
+        write({ Cookie, "Sec-Fetch-Site": "same-site" }),
+        env,
+        1001,
+      ),
+    ).toBe(false);
+    expect(
+      await hasValidAdminSession(
+        write({
+          Cookie,
+          Origin: "https://evil.example",
+          "Sec-Fetch-Site": "same-origin",
+        }),
+        env,
+        1001,
+      ),
+    ).toBe(false);
+    expect(
+      (await handleAdminAuthRoute(write({ Cookie }), env, "/api/auth/logout"))
+        ?.status,
+    ).toBe(403);
+  });
+
   it("logs in and authenticates a signed browser-session cookie", async () => {
     const env = await makeEnv();
     const response = await handleAdminAuthRoute(

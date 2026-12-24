@@ -40,6 +40,16 @@ class MockR2Bucket {
   /** Keys whose next get should return null (simulate missing object). */
   private getFail = new Set<string>();
 
+  async head(key: string) {
+    const data = this.store.get(key);
+    return data === undefined
+      ? null
+      : {
+          key,
+          etag: this.etags.get(key),
+          size: new TextEncoder().encode(data).length,
+        };
+  }
   async get(key: string): Promise<unknown> {
     if (this.getFail.has(key)) {
       this.getFail.delete(key);
@@ -128,9 +138,18 @@ class MockR2Bucket {
   async list(opts?: { prefix?: string; delimiter?: string; cursor?: string }) {
     const prefix = opts?.prefix || "";
     const keys = [...this.store.keys()].filter((k) => k.startsWith(prefix));
+    const prefixes = new Set<string>();
+    const objects = [];
+    for (const key of keys) {
+      const delim = opts?.delimiter
+        ? key.indexOf(opts.delimiter, prefix.length)
+        : -1;
+      if (delim < 0) objects.push({ key });
+      else prefixes.add(key.slice(0, delim + 1));
+    }
     return {
-      objects: keys.map((k) => ({ key: k })),
-      delimitedPrefixes: [],
+      objects,
+      delimitedPrefixes: [...prefixes],
       truncated: false,
       cursor: undefined,
     };

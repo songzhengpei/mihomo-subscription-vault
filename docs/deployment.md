@@ -83,7 +83,7 @@ npx wrangler secret put INSTANCE_SECRET
 产品改名为「统一订阅中心」后，代码仓库、npm 包和默认资源仍使用 `mihomo-subscription-vault`。更新现有实例时保留 Worker 名称、域名、私有桶、绑定、下载 Token 和所有原有密钥。已有实例无需再次初始化。
 
 1. 记下当前版本和配置。先保存 SlClash 交换 ZIP 和[加密整桶快照](vault-recovery.md)，单独保存密钥与绑定。
-2. 确认生产实际使用的 Wrangler 文件。如果使用独立配置，可参考 [wrangler.production.example.jsonc](../wrangler.production.example.jsonc) 核对本地 `wrangler.production.jsonc`。该文件受 Git 忽略，不要覆盖已有的生产配置。
+2. 确认生产实际使用的 Wrangler 文件。如果使用独立配置，可参考 [wrangler.production.example.jsonc](../wrangler.production.example.jsonc) 核对本地 `wrangler.production.jsonc`。该文件受 Git 忽略，不要覆盖已有的生产配置。核对 `LOGIN_RATE_LIMITER` 绑定，设置 `observability.logs.invocation_logs` 为 `false`，避免记录含下载令牌的请求路径。生产示例关闭了 `workers_dev`，切换前请确认自定义域名可用，且客户端不再依赖旧地址。
 3. 更新代码和依赖，执行[提交前检查](maintenance.md#提交前检查)。独立生产配置的构建预检、部署和版本核对命令如下。
 
 ```bash
@@ -98,7 +98,7 @@ npx wrangler deployments status --config wrangler.production.jsonc
 
 ### 旧版 Secret 兼容
 
-当 `ADMIN_TOKEN` 和 `DOWNLOAD_TOKEN` 均非空时，程序优先使用旧版配置。要继续登录后台，还需保留有效的 `ADMIN_USERNAME`、`ADMIN_PASSWORD_HASH` 和 `SESSION_SECRET`。使用大模型 API 密钥管理功能时还需要有效的 `INSTANCE_SECRET`。
+当 `ADMIN_TOKEN` 和 `DOWNLOAD_TOKEN` 均非空时，程序优先使用旧版配置。要继续登录后台，还需保留有效的 `ADMIN_USERNAME`、`ADMIN_PASSWORD_HASH` 和 `SESSION_SECRET`。管理大模型 API 密钥、保存 WebDAV 配置或读取已加密配置都需要有效的 `INSTANCE_SECRET`。旧 WebDAV 明文配置仍可读取，升级后请在后台重新保存一次以完成加密。请保留原主密钥，否则已加密的配置无法解密。
 
 ## 订阅访问被拒绝
 

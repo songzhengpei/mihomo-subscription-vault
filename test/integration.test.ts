@@ -385,6 +385,34 @@ ${alias ? `hosts:\n  ${host}: ${alias}\n` : ""}`;
     vi.unstubAllGlobals();
   });
 
+  it("verifies managed profile checksums without fetching the discarded base profile", async () => {
+    await saveMainProfile(main);
+    stubImm(immUpstream(oldHost, oldAlias));
+    await updateImm();
+    const version = (await storage.getLatest(bucket, "main"))!.versionId;
+    const key = storage.managedProfileKey(version);
+    const object = await bucket.get(key);
+    expect(object?.checksums.sha256).toBeTruthy();
+    const original = mockBucket.get.bind(mockBucket);
+    const reads = vi.spyOn(mockBucket, "get");
+    const served = await mainProfile();
+    expect(served.status).toBe(200);
+    expect(
+      reads.mock.calls.some(([path]) => path.endsWith("/profile.yaml")),
+    ).toBe(false);
+    reads.mockImplementation(async (path) => {
+      const result = await original(path);
+      return path === key
+        ? {
+            ...(result as R2ObjectBody),
+            checksums: { sha256: new ArrayBuffer(32) },
+          }
+        : result;
+    });
+    expect((await mainProfile()).status).toBe(500);
+    reads.mockRestore();
+  });
+
   it("stops pinning an older managed Imm profile after opting out of DNS", async () => {
     await saveMainProfile(main);
     stubImm(immUpstream(oldHost, oldAlias));
@@ -499,7 +527,7 @@ ${alias ? `hosts:\n  ${host}: ${alias}\n` : ""}`;
     reads.mockRestore();
     expect(keys.filter((key) => key.endsWith("/profile.yaml"))).toEqual([]);
     expect(keys.filter((key) => key.endsWith("/provider.yaml"))).toHaveLength(
-      1,
+      2,
     );
     expect(load(await rawNodes.text())).toEqual({
       proxies: [
@@ -1449,6 +1477,8 @@ describe("update flow", () => {
     const close = vi.fn().mockResolvedValue(undefined);
     const page = {
       setUserAgent: vi.fn().mockResolvedValue(undefined),
+      setRequestInterception: vi.fn(),
+      on: vi.fn(),
       goto: vi.fn().mockResolvedValue(undefined),
       evaluate: vi.fn().mockResolvedValue({
         status: 200,
@@ -1485,6 +1515,98 @@ describe("update flow", () => {
     expect(page.setUserAgent).toHaveBeenCalledWith("clash-verge/v2.4.5");
     expect(directFetch).toHaveBeenCalledOnce();
     expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("blocks unsafe and over-limit Browser redirects before dispatch, cancels oversized streams", async () => {
+    const abort = vi.fn(),
+      send = vi.fn(),
+      respond = vi.fn();
+    const cancel = vi.fn();
+    const page = {
+      setUserAgent: vi.fn(),
+      setRequestInterception: vi.fn(),
+      on: vi.fn(),
+      goto: vi.fn(),
+      evaluate: vi.fn((fn, args) => fn(args)),
+    };
+    const close = vi.fn();
+    browserMock.launch.mockResolvedValue({ newPage: async () => page, close });
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(4));
+        controller.enqueue(new Uint8Array(5));
+      },
+      cancel,
+    });
+    const direct = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("Forbidden", { status: 403 }))
+      .mockResolvedValueOnce(new Response(stream));
+    vi.stubGlobal("fetch", direct);
+    const path = "/api/providers/demo/update";
+    const result = await handleApi(
+      makeRequest(path, {
+        method: "POST",
+        token: testEnv.ADMIN_TOKEN,
+        body: { name: "demo", sourceUrl: "https://upstream.example.com/sub" },
+      }),
+      { ...testEnv, BROWSER: {} as Fetcher, MAX_SOURCE_BYTES: "8" },
+      path,
+    );
+    expect((await readJson(result!)).error?.message).toContain("403");
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+    expect(page.setRequestInterception).toHaveBeenCalledWith(true);
+    const intercept = page.on.mock.calls[0]![1];
+    const request = (target: string, depth: number, navigation = false) =>
+      intercept({
+        url: () => target,
+        redirectChain: () => Array(depth),
+        isNavigationRequest: () => navigation,
+        method: () => "GET",
+        resourceType: () => "fetch",
+        abort,
+        continue: send,
+        respond,
+      });
+    await request("https://upstream.example.com/", 0, true);
+    expect(respond).toHaveBeenCalledOnce();
+    await request("https://localhost./", 1);
+    await request("http://127.0.0.1/", 2);
+    await request("https://example.org/", 4);
+    expect(abort).toHaveBeenCalledTimes(3);
+    expect(send).not.toHaveBeenCalled();
+    await request("https://example.org/", 3);
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it("retains the direct 403 and closes a non-ok fallback relay response", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response("Forbidden", { status: 403 })),
+    );
+    const upstream = new Response("unavailable", {
+      status: 502,
+      headers: {
+        "x-vault-relay": "1",
+        "x-vault-upstream-host": "upstream.example.com",
+      },
+    });
+    const cancel = vi.spyOn(upstream.body!, "cancel");
+    const relay = vi.fn().mockResolvedValue(upstream);
+    const path = "/api/providers/demo/update";
+    const result = await handleApi(
+      makeRequest(path, {
+        method: "POST",
+        token: testEnv.ADMIN_TOKEN,
+        body: { name: "demo", sourceUrl: "https://upstream.example.com/sub" },
+      }),
+      { ...testEnv, UPSTREAM_RELAY: { fetch: relay } as unknown as Fetcher },
+      path,
+    );
+    expect((await readJson(result!)).error?.message).toContain("403");
+    expect(relay.mock.calls[0]![1].signal).toBeInstanceOf(AbortSignal);
+    expect(cancel).toHaveBeenCalledOnce();
   });
 
   it("keeps the direct 403 result when Browser fallback fails", async () => {
@@ -1525,6 +1647,8 @@ describe("update flow", () => {
     browserMock.launch.mockResolvedValue({
       newPage: vi.fn().mockResolvedValue({
         setUserAgent: vi.fn().mockResolvedValue(undefined),
+        setRequestInterception: vi.fn(),
+        on: vi.fn(),
         goto: vi.fn().mockResolvedValue(undefined),
         evaluate: vi.fn().mockResolvedValue({
           status: 403,
@@ -1957,6 +2081,36 @@ describe("provider ordering", () => {
       "beta",
       "alpha",
     ]);
+  });
+
+  it("returns 409 when another writer changes the order during save", async () => {
+    const put = mockBucket.put.bind(mockBucket);
+    const race = vi
+      .spyOn(mockBucket, "put")
+      .mockImplementation(async (key, value, options) => {
+        if (key === "vault/provider-order.json")
+          await put(key, JSON.stringify({ schemaVersion: 1, slugs: ["new"] }));
+        return put(key, value, options);
+      });
+    try {
+      const path = "/api/providers/order";
+      const response = await handleApi(
+        makeRequest(path, {
+          method: "PUT",
+          token: testEnv.ADMIN_TOKEN,
+          body: { slugs: [] },
+        }),
+        testEnv,
+        path,
+      );
+      expect(response!.status).toBe(409);
+      expect((await readJson(response!)).error?.code).toBe("ORDER_CONFLICT");
+      expect(
+        await storage.getProviderOrder(testEnv.SUBSCRIPTION_BUCKET),
+      ).toEqual(["new"]);
+    } finally {
+      race.mockRestore();
+    }
   });
 
   it("rejects stale or incomplete ordering requests", async () => {

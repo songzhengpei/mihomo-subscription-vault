@@ -149,7 +149,7 @@ export function getAdminHtml(): string {
       <div class="sheet-body">
         <div class="qr-switch" role="group" aria-label="导入客户端">
           <button id="qr-sr" aria-pressed="true" onclick="selectQr('sr')">Shadowrocket</button>
-          <button id="qr-clash" aria-pressed="false" onclick="selectQr('clash')">Clash / Mihomo</button>
+          <button id="qr-clash" aria-pressed="false" onclick="selectQr('clash')" title="SlClash、Clash 和 Mihomo">Clash / Mihomo</button>
         </div>
         <strong id="qr-name"></strong>
         <div id="qr-image" role="status"></div>
@@ -257,13 +257,16 @@ export function getAdminHtml(): string {
       if(byId('confirm-dialog').open) byId('confirm-dialog').close();
       document.querySelectorAll('.modal-overlay.show').forEach(dismissModal);
       providersLoaded=historyLoaded=webdavLoaded=llmLoaded=false;
+      setLlmStoreAvailable(false);
+      byId('llm-edit-save').disabled=false;
       webdavEdits.clear();
       cachedProviders=[];llmKeys=[];cachedHistoryEntries=[];
       for(const id of ['providers-list','history-list','llm-keys-list','toast','meta-content','llm-status','webdav-status','import-status','history-slug'])byId(id).textContent='';
-      for(const id of ['webdav-password','webdav-url','webdav-username','webdav-remote-path','llm-add-key','edit-url','find-value','import-file'])byId(id).value='';
+      for(const id of ['webdav-password','webdav-url','webdav-username','llm-add-key','edit-url','find-value','import-file'])byId(id).value='';
+      byId('webdav-remote-path').value=byId('webdav-remote-path').defaultValue;
       byId('history-type').value='all';
       pendingImportFile=null;
-      syncImportPick();
+      setBackupBusy(false);
       historyRequest++;
       byId('find-results').replaceChildren();
       backToRow=null;
@@ -640,59 +643,80 @@ export function getAdminHtml(): string {
       }
     }
 
-    async function downloadVersion(slug, versionId) {
+    function downloadBlob(blob, filename) {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+      a.click();
+    }
+
+    async function downloadVersion(slug, versionId, button) {
+      if (button.disabled) return;
+      const generation = sessionGeneration;
+      button.disabled = true;
       try {
         const resp = await authenticatedFetch('/api/providers/' + encodeURIComponent(slug) + '/versions/' + encodeURIComponent(versionId) + '/yaml');
         if (!resp.ok) {
           const err = await resp.json();
-          showToast('下载失败: ' + (err.error?.message || '未知错误'));
+          if (generation === sessionGeneration) showToast('下载失败: ' + (err.error?.message || '未知错误'));
           return;
         }
         const blob = await resp.blob();
+        if (generation !== sessionGeneration) return;
         const cd = resp.headers.get('Content-Disposition');
-        const filename = cd ? cd.split('filename=')[1]?.replace(/"/g, '') : slug + '-' + versionId + '.yaml';
-        const a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
-        a.download = filename;
-        a.click();
-        URL.revokeObjectURL(a.href);
+        const filename = cd?.split('filename=')[1]?.replace(/"/g, '') || slug + '-' + versionId + '.yaml';
+        downloadBlob(blob, filename);
       } catch (e) {
-        showToast('下载失败: ' + e.message);
+        if (generation === sessionGeneration) showToast('下载失败: ' + e.message);
+      } finally {
+        if (generation === sessionGeneration) button.disabled = false;
       }
     }
 
     // --- Export ---
 
-    async function downloadExport(endpoint, statusId, fallbackName) {
-      const statusEl = document.getElementById(statusId);
+    // Local and remote imports write to the same subscriptions. Keep all
+    // backup actions mutually exclusive, including changes to the destination.
+    let backupBusy = false;
+    function setBackupBusy(busy) {
+      backupBusy = busy;
+      document.querySelectorAll('.backup-actions button,.webdav-actions button').forEach(button => {
+        button.disabled = busy;
+      });
+      byId('import-file').disabled = busy;
+      if (!busy) syncImportPick();
+    }
+
+    async function doUnifiedExport() {
+      if (backupBusy) return;
+      const generation = sessionGeneration;
+      setBackupBusy(true);
+      const statusEl = byId('unified-export-status');
       showStatus(statusEl, true, '正在导出...');
       try {
-        const resp = await authenticatedFetch(endpoint);
+        const resp = await authenticatedFetch('/api/unified-export');
         if (!resp.ok) {
           let message = '导出失败';
           try {
             const err = await resp.json();
             message = err.error?.message || message;
           } catch {}
-          showStatus(statusEl, false, message);
+          if (generation === sessionGeneration) showStatus(statusEl, false, message);
           return;
         }
         const blob = await resp.blob();
+        if (generation !== sessionGeneration) return;
         const cd = resp.headers.get('Content-Disposition');
-        const filename = cd ? cd.split('filename=')[1]?.replace(/"/g, '') : fallbackName;
-        const a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
-        a.download = filename;
-        a.click();
-        URL.revokeObjectURL(a.href);
+        const filename = cd?.split('filename=')[1]?.replace(/"/g, '') || '通用-backup-v1.zip';
+        downloadBlob(blob, filename);
         showStatus(statusEl, true, '导出完成: ' + filename);
       } catch (e) {
-        showStatus(statusEl, false, '导出失败: ' + e.message);
+        if (generation === sessionGeneration) showStatus(statusEl, false, '导出失败: ' + e.message);
+      } finally {
+        if (generation === sessionGeneration) setBackupBusy(false);
       }
-    }
-
-    async function doUnifiedExport() {
-      await downloadExport('/api/unified-export', 'unified-export-status', '通用-backup-v1.zip');
     }
 
     // --- WebDAV sync ---
@@ -723,12 +747,13 @@ export function getAdminHtml(): string {
           populate('webdav-url', res.data.url || '');
           populate('webdav-username', res.data.username || '');
           populate('webdav-password', res.data.password || '');
-          populate('webdav-remote-path', res.data.remotePath || '/mihomo-vault/通用-backup-v1.zip');
+          populate('webdav-remote-path', res.data.remotePath || byId('webdav-remote-path').defaultValue);
         }
       } catch {}
     }
 
     async function saveWebDAVConfig() {
+      if (backupBusy) return;
       const el = document.getElementById('webdav-config-status');
       const generation = sessionGeneration;
       const revision = webdavRevision;
@@ -736,60 +761,86 @@ export function getAdminHtml(): string {
         url: document.getElementById('webdav-url').value.trim(),
         username: document.getElementById('webdav-username').value.trim(),
         password: document.getElementById('webdav-password').value,
-        remotePath: document.getElementById('webdav-remote-path').value.trim() || '/mihomo-vault/通用-backup-v1.zip',
+        remotePath: byId('webdav-remote-path').value.trim() || byId('webdav-remote-path').defaultValue,
       };
       if (!config.url || !config.username) {
         showStatus(el, false, '地址和用户名为必填');
         return;
       }
+      setBackupBusy(true);
       try {
         const res = await api('/api/webdav/config', { method: 'POST', body: JSON.stringify(config) });
         if (generation !== sessionGeneration) return;
         if (res.ok) {
           if ((webdavEdits.get('webdav-password') || 0) <= revision)
             byId('webdav-password').value='***';
-          if (webdavRevision === revision) showStatus(el, true, '配置已保存');
+          if (webdavRevision === revision) {
+            byId('webdav-remote-path').value = config.remotePath;
+            showStatus(el, true, '配置已保存');
+          }
         }
         else if (revision === webdavRevision)
           showStatus(el, false, '保存失败: ' + (res.error?.message || res.error || '未知错误'));
       } catch (e) {
         if (generation === sessionGeneration && revision === webdavRevision)
           showStatus(el, false, '保存失败: ' + e.message);
+      } finally {
+        if (generation === sessionGeneration) setBackupBusy(false);
       }
     }
 
     async function testWebDAV() {
+      if (backupBusy) return;
+      const generation = sessionGeneration;
+      const revision = webdavRevision;
+      setBackupBusy(true);
       const el = document.getElementById('webdav-config-status');
       showStatus(el, true, '正在测试连接...');
       try {
         const res = await api('/api/webdav/test');
+        if (generation !== sessionGeneration || revision !== webdavRevision) return;
         if (res.ok) showStatus(el, true, '连接成功');
         else showStatus(el, false, '连接失败: ' + (res.error?.message || res.error || '未知错误'));
       } catch (e) {
-        showStatus(el, false, '测试失败: ' + e.message);
+        if (generation === sessionGeneration && revision === webdavRevision)
+          showStatus(el, false, '测试失败: ' + e.message);
+      } finally {
+        if (generation === sessionGeneration) setBackupBusy(false);
       }
     }
 
     async function pushWebDAV() {
-      if(!await ask('推送到 WebDAV','将使用已保存的 WebDAV 配置，远端同名文件可能会被覆盖。','确认推送'))return;
+      const generation = sessionGeneration;
+      if (backupBusy || !await ask('推送到 WebDAV','将使用已保存的 WebDAV 配置，上传一个以时间戳命名的新 ZIP 备份。','确认推送')) return;
+      if (generation !== sessionGeneration || backupBusy) return;
+      setBackupBusy(true);
       const el = document.getElementById('webdav-status');
       showStatus(el, true, '正在导出并推送到 WebDAV...');
       try {
         const res = await api('/api/webdav/push', { method: 'POST' });
+        if (generation !== sessionGeneration) return;
         if (res.ok) showStatus(el, true, '推送成功');
         else showStatus(el, false, '推送失败: ' + (res.error?.message || res.error || '未知错误'));
       } catch (e) {
-        showStatus(el, false, '推送失败: ' + e.message);
+        if (generation === sessionGeneration) showStatus(el, false, '推送失败: ' + e.message);
+      } finally {
+        if (generation === sessionGeneration) setBackupBusy(false);
       }
     }
 
     async function pullWebDAV() {
+      if (backupBusy) return;
       const generation=sessionGeneration;
+      setBackupBusy(true);
       const el = document.getElementById('webdav-status');
       showStatus(el, true, '正在列出备份文件...');
       try {
         const listRes = await api('/api/webdav/list');
-        if(generation!==sessionGeneration||currentTab!=='backup')return;
+        if (generation !== sessionGeneration) return;
+        if (currentTab !== 'backup') {
+          el.classList.remove('show');
+          return;
+        }
         if (!listRes.ok || !listRes.files || listRes.files.length === 0) {
           showStatus(el, false, listRes.error?.message || listRes.error || 'WebDAV 上没有备份文件');
           return;
@@ -797,7 +848,9 @@ export function getAdminHtml(): string {
         const files = listRes.files;
         showBackupPicker(files);
       } catch (e) {
-        showStatus(el, false, '列出文件失败: ' + e.message);
+        if (generation === sessionGeneration) showStatus(el, false, '列出文件失败: ' + e.message);
+      } finally {
+        if (generation === sessionGeneration) setBackupBusy(false);
       }
     }
 
@@ -808,23 +861,40 @@ export function getAdminHtml(): string {
       return missing.length ? '，但部分设置未保存（' + missing.join('、') + '）' : '';
     }
 
+    function importConflict(data) {
+      const providers = data?.committedProviders?.length || 0;
+      const dependencies = data?.committedDependencies?.length || 0;
+      if (!providers && !dependencies) return '';
+      return '导入遇到并发冲突，已提交 ' + providers + ' 个订阅和 ' + dependencies + ' 个依赖，请核对后再重试。';
+    }
+
     async function doPullWebDAV(fileName) {
       const el = document.getElementById('webdav-status');
-      if (!await ask('导入备份','确认导入 ' + fileName + '？将验证后覆盖当前订阅。','确认导入',true)) return;
+      const generation = sessionGeneration;
+      if (backupBusy || !await ask('导入备份','确认导入 ' + fileName + '？将验证后覆盖当前订阅。','确认导入',true)) return;
+      if (generation !== sessionGeneration || backupBusy) return;
+      setBackupBusy(true);
       showStatus(el, true, '正在从 WebDAV 拉取并导入...');
       try {
         const res = await api('/api/webdav/pull', { method: 'POST', body: JSON.stringify({ fileName }) });
+        if (generation !== sessionGeneration) return;
+        const conflict = res.error?.code === 'IMPORT_CONFLICT' && importConflict(res.data);
         if (res.ok) {
           const count = res.data?.providers?.length || 0;
           const warning = importWarning(res.data);
           showStatus(el, !warning, '已提交 ' + count + ' 个订阅' + warning);
-          loadProviders();
-          invalidateSecondaryViews();
+        } else if (conflict) {
+          showStatus(el, false, conflict);
         } else {
           showStatus(el, false, '导入失败: ' + (res.error?.message || res.error || '未知错误'));
+          return;
         }
+        invalidateSecondaryViews();
+        await loadProviders({ silent: true });
       } catch (e) {
-        showStatus(el, false, '导入失败: ' + e.message);
+        if (generation === sessionGeneration) showStatus(el, false, '导入失败: ' + e.message);
+      } finally {
+        if (generation === sessionGeneration) setBackupBusy(false);
       }
     }
 
@@ -863,7 +933,7 @@ export function getAdminHtml(): string {
       if (file) {
         label.textContent = file.name + ' · ' + (file.size / 1024 / 1024).toFixed(2) + ' MiB';
         drop.classList.add('has-file');
-        button.disabled = false;
+        button.disabled = backupBusy;
       } else {
         label.textContent = '选择 ZIP 文件';
         drop.classList.remove('has-file');
@@ -884,6 +954,7 @@ export function getAdminHtml(): string {
       drop.addEventListener('drop', event => {
         event.preventDefault();
         drop.classList.remove('dragover');
+        if (backupBusy) return;
         const dropped = event.dataTransfer && event.dataTransfer.files ? event.dataTransfer.files[0] : null;
         if (!dropped) return;
         pendingImportFile = dropped;
@@ -900,26 +971,28 @@ export function getAdminHtml(): string {
     }
 
     async function doUnifiedImport() {
+      if (backupBusy) return;
+      const generation = sessionGeneration;
       const input = document.getElementById('import-file');
-      const button = document.getElementById('import-button');
       const file = (input.files && input.files[0]) || pendingImportFile;
       if (!file) {
-        showImportResult('error', '请先选择订阅备份 ZIP', [], '');
+        showImportResult('error', '请先选择订阅备份 ZIP', []);
         return;
       }
       if (file.size === 0) {
-        showImportResult('error', '所选 ZIP 为空', [], '');
+        showImportResult('error', '所选 ZIP 为空', []);
         return;
       }
       if (file.size > MAX_UNIFIED_IMPORT_BYTES) {
-        showImportResult('error', '所选 ZIP 超过 20 MiB 限制', [], '');
+        showImportResult('error', '所选 ZIP 超过 20 MiB 限制', []);
         return;
       }
       const sizeMiB = (file.size / 1024 / 1024).toFixed(2);
       if (!await ask('导入订阅备份','确认导入“' + file.name + '”（' + sizeMiB + ' MiB）？导入会创建可回滚的新版本。','确认导入',true)) return;
 
-      button.disabled = true;
-      showImportResult('success', '正在验证并导入，请勿关闭页面…', [], '');
+      if (generation !== sessionGeneration || backupBusy) return;
+      setBackupBusy(true);
+      showImportResult('success', '正在验证并导入，请勿关闭页面…', []);
       try {
         const resp = await authenticatedFetch('/api/unified-import', {
           method: 'POST',
@@ -932,9 +1005,10 @@ export function getAdminHtml(): string {
         try {
           result = await resp.json();
         } catch {
-          showImportResult('error', '导入失败：服务器响应格式无效', [], '');
+          if (generation === sessionGeneration) showImportResult('error', '导入失败：服务器响应格式无效', []);
           return;
         }
+        if (generation !== sessionGeneration) return;
         if (resp.ok && result.ok) {
           const providers = result.data?.providers || [];
           const warning = importWarning(result.data);
@@ -948,21 +1022,18 @@ export function getAdminHtml(): string {
         }
         const code = result.error?.code || 'IMPORT_FAILED';
         const message = result.error?.message || '导入失败';
-        const committed = result.data?.committedProviders || [];
-        if (resp.status === 409 && committed.length > 0) {
-          showImportResult('warning', '部分订阅已提交，随后发生并发冲突（' + code + '）：' + message, committed, '');
+        const conflict = resp.status === 409 && importConflict(result.data);
+        if (conflict) {
+          showImportResult('warning', conflict, result.data.committedProviders);
           invalidateSecondaryViews();
           await loadProviders({ silent: true });
         } else {
-          showImportResult('error', '导入失败（' + code + '）：' + message, [], '');
+          showImportResult('error', '导入失败（' + code + '）：' + message, []);
         }
       } catch (error) {
-        showImportResult('error', '导入失败：网络请求未完成', [], '');
+        if (generation === sessionGeneration) showImportResult('error', '导入失败：网络请求未完成', []);
       } finally {
-        // Re-derive the button state instead of blindly re-enabling it: after a
-        // successful import the picker is empty again and the button must go back
-        // to disabled.
-        syncImportPick();
+        if (generation === sessionGeneration) setBackupBusy(false);
       }
     }
 
@@ -989,6 +1060,12 @@ export function getAdminHtml(): string {
 
     let llmKeys = [];
     let llmLoaded = false;
+    let llmStoreAvailable = false;
+    function setLlmStoreAvailable(available) {
+      llmStoreAvailable = available;
+      byId('llm-add-trigger').disabled = !available;
+      byId('llm-add-panel').querySelector('[type="submit"]').disabled = !available;
+    }
     let llmEditingSlug = null;
 
     function setLlmStatus(ok, msg) {
@@ -1046,9 +1123,10 @@ export function getAdminHtml(): string {
         }
         llmKeys = (result.data && result.data.keys) || [];
         llmLoaded = true;
+        setLlmStoreAvailable(result.data?.storeAvailable !== false);
         renderLlmKeys(llmKeys);
         const storeNote = document.getElementById('llm-store-note');
-        if (result.data && result.data.storeAvailable === false) {
+        if (!llmStoreAvailable) {
           showStatus(storeNote, false, '当前实例没有配置有效的 INSTANCE_SECRET，无法新增或查看密钥。请在 Worker 中设置至少 32 字节的 INSTANCE_SECRET 后重试。');
         } else {
           storeNote.className = 'status-msg';
@@ -1056,7 +1134,7 @@ export function getAdminHtml(): string {
         }
         if(!silent)byId('llm-status').className='status-msg';
       } catch (error) {
-        setLlmStatus(false, error && error.message ? error.message : '加载失败');
+        if (generation === sessionGeneration) setLlmStatus(false, error && error.message ? error.message : '加载失败');
       }
     }
 
@@ -1083,6 +1161,7 @@ export function getAdminHtml(): string {
 
     // Add form (下方「添加大模型密钥」), mirrors the subscription add flow.
     async function saveLlmKey() {
+      if (!llmStoreAvailable) return;
       const status = document.getElementById('llm-add-status');
       const name = document.getElementById('llm-add-name').value.trim();
       const slug = document.getElementById('llm-add-slug').value.trim();
@@ -1173,7 +1252,7 @@ export function getAdminHtml(): string {
         if (generation === sessionGeneration && current())
           showStatus(status, false, error && error.message ? error.message : '保存失败');
       } finally {
-        button.disabled=false;
+        if (generation === sessionGeneration) button.disabled=false;
       }
     }
 
@@ -1290,10 +1369,14 @@ export function getAdminHtml(): string {
       document.getElementById('llm-view-modal').classList.remove('show');
     }
 
-    async function removeLlmKey(slug) {
-      if (!await ask('确认删除','删除密钥“' + slug + '”？此操作无法撤销。','删除',true)) return;
+    async function removeLlmKey(slug, button) {
+      const generation = sessionGeneration;
+      if (button.disabled || !await ask('确认删除','删除密钥“' + slug + '”？此操作无法撤销。','删除',true)) return;
+      if (generation !== sessionGeneration || button.disabled) return;
+      button.disabled = true;
       try {
         const result = await api('/api/llm/keys/' + encodeURIComponent(slug), { method: 'DELETE' });
+        if (generation !== sessionGeneration) return;
         if (!result.ok) {
           setLlmStatus(false, result.error && result.error.message ? result.error.message : '删除失败');
           return;
@@ -1301,7 +1384,9 @@ export function getAdminHtml(): string {
         removeLlmKeyLocal(slug);
         setLlmStatus(true, '已删除');
       } catch (error) {
-        setLlmStatus(false, error && error.message ? error.message : '删除失败');
+        if (generation === sessionGeneration) setLlmStatus(false, error && error.message ? error.message : '删除失败');
+      } finally {
+        if (generation === sessionGeneration) button.disabled = false;
       }
     }
 

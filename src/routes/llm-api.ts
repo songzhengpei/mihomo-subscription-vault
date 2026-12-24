@@ -1,5 +1,6 @@
 import type { Env, LlmKeyDetail, LlmKeyErrorCode } from "../types.ts";
 import { verifyAdminAuth } from "../security/auth.ts";
+import { readLimitedBody } from "../security/request-body.ts";
 import { isValidInstanceSecret } from "../security/llm-crypto.ts";
 import {
   createLlmKey,
@@ -25,7 +26,7 @@ import {
  * endpoint, and never into a URL, log line, or cache.
  */
 const LLM_API_BASE = "/api/llm";
-const MAX_BODY_CHARS = 65536;
+const MAX_BODY_BYTES = 65536;
 
 const ERROR_STATUS: Record<LlmKeyErrorCode, number> = {
   INVALID_SLUG: 400,
@@ -62,15 +63,17 @@ function methodNotAllowed(allow: string[]): Response {
 }
 
 async function readJsonBody(request: Request): Promise<unknown> {
-  const text = await request.text();
-  if (text.length === 0) {
-    throw new LlmKeyError("INVALID_LLM_PAYLOAD", "请求体不能为空");
-  }
-  if (text.length > MAX_BODY_CHARS) {
+  const bytes = await readLimitedBody(request, MAX_BODY_BYTES);
+  if (!bytes) {
     throw new LlmKeyError("INVALID_LLM_PAYLOAD", "请求体过大");
   }
+  if (bytes.length === 0) {
+    throw new LlmKeyError("INVALID_LLM_PAYLOAD", "请求体不能为空");
+  }
   try {
-    return JSON.parse(text);
+    return JSON.parse(
+      new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes),
+    );
   } catch {
     throw new LlmKeyError("INVALID_LLM_PAYLOAD", "请求体不是合法 JSON");
   }

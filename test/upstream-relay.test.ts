@@ -60,8 +60,52 @@ describe("private upstream relay", () => {
     "fc00::1",
     "fe80::1",
     "::ffff:192.168.1.1",
+    "::ffff:7f00:1",
+    "0:0:0:0:0:ffff:c0a8:1",
+    "64:ff9b::7f00:1",
+    "2002:7f00:1::",
   ])("rejects private or reserved address %s", (address) => {
     expect(isPrivateAddress(address)).toBe(true);
+  });
+
+  it.each([
+    "[::ffff:7f00:1]",
+    "[::ffff:127.0.0.1]",
+    "[::1]",
+    "localhost.",
+    "a.localhost.",
+    "metadata.google.internal.",
+  ])("blocks %s before DNS lookup", async (host) => {
+    const resolver = vi.fn();
+    await expect(
+      validateRemoteUrl(`https://${host}/`, resolver),
+    ).rejects.toThrow("URL_PRIVATE");
+    expect(resolver).not.toHaveBeenCalled();
+  });
+
+  it("allows public IPv6 literals without a DNS lookup", async () => {
+    const resolver = vi.fn();
+    await validateRemoteUrl("https://[2606:4700:4700::1111]/", resolver);
+    expect(resolver).not.toHaveBeenCalled();
+    expect(isPrivateAddress("::ffff:808:808")).toBe(false);
+    expect(isPrivateAddress("192.88.98.1")).toBe(false);
+  });
+
+  it("cancels the redirect body before rejecting a private destination", async () => {
+    const cancel = vi.fn();
+    const redirect = new Response(new ReadableStream({ cancel }), {
+      status: 302,
+      headers: { Location: "https://[::ffff:7f00:1]/private" },
+    });
+    const fetchImpl = vi.fn().mockResolvedValue(redirect);
+    await expect(
+      fetchRemoteSubscription(
+        { url: "https://airport.example/sub" },
+        { fetchImpl, resolver: publicResolver },
+      ),
+    ).rejects.toThrow("URL_PRIVATE");
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(fetchImpl).toHaveBeenCalledOnce();
   });
 
   it("requires HTTPS and rejects embedded credentials", async () => {

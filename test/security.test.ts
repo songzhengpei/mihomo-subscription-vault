@@ -10,6 +10,30 @@ import {
 
 describe("ssrf protection", () => {
   describe("validateUrl", () => {
+    it.each([
+      "localhost.",
+      "metadata.google.internal.",
+      "a.b.localhost",
+      "a.localhost.",
+      "[0::1]",
+      "[0:0:0:0:0:ffff:7f00:1]",
+      "[::ffff:a00:1]",
+      "[64:ff9b::a00:1]",
+      "[2002:7f00:1::1]",
+      "192.88.99.1",
+    ])("blocks reserved host %s", (host) => {
+      expect(validateUrl(`https://${host}/`).valid).toBe(false);
+    });
+
+    it.each([
+      "192.0.1.1",
+      "192.88.98.1",
+      "192.88.100.1",
+      "[::ffff:808:808]",
+      "[64:ff9b:1::1]",
+    ])("allows addresses outside reserved prefixes %s", (host) => {
+      expect(validateUrl(`https://${host}/`).valid).toBe(true);
+    });
     it("accepts valid HTTPS URL", () => {
       expect(validateUrl("https://example.com/sub").valid).toBe(true);
     });
@@ -184,6 +208,14 @@ describe("ssrf protection", () => {
   });
 
   describe("isIPv6Private", () => {
+    it("handles overlong and fully expanded forms without throwing", () => {
+      expect(isIPv6Private("1:2:3:4::5:6:7:8:9")).toBe(true);
+      expect(isIPv6Private("0::1")).toBe(true);
+      expect(isIPv6Private("0000:0000:0000:0000:0000:FFFF:C0A8:0101")).toBe(
+        true,
+      );
+      expect(normalizeIPv6("0:0:0:0:0:ffff:7f00:1")).toBe("127.0.0.1");
+    });
     it("blocks all private ranges", () => {
       expect(isIPv6Private("::1")).toBe(true);
       expect(isIPv6Private("::")).toBe(true);

@@ -1,5 +1,6 @@
 import { svg } from "./icons.ts";
 import { sheetHeading } from "./workspace.ts";
+import { DEFAULT_WEBDAV_REMOTE_PATH } from "../webdav-path.ts";
 
 export const libraryHtml = `
     <div id="tab-llm" class="tab-content">
@@ -89,8 +90,8 @@ export const libraryHtml = `
                 <input id="webdav-url" type="url" autocapitalize="none" spellcheck="false" placeholder="https://dav.example.com/dav/">
               </div>
               <div class="form-group full">
-                <label for="webdav-remote-path">远程路径</label>
-                <input id="webdav-remote-path" autocapitalize="none" spellcheck="false" placeholder="/mihomo-vault/通用-backup-v1.zip" value="/clash-verge-rev-backup/worker-backup.zip">
+                <label for="webdav-remote-path">远程目录</label>
+                <input id="webdav-remote-path" autocapitalize="none" spellcheck="false" placeholder="${DEFAULT_WEBDAV_REMOTE_PATH}" value="${DEFAULT_WEBDAV_REMOTE_PATH}">
               </div>
               <div class="form-group">
                 <label for="webdav-username">用户名</label>
@@ -128,6 +129,7 @@ export const libraryHtml = `
 
 export const libraryScript = String.raw`
     function openLlmAdd() {
+      if (!llmStoreAvailable) return;
       const panel = document.getElementById('llm-add-panel');
       const status = document.getElementById('llm-add-status');
       status.className = 'status-msg';
@@ -143,10 +145,11 @@ export const libraryScript = String.raw`
 
     async function submitLlmAdd(form) {
       const button = form.querySelector('[type="submit"]');
-      if (button.disabled) return;
+      if (button.disabled || !llmStoreAvailable) return;
+      const generation = sessionGeneration;
       button.disabled = true;
       try { await saveLlmKey(); }
-      finally { button.disabled = false; }
+      finally { if (generation === sessionGeneration) button.disabled = !llmStoreAvailable; }
     }
 
     function closeBackupPicker() {
@@ -246,7 +249,7 @@ export const libraryScript = String.raw`
       const row = button.closest('[data-history-slug]');
       const slug = row.dataset.historySlug, version = row.dataset.historyVersion;
       switch (button.dataset.libAction) {
-        case 'download': return downloadVersion(slug,version);
+        case 'download': return downloadVersion(slug,version,button);
         case 'details': return showMeta(slug,version);
         case 'rollback': return doRollback(slug,version);
         case 'delete': return deleteVersion(slug,version);
@@ -261,7 +264,7 @@ export const libraryScript = String.raw`
         case 'copy': return copyLlmDirect(slug, button);
         case 'view': return openLlmView(slug);
         case 'edit': return openLlmModal(slug);
-        case 'delete': return removeLlmKey(slug);
+        case 'delete': return removeLlmKey(slug, button);
       }
     });
 

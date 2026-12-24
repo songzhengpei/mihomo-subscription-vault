@@ -1,10 +1,16 @@
+import {
+  createHash,
+  timingSafeEqual as nodeTimingSafeEqual,
+} from "node:crypto";
+
 export function timingSafeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let result = 0;
-  for (let i = 0; i < a.length; i++) {
-    result |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  }
-  return result === 0;
+  // Keep synchronous callers (including provider projection) on fixed-width digests.
+  const left = createHash("sha256").update(a).digest();
+  const right = createHash("sha256").update(b).digest();
+  // Workers extends SubtleCrypto. Node provides the same primitive in node:crypto.
+  return typeof crypto.subtle.timingSafeEqual === "function"
+    ? crypto.subtle.timingSafeEqual(left, right)
+    : nodeTimingSafeEqual(left, right);
 }
 
 export function verifyToken(provided: string, expected: string): boolean {

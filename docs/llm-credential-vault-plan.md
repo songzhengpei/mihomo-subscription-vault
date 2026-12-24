@@ -101,14 +101,15 @@ DeepSeek API），并支持**人工复制**到其它客户端或脚本使用。
 ### 4.1 R2 对象布局
 
 ```text
-llm/{slug}/meta.v1.json          # 明文元数据（列表与详情使用）
-llm/{slug}/secret.v1.enc.json    # AES-GCM 密文（仅在 reveal / 校验时读取）
+llm/{slug}/meta.v1.json                 # 元数据与当前密文指针
+llm/{slug}/secret.{sha256}.v1.enc.json  # 新建和轮换时写入的 AES-GCM 密文
+llm/{slug}/secret.v1.enc.json           # 兼容旧指针，轮换后尝试清理
 ```
 
-设计理由（**两个对象，而不是一个合并对象**）：
+元数据与密文分开存储的原因如下。
 
-1. 列表页与详情页**永不读取密文**，从代码路径上消除"密文被误序列化进响应或日志"的可能。
-2. 轮换 API Key 时不必重写元数据对象，减少并发冲突面。
+1. 列表只读元数据，详情校验密文完整性，只有 reveal 接口返回密钥。
+2. 轮换时先创建独立密文，元数据提交前保持旧密文可用。
 3. 与仓库既有的"指针记录 + `sha256` 校验点"风格一致
    （参考 `LatestVersionPointer.metaKey` / `metaSha256`）。
 
@@ -129,7 +130,7 @@ llm/{slug}/secret.v1.enc.json    # AES-GCM 密文（仅在 reveal / 校验时读
   "tags": [],
   "hint": { "last4": "a1b2", "length": 35 },    // 仅用于列表辨识，见 7.4
   "secret": {
-    "key": "llm/deepseek-main/secret.v1.enc.json",
+    "key": "llm/deepseek-main/secret.{sha256}.v1.enc.json",
     "sha256": "<密文对象字节的 SHA-256，64 位小写十六进制>",
     "updatedAt": "2026-08-27T00:00:00.000Z"
   },
@@ -156,7 +157,7 @@ llm/{slug}/secret.v1.enc.json    # AES-GCM 密文（仅在 reveal / 校验时读
 **slug 空间与订阅 slug 相互独立**：`llm/deepseek` 与 `providers/deepseek` 不冲突，
 因为前缀不同。文档与 UI 需要明示这一点，避免使用者误以为两者联动。
 
-### 4.3 `llm/{slug}/secret.v1.enc.json`
+### 4.3 `llm/{slug}/secret.{sha256}.v1.enc.json`
 
 ```jsonc
 {
@@ -179,26 +180,14 @@ llm/{slug}/secret.v1.enc.json    # AES-GCM 密文（仅在 reveal / 校验时读
 
 ### 4.4 写入顺序与一致性
 
-R2 不支持事务，因此以 **`meta.secret.sha256` 作为唯一提交点**：
+以 `meta.v1.json` 的条件写入为提交点。
 
-**新建**
+1. 轮换前先读取当前元数据，保存 ETag 和旧密文指针。
+2. 生成新密文，计算序列化后字节的 SHA-256，以该摘要命名对象，使用 `etagDoesNotMatch: "*"` 写入。
+3. 写入带新指针的元数据。新建使用 `etagDoesNotMatch: "*"`，轮换使用步骤 1 的 `etagMatches`。
+4. 提交成功后尽力删除旧密文。若明确发生条件写入冲突，则只清理本次创建的新密文，返回 `LLM_KEY_CONFLICT`。若无法确认提交结果，保留密文。
 
-1. 计算密文与其 SHA-256。
-2. `put(secret)`，带 `onlyIf: { etagDoesNotMatch: "*" }`。
-   失败 → `LLM_KEY_CONFLICT`（slug 已存在）。
-3. `put(meta)`，带 `onlyIf: { etagDoesNotMatch: "*" }`。
-   失败 → 残留孤儿密文（无害，下次同 slug 创建会被覆盖），返回 `LLM_KEY_CONFLICT`。
-
-**轮换 API Key**
-
-1. 读 `meta` 取当前 ETag；读 `head(secret)` 取当前 ETag。
-2. `put(secret)`，带 `onlyIf: { etagMatches: <当前 secret ETag> }`。
-3. 更新 `meta.secret.sha256` / `meta.secret.updatedAt` / `meta.updatedAt`，
-   带 `onlyIf: { etagMatches: <当前 meta ETag> }`。
-
-**失败模式（必须 fail closed）**：若第 2 步成功、第 3 步失败，则 `meta.secret.sha256`
-与磁盘密文不一致。读取端在 reveal 前必须校验 SHA-256，不一致时返回
-`LLM_KEY_CORRUPTED` 并拒绝输出密钥，**绝不返回旧值或猜测值**。用户重新保存一次即可修复。
+读取端校验指针所属的 slug、路径和 SHA-256。若密文损坏，reveal 返回 `LLM_KEY_CORRUPTED`。
 
 **删除**
 
@@ -228,11 +217,8 @@ AES key  = HKDF-Expand(PRK, info = "msv/llm-credential/v1", L = 32)
 
 目的：即使将来其中之一的使用方式出现问题，也不会连带影响另一处的密钥材料。
 
-**降级路径**：若目标运行时的 `crypto.subtle` 不支持 HKDF，回退为
-`SHA-256(INSTANCE_SECRET || "msv/llm-credential/v1")`。两条路径都与
-`instance-config` 的 `SHA-256(INSTANCE_SECRET)` 不同，域分离性质保持成立。
-实施时需在 `test/llm-crypto.test.ts` 中固化实际使用的派生向量，防止无意变更导致
-已存密文无法解密。
+若运行时不支持 HKDF，凭据操作直接失败。`test/llm-crypto.test.ts` 验证派生向量和失败行为。
+WebDAV 配置使用独立的 `msv/webdav-config/v1` 域。
 
 ### 5.2 加密参数
 
@@ -539,7 +525,7 @@ reveal 只读 **1 次**密文。
 | 操作 | 之前压在响应路径上的工作 | 现在 |
 | --- | --- | --- |
 | 新建凭据 | 1 次存在性预检读 + 2 次写 | **2 次写**（条件写本身就是冲突检查；meta 写失败时回滚刚写入的密文，保持「缺失」状态不变为「哈希不符」） |
-| 轮换密钥 | 读 meta + **读密文取 ETag** + 写密文 + 写 meta | 读 meta + 写密文 + 写 meta（ETag 记录在 meta 里；旧记录无此字段时回退为读一次） |
+| 轮换密钥 | 读 meta + **读密文取 ETag** + 写密文 + 写 meta | 读 meta + 写新密文 + 条件写 meta + 尝试删除旧密文 |
 | 更新订阅 | 发布后**同步**执行版本 prune（一次完整历史扫描 + 删除） | 交给 `ExecutionContext.waitUntil`，响应先返回；无 waitUntil 时（CLI/测试）仍同步等待 |
 | WebDAV 推送 | 打包 → **再** MKCOL → PUT（两次外部往返串行） | MKCOL 与打包**并行**，省掉一次外部往返；打包结果不再手工分块拼接 |
 
@@ -804,7 +790,7 @@ git status --short --branch
 1. 未登录访问 `/api/llm/keys` → 401。
 2. 登录后台 → 出现"大模型密钥"tab，订阅列表布局与拖拽排序无任何变化。
 3. 新建一条 DeepSeek 凭据 → 列表显示打码密钥，点"查看并复制"得到完整密钥。
-4. 直接读 R2 对象 → `secret.v1.enc.json` 中无明文密钥。
+4. 按元数据指针直接读 R2 密文对象，确认其中无明文密钥。
 5. 编辑元数据但 API Key 留空 → 原密钥仍可正常 reveal。
 6. 删除 → 列表消失，R2 两个对象均被清理。
 7. **备份验收**：导出统一母包并解压，确认 ZIP 内**没有** `llm/` 任何条目；

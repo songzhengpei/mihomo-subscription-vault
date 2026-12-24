@@ -474,34 +474,33 @@ export async function resolveDnsTargets(
   const entries = [...targets];
   const records: ResolvedDnsRecord[] = [];
   let kind: Failure | undefined;
-  for (let i = 0; i < entries.length; i += 2) {
-    const pair = await Promise.allSettled(
-      entries.slice(i, i + 2).map(([domain, endpoints]) =>
-        resolver.resolveA({
-          domain,
-          endpoints,
-          preferred,
-          previous: previous.find((e) => e.domain === domain),
-          force,
-        }),
-      ),
-    );
-    for (const result of pair) {
-      if (result.status === "fulfilled") records.push(result.value);
-      else {
-        const failure =
-          result.reason instanceof AirportDnsError
-            ? result.reason.kind
-            : "network";
-        // Do not misdiagnose a partial outage or exhausted budget as stale DNS.
-        if (
-          !kind ||
-          kind === "empty" ||
-          kind === "no_public_ipv4" ||
-          failure === "budget_exceeded"
-        )
-          kind = failure;
-      }
+  // WorkerDnsResolver already limits active lookups across the entire job.
+  const results = await Promise.allSettled(
+    entries.map(([domain, endpoints]) =>
+      resolver.resolveA({
+        domain,
+        endpoints,
+        preferred,
+        previous: previous.find((e) => e.domain === domain),
+        force,
+      }),
+    ),
+  );
+  for (const result of results) {
+    if (result.status === "fulfilled") records.push(result.value);
+    else {
+      const failure =
+        result.reason instanceof AirportDnsError
+          ? result.reason.kind
+          : "network";
+      // Do not misdiagnose a partial outage or exhausted budget as stale DNS.
+      if (
+        !kind ||
+        kind === "empty" ||
+        kind === "no_public_ipv4" ||
+        failure === "budget_exceeded"
+      )
+        kind = failure;
     }
   }
   if (kind)

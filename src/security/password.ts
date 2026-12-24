@@ -1,32 +1,33 @@
-import { pbkdf2Sync, timingSafeEqual } from "node:crypto";
+import { encodeBase64Url, decodeBase64Url } from "./credential-crypto.ts";
+import { timingSafeEqual } from "node:crypto";
 
 const ITERATIONS = 100_000;
 const PASSWORD_HASH_PATTERN =
   /^pbkdf2-sha256\$(\d+)\$([A-Za-z0-9_-]+)\$([A-Za-z0-9_-]+)$/;
 
-function encodeBase64Url(bytes: Uint8Array): string {
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary)
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/g, "");
+async function derivePassword(
+  password: string,
+  salt: Uint8Array,
+  iterations: number,
+): Promise<Uint8Array> {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(password),
+    "PBKDF2",
+    false,
+    ["deriveBits"],
+  );
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", hash: "SHA-256", salt, iterations },
+    key,
+    256,
+  );
+  return new Uint8Array(bits);
 }
 
-function decodeBase64Url(value: string): Uint8Array | null {
-  if (!/^[A-Za-z0-9_-]+$/.test(value)) return null;
-  const padded = value.replace(/-/g, "+").replace(/_/g, "/");
-  try {
-    const binary = atob(padded + "=".repeat((4 - (padded.length % 4)) % 4));
-    return Uint8Array.from(binary, (char) => char.charCodeAt(0));
-  } catch {
-    return null;
-  }
-}
-
-export function createPasswordHash(password: string): string {
+export async function createPasswordHash(password: string): Promise<string> {
   const salt = crypto.getRandomValues(new Uint8Array(16));
-  const derived = pbkdf2Sync(password, salt, ITERATIONS, 32, "sha256");
+  const derived = await derivePassword(password, salt, ITERATIONS);
   return `pbkdf2-sha256$${ITERATIONS}$${encodeBase64Url(salt)}$${encodeBase64Url(derived)}`;
 }
 
@@ -34,7 +35,10 @@ export function isPasswordHash(value: string): boolean {
   return PASSWORD_HASH_PATTERN.test(value);
 }
 
-export function verifyPassword(password: string, encodedHash: string): boolean {
+export async function verifyPassword(
+  password: string,
+  encodedHash: string,
+): Promise<boolean> {
   const match = PASSWORD_HASH_PATTERN.exec(encodedHash);
   if (!match) return false;
   const iterations = Number(match[1]);
@@ -51,6 +55,6 @@ export function verifyPassword(password: string, encodedHash: string): boolean {
   ) {
     return false;
   }
-  const actual = pbkdf2Sync(password, salt, iterations, 32, "sha256");
+  const actual = await derivePassword(password, salt, iterations);
   return timingSafeEqual(actual, expected);
 }

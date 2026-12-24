@@ -8,6 +8,18 @@ import {
 describe("validator", () => {
   const b64 = (value: string) => Buffer.from(value).toString("base64");
 
+  it("normalizes provider-only configurations just like full profiles", () => {
+    const result = parseAndValidateProvider(
+      "proxy-providers: {edge: {type: http, url: https://edge.example, exclude-filter: trial}}",
+      true,
+    );
+    expect(result).toMatchObject({
+      valid: true,
+      proxies: [],
+      proxyProviders: { edge: { type: "http", "exclude-filter": ["trial"] } },
+    });
+  });
+
   it("keeps a plain proxy subscription inline", () => {
     const profile = generateProfileYaml([
       { name: "node-1", type: "ss", server: "example.com", port: 443 },

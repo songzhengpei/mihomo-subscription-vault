@@ -47,6 +47,65 @@ async function seed(
   });
 }
 
+describe("Mihomo Provider download", () => {
+  const path = "/provider/demo/download-token";
+  it("checks method, authorization and slug before reading R2, preserving HEAD errors", async () => {
+    const { store, env } = fixture();
+    const get = vi.spyOn(store, "get");
+    const unsupported = await call(env, path, "POST");
+    expect(unsupported.status).toBe(405);
+    expect(unsupported.headers.get("allow")).toBe("GET, HEAD");
+    expect(await unsupported.json()).toMatchObject({
+      error: { code: "METHOD_NOT_ALLOWED" },
+    });
+    for (const [url, status] of [
+      ["/provider/INVALID/wrong", 403],
+      ["/provider/INVALID/download-token", 400],
+    ] as const) {
+      const denied = await call(env, url, "HEAD");
+      expect(denied.status).toBe(status);
+      expect(denied.body).toBeNull();
+    }
+    expect(get).not.toHaveBeenCalled();
+    const missing = await call(env, path);
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toMatchObject({
+      error: { code: "NOT_FOUND" },
+    });
+    expect((await call(env, path, "HEAD")).body).toBeNull();
+  });
+  it("verifies bytes even on a matching ETag and filters untrusted distribution headers", async () => {
+    const { env, store } = fixture();
+    const { versionId } = await seed(env, "demo", provider, {
+      profileUpdateInterval: "24\r\nx-test: injected",
+      profileWebPageUrl: "https://example.org/?token=secret",
+      subscriptionUserinfo: "total=1024",
+    });
+    const initial = await call(env, path);
+    const tag = initial.headers.get("etag")!;
+    expect(await initial.text()).toEqual(provider);
+    for (const method of ["GET", "HEAD"]) {
+      const cached = await call(env, path, method, { "If-None-Match": tag });
+      expect(cached.status).toBe(304);
+      expect(cached.body).toBeNull();
+      expect(cached.headers.get("cache-control")).toBe("no-store");
+      expect(cached.headers.get("etag")).toEqual(tag);
+      expect(cached.headers.get("subscription-userinfo")).toBe("total=1024");
+      expect(cached.headers.has("profile-update-interval")).toBe(false);
+      expect(cached.headers.has("profile-web-page-url")).toBe(false);
+    }
+    await store.put(
+      getVersionKeys("demo", versionId).provider,
+      provider.replace("pw", "xx"),
+    );
+    const damaged = await call(env, path, "GET", { "If-None-Match": tag });
+    expect(damaged.status).toBe(500);
+    expect(await damaged.json()).toMatchObject({
+      error: { code: "PROVIDER_CORRUPTED" },
+    });
+  });
+});
+
 describe("Shadowrocket download", () => {
   it("revokes a cached domain snapshot immediately when the DNS mode changes on the same base", async () => {
     const { env, store } = fixture();

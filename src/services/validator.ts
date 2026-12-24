@@ -92,6 +92,7 @@ function parseProviderCandidate(
       valid: true,
       proxies: [],
       fullConfig: doc,
+      proxyProviders: parseProxyProviders(doc["proxy-providers"]),
       sourceType: "full-config",
     };
   }
@@ -461,11 +462,7 @@ export function generateProfileYaml(
   fullConfig?: Record<string, unknown>,
 ): string {
   if (fullConfig) {
-    const doc = JSON.parse(JSON.stringify(fullConfig)) as Record<
-      string,
-      unknown
-    >;
-    doc.proxies = proxies;
+    const doc = { ...fullConfig, proxies };
     return yaml.dump(doc, {
       lineWidth: -1,
       noRefs: true,

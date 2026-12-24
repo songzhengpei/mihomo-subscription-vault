@@ -196,6 +196,42 @@ describe("subscription update activity", () => {
     expect(page.notice("imm")).toContain("部分成功");
   });
 
+  it("reports failed Shadowrocket generation inline and in current and legacy saved records", async () => {
+    const page = activityPage("imm");
+    const shadowrocketSync = { status: "failed", message: "private detail" };
+    page.finishUpdate(page.startUpdate("imm", "Imm"), {
+      ok: true,
+      data: { shadowrocketSync },
+    });
+    expect(page.notice()).toContain("部分成功");
+    expect(page.notice()).toContain("小火箭订阅生成失败");
+    page.api.mockResolvedValueOnce({
+      ok: true,
+      data: [
+        {
+          id: "new",
+          state: "success",
+          slug: "new",
+          started: 10,
+          shadowrocketSync,
+        },
+        {
+          id: "old",
+          state: "partial",
+          slug: "old",
+          started: 20,
+          reason: "private detail。小火箭订阅生成失败。来源设置未保存",
+          settingsFailed: true,
+        },
+      ],
+    });
+    page.get("activity-filter").value = "partial";
+    await page.loadActivity();
+    expect(page.list().match(/小火箭订阅生成失败/g)).toHaveLength(3);
+    expect(page.list()).toContain("来源设置未保存");
+    expect(page.notice() + page.list()).not.toContain("private detail");
+  });
+
   it("handles out-of-order responses, filtering and clearing without cancelling active work", async () => {
     const page = activityPage("a", "b");
     const first = page.startUpdate("a", "First");

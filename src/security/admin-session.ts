@@ -1,5 +1,8 @@
+import { encodeBase64Url, decodeBase64Url } from "./credential-crypto.ts";
+import { readLimitedBody } from "./request-body.ts";
 import type { Env } from "../types.ts";
 import { verifyToken } from "./tokens.ts";
+import { hasAllowedWriteOrigin } from "./auth.ts";
 import { verifyPassword } from "./password.ts";
 
 const SESSION_COOKIE = "__Host-msv_admin_session";
@@ -34,26 +37,6 @@ function jsonResponse(
   });
 }
 
-function encodeBase64Url(bytes: Uint8Array): string {
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary)
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/g, "");
-}
-
-function decodeBase64Url(value: string): Uint8Array | null {
-  if (!/^[A-Za-z0-9_-]+$/.test(value)) return null;
-  const padded = value.replace(/-/g, "+").replace(/_/g, "/");
-  try {
-    const binary = atob(padded + "=".repeat((4 - (padded.length % 4)) % 4));
-    return Uint8Array.from(binary, (char) => char.charCodeAt(0));
-  } catch {
-    return null;
-  }
-}
-
 function parseCookies(request: Request): Map<string, string> {
   const cookies = new Map<string, string>();
   for (const part of (request.headers.get("Cookie") ?? "").split(";")) {
@@ -64,34 +47,16 @@ function parseCookies(request: Request): Map<string, string> {
   return cookies;
 }
 
-async function signSessionPayload(
-  encodedPayload: string,
+function sessionKey(
   secret: string,
-): Promise<string> {
-  const blockSize = 64;
-  let key = new TextEncoder().encode(secret);
-  if (key.length > blockSize) {
-    key = new Uint8Array(await crypto.subtle.digest("SHA-256", key));
-  }
-  const innerPad = new Uint8Array(blockSize);
-  const outerPad = new Uint8Array(blockSize);
-  for (let index = 0; index < blockSize; index++) {
-    const byte = key[index] ?? 0;
-    innerPad[index] = byte ^ 0x36;
-    outerPad[index] = byte ^ 0x5c;
-  }
-  const payload = new TextEncoder().encode(encodedPayload);
-  const innerInput = new Uint8Array(innerPad.length + payload.length);
-  innerInput.set(innerPad);
-  innerInput.set(payload, innerPad.length);
-  const innerHash = new Uint8Array(
-    await crypto.subtle.digest("SHA-256", innerInput),
-  );
-  const outerInput = new Uint8Array(outerPad.length + innerHash.length);
-  outerInput.set(outerPad);
-  outerInput.set(innerHash, outerPad.length);
-  return encodeBase64Url(
-    new Uint8Array(await crypto.subtle.digest("SHA-256", outerInput)),
+  usage: "sign" | "verify",
+): Promise<CryptoKey> {
+  return crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    [usage],
   );
 }
 
@@ -126,40 +91,9 @@ async function readLoginBody(request: Request): Promise<LoginBody | null> {
   ) {
     return null;
   }
-  const declaredLength = Number(request.headers.get("Content-Length"));
-  if (
-    Number.isFinite(declaredLength) &&
-    declaredLength > MAX_LOGIN_BODY_BYTES
-  ) {
-    return null;
-  }
-
-  const reader = request.body?.getReader();
-  if (!reader) return null;
-  const chunks: Uint8Array[] = [];
-  let length = 0;
   try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      length += value.length;
-      if (length > MAX_LOGIN_BODY_BYTES) {
-        await reader.cancel();
-        return null;
-      }
-      chunks.push(value);
-    }
-  } catch {
-    return null;
-  }
-
-  const bytes = new Uint8Array(length);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.length;
-  }
-  try {
+    const bytes = await readLimitedBody(request, MAX_LOGIN_BODY_BYTES);
+    if (!bytes) return null;
     const value = JSON.parse(
       new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes),
     );
@@ -194,10 +128,13 @@ async function issueSessionCookie(
   const encodedPayload = encodeBase64Url(
     new TextEncoder().encode(JSON.stringify(payload)),
   );
-  const signature = await signSessionPayload(
-    encodedPayload,
-    env.SESSION_SECRET!,
+  const key = await sessionKey(env.SESSION_SECRET!, "sign");
+  const mac = await crypto.subtle.sign(
+    "HMAC",
+    key,
+    new TextEncoder().encode(encodedPayload),
   );
+  const signature = encodeBase64Url(new Uint8Array(mac));
   return `${SESSION_COOKIE}=${encodedPayload}.${signature}; Path=/; HttpOnly; Secure; SameSite=Strict`;
 }
 
@@ -212,18 +149,21 @@ async function verifySessionToken(
   const signature = decodeBase64Url(token.slice(separator + 1));
   const payloadBytes = decodeBase64Url(encodedPayload);
   if (!signature || !payloadBytes) return false;
-  const expectedSignature = decodeBase64Url(
-    await signSessionPayload(encodedPayload, env.SESSION_SECRET!),
-  );
-  if (!expectedSignature || signature.length !== expectedSignature.length) {
+  if (
+    signature.length !== 32 ||
+    encodeBase64Url(signature) !== token.slice(separator + 1)
+  )
     return false;
-  }
-  let signatureDifference = 0;
-  for (let index = 0; index < signature.length; index++) {
-    signatureDifference |= signature[index]! ^ expectedSignature[index]!;
-  }
-  const validSignature = signatureDifference === 0;
-  if (!validSignature) return false;
+  const key = await sessionKey(env.SESSION_SECRET!, "verify");
+  if (
+    !(await crypto.subtle.verify(
+      "HMAC",
+      key,
+      signature,
+      new TextEncoder().encode(encodedPayload),
+    ))
+  )
+    return false;
   try {
     const payload: unknown = JSON.parse(new TextDecoder().decode(payloadBytes));
     return (
@@ -238,9 +178,48 @@ async function verifySessionToken(
   }
 }
 
-function hasSameOrigin(request: Request): boolean {
-  const origin = request.headers.get("Origin");
-  return origin === null || origin === new URL(request.url).origin;
+export async function checkAdminRateLimit(
+  request: Request,
+  env: Env,
+  action: "admin-login" | "admin-setup",
+): Promise<Response | null> {
+  if (!env.LOGIN_RATE_LIMITER) return null;
+  let success = false;
+  try {
+    // Per-client key: a fixed key would let any anonymous caller exhaust the
+    // budget and lock the real admin out indefinitely.
+    const clientIp = request.headers.get("CF-Connecting-IP") ?? "unknown";
+    ({ success } = await env.LOGIN_RATE_LIMITER.limit({
+      key: `${action}:${clientIp}`,
+    }));
+  } catch (error) {
+    console.error("Admin rate limiter failed", error);
+    return jsonResponse(
+      {
+        ok: false,
+        error: {
+          code: "AUTH_TEMPORARILY_UNAVAILABLE",
+          message: "服务暂时不可用，请稍后再试",
+        },
+      },
+      503,
+    );
+  }
+  if (!success) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: {
+          code: "RATE_LIMITED",
+          message: "尝试次数过多，请稍后再试",
+        },
+      },
+      429,
+      { "Retry-After": "60" },
+    );
+  }
+
+  return null;
 }
 
 export async function hasValidAdminSession(
@@ -249,12 +228,7 @@ export async function hasValidAdminSession(
   nowSeconds = Math.floor(Date.now() / 1000),
 ): Promise<boolean> {
   if (!isSessionConfigurationValid(env)) return false;
-  if (
-    !["GET", "HEAD", "OPTIONS"].includes(request.method) &&
-    !hasSameOrigin(request)
-  ) {
-    return false;
-  }
+  if (!hasAllowedWriteOrigin(request)) return false;
   const token = parseCookies(request).get(SESSION_COOKIE);
   return token ? verifySessionToken(token, env, nowSeconds) : false;
 }
@@ -275,7 +249,7 @@ export async function handleAdminAuthRoute(
         },
       );
     }
-    if (!hasSameOrigin(request)) {
+    if (!hasAllowedWriteOrigin(request)) {
       return jsonResponse({ ok: false, error: { code: "FORBIDDEN" } }, 403);
     }
     if (!isSessionConfigurationValid(env)) {
@@ -297,42 +271,8 @@ export async function handleAdminAuthRoute(
         400,
       );
     }
-    if (env.LOGIN_RATE_LIMITER) {
-      let success = false;
-      try {
-        // Per-client key: a fixed key would let any anonymous caller exhaust the
-        // budget and lock the real admin out indefinitely.
-        const clientIp = request.headers.get("CF-Connecting-IP") ?? "unknown";
-        ({ success } = await env.LOGIN_RATE_LIMITER.limit({
-          key: `admin-login:${clientIp}`,
-        }));
-      } catch (error) {
-        console.error("Admin login rate limiter failed", error);
-        return jsonResponse(
-          {
-            ok: false,
-            error: {
-              code: "AUTH_TEMPORARILY_UNAVAILABLE",
-              message: "登录服务暂时不可用，请稍后再试",
-            },
-          },
-          503,
-        );
-      }
-      if (!success) {
-        return jsonResponse(
-          {
-            ok: false,
-            error: {
-              code: "RATE_LIMITED",
-              message: "尝试次数过多，请稍后再试",
-            },
-          },
-          429,
-          { "Retry-After": "60" },
-        );
-      }
-    }
+    const limited = await checkAdminRateLimit(request, env, "admin-login");
+    if (limited) return limited;
     const usernameMatches = verifyToken(body.username, env.ADMIN_USERNAME!);
     let passwordMatches = false;
     try {
@@ -411,7 +351,7 @@ export async function handleAdminAuthRoute(
         },
       );
     }
-    if (!hasSameOrigin(request)) {
+    if (!hasAllowedWriteOrigin(request)) {
       return jsonResponse({ ok: false, error: { code: "FORBIDDEN" } }, 403);
     }
     return jsonResponse({ ok: true }, 200, {

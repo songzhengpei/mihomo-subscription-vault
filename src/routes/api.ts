@@ -6,6 +6,7 @@ import type {
   RollbackRequest,
 } from "../types.ts";
 import { verifyAdminAuth } from "../security/auth.ts";
+import { isValidInstanceSecret } from "../security/credential-crypto.ts";
 import { validateUrl, validateSlug } from "../security/ssrf.ts";
 import * as storage from "../services/storage.ts";
 import { generateRequestId, updateProvider } from "../services/updater.ts";
@@ -39,6 +40,8 @@ import {
   pullBackup,
   listFiles,
   ensureBackupDirectory,
+  validateWebDAVUrl,
+  validateWebDAVRemotePath,
 } from "../services/webdav-client.ts";
 import type { WebDAVConfig } from "../types.ts";
 import { handleLlmApi } from "./llm-api.ts";
@@ -57,22 +60,31 @@ function json<T>(data: T, status = 200): Response {
   });
 }
 
-/**
- * Basic Auth credentials and the full backup archive travel over this URL, so it
- * must be HTTPS and must not point at a private address. Returns an error
- * message, or null when the URL is acceptable.
- */
-function validateWebDAVUrl(rawUrl: string): string | null {
-  const result = validateUrl(rawUrl);
-  if (!result.valid) return `WebDAV 地址无效：${result.error}`;
-  const url = new URL(rawUrl);
-  if (url.protocol !== "https:") {
-    return "WebDAV 地址必须使用 https，否则备份内容与密码会明文传输";
-  }
-  if (url.username || url.password) {
-    return "WebDAV 地址不能内嵌用户名或密码，请填写到对应输入框";
-  }
+function validateStagingKey(slug: string, requestId: string): Response | null {
+  if (!validateSlug(slug))
+    return errorResponse("INVALID_SLUG", "Slug 格式无效");
+  if (!/^[a-f0-9]{16}$/.test(requestId))
+    return errorResponse("INVALID_REQUEST_ID", "请求 ID 格式无效");
   return null;
+}
+
+async function loadWebDAVConfig(
+  env: Env,
+): Promise<WebDAVConfig | Response | null> {
+  try {
+    return await storage.getWebDAVConfig(
+      env.SUBSCRIPTION_BUCKET,
+      env.INSTANCE_SECRET,
+    );
+  } catch {
+    return json(
+      {
+        ok: false,
+        error: "WebDAV 配置读取失败，请检查 INSTANCE_SECRET 和已保存的配置",
+      },
+      503,
+    );
+  }
 }
 
 function errorResponse(code: string, message: string, status = 400): Response {
@@ -210,7 +222,8 @@ export async function handleApi(
     if (!verifyAdminAuth(request, env)) {
       return errorResponse("UNAUTHORIZED", "管理员身份验证失败", 401);
     }
-    const config = await storage.getWebDAVConfig(env.SUBSCRIPTION_BUCKET);
+    const config = await loadWebDAVConfig(env);
+    if (config instanceof Response) return config;
     if (!config) return json({ ok: true, data: null });
     // Mask password in response
     return json({
@@ -229,24 +242,47 @@ export async function handleApi(
     if (!verifyAdminAuth(request, env)) {
       return errorResponse("UNAUTHORIZED", "管理员身份验证失败", 401);
     }
-    const body = (await request.json()) as Partial<WebDAVConfig> & {
-      password?: string;
-    };
-    if (!body.url || !body.username || !body.remotePath) {
+    const body = await request.json<Partial<WebDAVConfig>>().catch(() => null);
+    if (
+      typeof body?.url !== "string" ||
+      !body.url.trim() ||
+      typeof body.username !== "string" ||
+      !body.username.trim() ||
+      typeof body.remotePath !== "string" ||
+      !body.remotePath.trim()
+    ) {
       return json(
         { ok: false, error: "url、username、remotePath 为必填" },
         400,
       );
     }
-    const webdavUrlError = validateWebDAVUrl(body.url);
-    if (webdavUrlError) {
-      return json({ ok: false, error: webdavUrlError }, 400);
-    }
-    // If password is "***" (masked), keep the existing password
-    let password = body.password || "";
+    const error =
+      validateWebDAVUrl(body.url) ?? validateWebDAVRemotePath(body.remotePath);
+    if (error) return json({ ok: false, error }, 400);
+    if (body.password !== undefined && typeof body.password !== "string")
+      return json({ ok: false, error: "密码格式无效" }, 400);
+    if (!isValidInstanceSecret(env.INSTANCE_SECRET))
+      return json(
+        { ok: false, error: "保存 WebDAV 配置需要有效的 INSTANCE_SECRET" },
+        503,
+      );
+    let password = body.password ?? "";
     if (password === "***") {
-      const existing = await storage.getWebDAVConfig(env.SUBSCRIPTION_BUCKET);
-      password = existing?.password || "";
+      const existing = await loadWebDAVConfig(env);
+      if (existing instanceof Response) return existing;
+      if (
+        !existing ||
+        existing.url !== body.url ||
+        existing.username !== body.username
+      )
+        return json(
+          {
+            ok: false,
+            error: "首次配置或修改 WebDAV 地址、用户名后，请重新输入密码",
+          },
+          400,
+        );
+      password = existing.password;
     }
     const config: WebDAVConfig = {
       url: body.url,
@@ -254,7 +290,15 @@ export async function handleApi(
       password,
       remotePath: body.remotePath,
     };
-    await storage.saveWebDAVConfig(env.SUBSCRIPTION_BUCKET, config);
+    try {
+      await storage.saveWebDAVConfig(
+        env.SUBSCRIPTION_BUCKET,
+        config,
+        env.INSTANCE_SECRET,
+      );
+    } catch {
+      return json({ ok: false, error: "WebDAV 配置加密或保存失败" }, 503);
+    }
     return json({ ok: true });
   }
 
@@ -263,7 +307,8 @@ export async function handleApi(
     if (!verifyAdminAuth(request, env)) {
       return errorResponse("UNAUTHORIZED", "管理员身份验证失败", 401);
     }
-    const config = await storage.getWebDAVConfig(env.SUBSCRIPTION_BUCKET);
+    const config = await loadWebDAVConfig(env);
+    if (config instanceof Response) return config;
     if (!config) return json({ ok: false, error: "WebDAV 未配置" }, 400);
     const result = await listFiles(config);
     return json(result, result.ok ? 200 : 400);
@@ -274,7 +319,8 @@ export async function handleApi(
     if (!verifyAdminAuth(request, env)) {
       return errorResponse("UNAUTHORIZED", "管理员身份验证失败", 401);
     }
-    const config = await storage.getWebDAVConfig(env.SUBSCRIPTION_BUCKET);
+    const config = await loadWebDAVConfig(env);
+    if (config instanceof Response) return config;
     if (!config) return json({ ok: false, error: "WebDAV 未配置" }, 400);
     const result = await testConnection(config);
     return json(result, result.ok ? 200 : 400);
@@ -285,7 +331,8 @@ export async function handleApi(
     if (!verifyAdminAuth(request, env)) {
       return errorResponse("UNAUTHORIZED", "管理员身份验证失败", 401);
     }
-    const config = await storage.getWebDAVConfig(env.SUBSCRIPTION_BUCKET);
+    const config = await loadWebDAVConfig(env);
+    if (config instanceof Response) return config;
     if (!config) return json({ ok: false, error: "WebDAV 未配置" }, 400);
     try {
       // The directory check and the archive build are independent, so the MKCOL
@@ -308,7 +355,8 @@ export async function handleApi(
     if (!verifyAdminAuth(request, env)) {
       return errorResponse("UNAUTHORIZED", "管理员身份验证失败", 401);
     }
-    const config = await storage.getWebDAVConfig(env.SUBSCRIPTION_BUCKET);
+    const config = await loadWebDAVConfig(env);
+    if (config instanceof Response) return config;
     if (!config) return json({ ok: false, error: "WebDAV 未配置" }, 400);
     const body = (await request.json().catch(() => ({}))) as {
       fileName?: string;
@@ -473,6 +521,10 @@ export async function handleApi(
         nodes: result.meta.nodeCount,
         isNew: result.isNew,
         sync,
+        shadowrocketSync:
+          result.shadowrocketSync?.status === "failed"
+            ? { status: "failed" }
+            : undefined,
         settingsFailed: !result.settingsSaved,
         reason: notes.join("。") || undefined,
       });
@@ -679,10 +731,23 @@ export async function handleApi(
         409,
       );
     }
-    await storage.saveProviderOrder(
-      env.SUBSCRIPTION_BUCKET,
-      body.slugs as string[],
-    );
+    try {
+      await storage.saveProviderOrder(
+        env.SUBSCRIPTION_BUCKET,
+        body.slugs as string[],
+      );
+    } catch (error) {
+      if (
+        error instanceof storage.VersionPublishError &&
+        error.code === "VERSION_CONFLICT"
+      )
+        return errorResponse(
+          "ORDER_CONFLICT",
+          "订阅顺序已变化，请刷新后重试",
+          409,
+        );
+      throw error;
+    }
     return json({ ok: true, data: { slugs: body.slugs } });
   }
 
@@ -832,6 +897,8 @@ export async function handleApi(
     }
     const slug = deleteStagingMatch[1]!;
     const requestId = deleteStagingMatch[2]!;
+    const invalid = validateStagingKey(slug, requestId);
+    if (invalid) return invalid;
     try {
       const result = await storage.deleteStagingEntry(
         env.SUBSCRIPTION_BUCKET,
@@ -948,9 +1015,8 @@ export async function handleApi(
 
     const slug = stagingRawMatch[1]!;
     const requestId = stagingRawMatch[2]!;
-    if (!validateSlug(slug)) {
-      return errorResponse("INVALID_SLUG", "Slug 格式无效");
-    }
+    const invalid = validateStagingKey(slug, requestId);
+    if (invalid) return invalid;
 
     const raw = await storage.getStagingRaw(
       env.SUBSCRIPTION_BUCKET,

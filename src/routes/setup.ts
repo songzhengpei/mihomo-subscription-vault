@@ -1,6 +1,10 @@
+import { readLimitedBody } from "../security/request-body.ts";
+import { isValidInstanceSecret } from "../security/credential-crypto.ts";
 import { appName, brand, favicon } from "../ui/identity.ts";
 import { baseStyles } from "../ui/styles.ts";
 import type { Env } from "../types.ts";
+import { hasAllowedWriteOrigin } from "../security/auth.ts";
+import { checkAdminRateLimit } from "../security/admin-session.ts";
 import {
   createInstanceConfiguration,
   hasLegacyConfiguration,
@@ -122,38 +126,9 @@ async function readSetupBody(request: Request): Promise<SetupBody | null> {
   ) {
     return null;
   }
-  const declaredLength = Number(request.headers.get("Content-Length"));
-  if (
-    Number.isFinite(declaredLength) &&
-    declaredLength > MAX_SETUP_BODY_BYTES
-  ) {
-    return null;
-  }
-  const reader = request.body?.getReader();
-  if (!reader) return null;
-  const chunks: Uint8Array[] = [];
-  let length = 0;
   try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      length += value.length;
-      if (length > MAX_SETUP_BODY_BYTES) {
-        await reader.cancel();
-        return null;
-      }
-      chunks.push(value);
-    }
-  } catch {
-    return null;
-  }
-  const bytes = new Uint8Array(length);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.length;
-  }
-  try {
+    const bytes = await readLimitedBody(request, MAX_SETUP_BODY_BYTES);
+    if (!bytes) return null;
     const value: unknown = JSON.parse(new TextDecoder().decode(bytes));
     if (typeof value !== "object" || value === null) return null;
     const body = value as Record<string, unknown>;
@@ -201,9 +176,7 @@ export async function handleSetupRoute(
     if (configured) {
       return Response.redirect(new URL("/admin", request.url).toString(), 302);
     }
-    const secretAvailable =
-      typeof env.INSTANCE_SECRET === "string" &&
-      new TextEncoder().encode(env.INSTANCE_SECRET).length >= 32;
+    const secretAvailable = isValidInstanceSecret(env.INSTANCE_SECRET);
     return setupPageResponse(secretAvailable);
   }
 
@@ -214,13 +187,14 @@ export async function handleSetupRoute(
       405,
     );
   }
-  const origin = request.headers.get("Origin");
-  if (origin !== null && origin !== new URL(request.url).origin) {
+  if (!hasAllowedWriteOrigin(request)) {
     return jsonResponse(
       { ok: false, error: { code: "FORBIDDEN", message: "来源无效" } },
       403,
     );
   }
+  const limited = await checkAdminRateLimit(request, env, "admin-setup");
+  if (limited) return limited;
   if (hasLegacyConfiguration(env) || (await isInstanceConfigured(env))) {
     return jsonResponse(
       {
@@ -230,10 +204,7 @@ export async function handleSetupRoute(
       409,
     );
   }
-  if (
-    typeof env.INSTANCE_SECRET !== "string" ||
-    new TextEncoder().encode(env.INSTANCE_SECRET).length < 32
-  ) {
+  if (!isValidInstanceSecret(env.INSTANCE_SECRET)) {
     return jsonResponse(
       {
         ok: false,

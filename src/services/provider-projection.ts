@@ -52,8 +52,7 @@ function internalSlug(value: unknown, origin: string, env: Env) {
   if (slug && validateSlug(slug)) return slug;
 }
 
-function dependenciesOf(doc: Record<string, unknown> | undefined, env: Env) {
-  const providers = doc?.["proxy-providers"];
+export function dependenciesOf(providers: unknown, env: Env) {
   if (providers == null || !env.PUBLIC_BASE_URL) return [];
   if (!record(providers)) throw new ProjectionError("Invalid proxy-providers");
   const origin = new URL(env.PUBLIC_BASE_URL).origin;
@@ -100,7 +99,7 @@ export function extractMainProjection(
   checkNodeCount(parsed.proxies.length);
   return {
     inline: parsed.proxies,
-    dependencies: dependenciesOf(parsed.fullConfig, env),
+    dependencies: dependenciesOf(parsed.fullConfig?.["proxy-providers"], env),
     hosts: parsed.fullConfig?.hosts,
     dns: parsed.fullConfig?.dns,
   };
@@ -157,14 +156,29 @@ export function sourcedProxies(
 
 export function projectProvider(nodes: SourcedProxy[]): ProxyNode[] {
   checkNodeCount(nodes.length);
+  return materializeProviderProxies(nodes.map((node) => node.proxy)).proxies;
+}
+
+// A Mihomo Provider serves connectable nodes only, first occurrence wins.
+export function materializeProviderProxies(
+  inline: ProxyNode[],
+  dependencies: ProxyNode[] = [],
+) {
   const seen = new Set<string>();
-  const result: ProxyNode[] = [];
-  for (const { originalName, proxy } of nodes) {
-    if (proxy.type === "direct" || seen.has(originalName)) continue;
-    seen.add(originalName);
-    result.push(proxy);
+  const proxies: ProxyNode[] = [];
+  let droppedDirect = 0;
+  let droppedDuplicate = 0;
+  for (const proxy of dependencies.length
+    ? inline.concat(dependencies)
+    : inline) {
+    if (proxy.type === "direct") droppedDirect++;
+    else if (seen.has(proxy.name)) droppedDuplicate++;
+    else {
+      seen.add(proxy.name);
+      proxies.push(proxy);
+    }
   }
-  return result;
+  return { proxies, droppedDirect, droppedDuplicate };
 }
 
 export function projectShadowrocket(nodes: SourcedProxy[]): ProxyNode[] {

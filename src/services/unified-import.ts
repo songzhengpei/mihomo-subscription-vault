@@ -1610,10 +1610,12 @@ export async function executeUnifiedImport(
     // Preserve both the UI order and SlClash's selection. They are independent.
     try {
       const imported = plan.providers.map((p) => p.slug);
-      const existing = await storage.getProviderOrder(bucket);
       await storage.saveProviderOrder(
         bucket,
-        [...imported, ...existing.filter((s) => !imported.includes(s))],
+        (existing) => [
+          ...imported,
+          ...existing.filter((s) => !imported.includes(s)),
+        ],
         plan.currentUid,
       );
     } catch {

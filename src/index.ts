@@ -78,15 +78,7 @@ export default {
 
       // Provider download: GET/HEAD /provider/:slug/:downloadToken
       const providerMatch = path.match(/^\/provider\/([^/]+)\/([^/]+)$/);
-      if (
-        providerMatch &&
-        (request.method === "GET" || request.method === "HEAD")
-      ) {
-        const slug = providerMatch[1]!;
-        // We need to verify token via the full URL
-        // The token is the last segment of the path
-        return handleProvider(request, env, slug);
-      }
+      if (providerMatch) return handleProvider(request, env, providerMatch[1]!);
 
       // Immutable Provider snapshots used by the managed main config.
       const managedImmMatch = path.match(

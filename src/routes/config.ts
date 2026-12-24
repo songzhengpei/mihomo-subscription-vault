@@ -1,4 +1,5 @@
-import type { Env, ProviderDistributionMetadata } from "../types.ts";
+import type { Env } from "../types.ts";
+import { distributionHeaders } from "./distribution-headers.ts";
 import { readManagedMainProfile } from "../services/imm-main-sync.ts";
 import { prepareMainProviderConfig } from "../services/main-provider-config.ts";
 import { validateSlug } from "../security/ssrf.ts";
@@ -141,56 +142,40 @@ function matchesStrongETag(
   return ifNoneMatch === strongETag;
 }
 
-// --- Distribution header helpers ---
-
-function addDistributionHeaders(
-  headers: Record<string, string>,
-  distribution: ProviderDistributionMetadata,
-): void {
-  if (
-    distribution.subscriptionUserinfo &&
-    distribution.subscriptionUserinfo.length > 0 &&
-    !hasCrLf(distribution.subscriptionUserinfo)
-  ) {
-    headers["subscription-userinfo"] = distribution.subscriptionUserinfo;
-  }
-  if (
-    distribution.profileUpdateInterval &&
-    distribution.profileUpdateInterval.length > 0 &&
-    !hasCrLf(distribution.profileUpdateInterval)
-  ) {
-    headers["profile-update-interval"] = distribution.profileUpdateInterval;
-  }
-  if (
-    distribution.profileWebPageUrl &&
-    distribution.profileWebPageUrl.length > 0 &&
-    !hasCrLf(distribution.profileWebPageUrl)
-  ) {
-    headers["profile-web-page-url"] = distribution.profileWebPageUrl;
-  }
-}
-
-function hasCrLf(value: string): boolean {
-  return value.includes("\r") || value.includes("\n");
-}
-
-// --- GET/HEAD 304 response builder ---
-
-function build304Response(
-  etag: string,
-  contentLength: number,
-  distribution?: ProviderDistributionMetadata,
-): Response {
-  const headers: Record<string, string> = {
+function profileResponse(
+  request: Request,
+  distribution: Parameters<typeof distributionHeaders>[1] & {
+    providerName?: string;
+  },
+  profile: { sha256: string; contentLength: number },
+  body: ArrayBuffer | null,
+) {
+  const etag = '"' + profile.sha256 + '"';
+  const headers = new Headers({
     "Content-Type": "text/yaml; charset=utf-8",
     ETag: etag,
     "Cache-Control": "no-store",
-    "Content-Length": String(contentLength),
-  };
-  if (distribution) {
-    addDistributionHeaders(headers, distribution);
+    "Content-Length": String(profile.contentLength),
+  });
+  distributionHeaders(headers, distribution);
+  // SlClash uses filename* as a fallback when the QR contains only HTTPS.
+  const name = distribution.providerName?.trim();
+  if (
+    name &&
+    name.length <= 256 &&
+    !/[\x00-\x1f\x7f/\\\uD800-\uDFFF]/u.test(name) &&
+    name !== "." &&
+    name !== ".."
+  ) {
+    const filename = encodeURIComponent(name).replace(
+      /['()*]/g,
+      (char) => "%" + char.charCodeAt(0).toString(16).toUpperCase(),
+    );
+    headers.set("Content-Disposition", "inline; filename*=UTF-8''" + filename);
   }
-  return new Response(null, { status: 304, headers });
+  if (matchesStrongETag(request.headers.get("If-None-Match"), etag))
+    return new Response(null, { status: 304, headers });
+  return new Response(body, { headers });
 }
 
 // --- /config/:slug/:token handler ---
@@ -244,72 +229,28 @@ export async function handleConfig(
       // main HEAD also needs the rendered content to compute the correct ETag.
       const bucket = env.SUBSCRIPTION_BUCKET;
       const core = await resolveProfileCore(bucket, slug);
-      const [resolved, managed] = await Promise.all([
-        readVerifiedProfileBytes(bucket, core),
+      const managed =
         slug === "main"
-          ? readManagedMainProfile(bucket, core.pointer.versionId)
-          : undefined,
-      ]);
+          ? await readManagedMainProfile(bucket, core.pointer.versionId)
+          : undefined;
+      const source = managed ?? (await readVerifiedProfileBytes(bucket, core));
       const profile =
         slug === "main"
-          ? await prepareMainProviderConfig(
-              managed ?? resolved,
-              env,
-              request.url,
-            )
-          : resolved;
-      const etag = `"${profile.sha256}"`;
-
-      // 5. Conditional request — AFTER full verification
-      if (matchesStrongETag(request.headers.get("If-None-Match"), etag)) {
-        return build304Response(
-          etag,
-          profile.contentLength,
-          resolved.meta.distribution,
-        );
-      }
-
-      // 6. Build response
-      const headers: Record<string, string> = {
-        "Content-Type": "text/yaml; charset=utf-8",
-        ETag: etag,
-        "Cache-Control": "no-store",
-        "Content-Length": String(profile.contentLength),
-      };
-      addDistributionHeaders(headers, resolved.meta.distribution);
-
-      return new Response(isHead ? null : profile.bytes, {
-        status: 200,
-        headers,
-      });
-    } else {
-      // Ordinary HEAD only needs metadata.
-      const resolved = await resolveProfileMetadata(
-        env.SUBSCRIPTION_BUCKET,
-        slug,
+          ? await prepareMainProviderConfig(source, env, request.url)
+          : source;
+      return profileResponse(
+        request,
+        core.meta.distribution,
+        profile,
+        isHead ? null : profile.bytes,
       );
-      const etag = `"${resolved.sha256}"`;
-
-      // 5. Conditional request
-      if (matchesStrongETag(request.headers.get("If-None-Match"), etag)) {
-        return build304Response(
-          etag,
-          resolved.contentLength,
-          resolved.meta.distribution,
-        );
-      }
-
-      // 6. Build response (no body)
-      const headers: Record<string, string> = {
-        "Content-Type": "text/yaml; charset=utf-8",
-        ETag: etag,
-        "Cache-Control": "no-store",
-        "Content-Length": String(resolved.contentLength),
-      };
-      addDistributionHeaders(headers, resolved.meta.distribution);
-
-      return new Response(null, { status: 200, headers });
     }
+    // Ordinary HEAD only needs metadata.
+    const resolved = await resolveProfileMetadata(
+      env.SUBSCRIPTION_BUCKET,
+      slug,
+    );
+    return profileResponse(request, resolved.meta.distribution, resolved, null);
   } catch (e) {
     if (e instanceof UnifiedExportError) {
       const status = UNIFIED_ERROR_HTTP[e.code] ?? 500;

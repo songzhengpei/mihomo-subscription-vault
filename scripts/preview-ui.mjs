@@ -41,7 +41,7 @@ const keep = args.includes("--keep");
 const probe = args.includes("--probe");
 
 /** Stubbed API payloads. Kept close to the shapes the routes actually return. */
-function installPreview(zip, startOnLogin, appName) {
+function installPreview(zip, startOnLogin, appName, defaultWebDAVPath) {
   let providers = [
     {
       slug: "main",
@@ -194,7 +194,7 @@ function installPreview(zip, startOnLogin, appName) {
     url: "https://dav.example.invalid/dav/",
     username: "demo",
     password: "",
-    remotePath: "/vault/worker-backup.zip",
+    remotePath: defaultWebDAVPath,
   };
   const now = () => new Date().toISOString();
   const clone = (value) => JSON.parse(JSON.stringify(value));
@@ -633,7 +633,9 @@ function installPreview(zip, startOnLogin, appName) {
         if (
           !safeUrl(body.url) ||
           body.username !== "demo" ||
-          (body.password && body.password !== "demo")
+          (body.password &&
+            body.password !== "demo" &&
+            !(body.password === "***" && body.url === dav.url))
         )
           return reply(
             { ok: false, error: "请使用示例地址及演示账号和密码 demo。" },
@@ -664,8 +666,9 @@ function installPreview(zip, startOnLogin, appName) {
       return backup ? restore(backup.snapshot) : fail("找不到演示备份", 404);
     }
     if (path === "/api/webdav/push") {
-      const name = dav.remotePath.split("/").pop() || "worker-backup.zip";
-      backups.delete(name);
+      const name =
+        "O-worker-backup-" + now().slice(0, 19).replace(/[-:T]/g, "") + ".zip";
+      if (backups.has(name)) return fail("同名备份已存在，请稍后重新推送");
       pushBackup(name);
       return ok({});
     }
@@ -815,7 +818,8 @@ async function buildHtml() {
   await build({
     stdin: {
       contents: `export { getAdminHtml } from "./src/ui/admin-html.ts";
-                 export { appName } from "./src/ui/identity.ts";`,
+                 export { appName } from "./src/ui/identity.ts";
+                 export { DEFAULT_WEBDAV_REMOTE_PATH } from "./src/webdav-path.ts";`,
       resolveDir: root,
     },
     bundle: true,
@@ -823,7 +827,7 @@ async function buildHtml() {
     format: "esm",
     outfile: modulePath,
   });
-  const { getAdminHtml, appName } = await import(
+  const { getAdminHtml, appName, DEFAULT_WEBDAV_REMOTE_PATH } = await import(
     pathToFileURL(modulePath).href
   );
 
@@ -858,6 +862,8 @@ async function buildHtml() {
     (tab === "login") +
     "," +
     JSON.stringify(appName) +
+    "," +
+    JSON.stringify(DEFAULT_WEBDAV_REMOTE_PATH) +
     ");";
   const charset = '<meta charset="UTF-8">';
   const head = html.indexOf(charset);

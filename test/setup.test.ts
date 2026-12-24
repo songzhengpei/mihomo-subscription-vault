@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/types.ts";
 import { handleSetupRoute } from "../src/routes/setup.ts";
 import { resolveRuntimeEnv } from "../src/services/instance-config.ts";
@@ -85,6 +85,42 @@ describe("first-run setup", () => {
       configured: false,
       reason: "INSTANCE_SECRET_REQUIRED",
     });
+  });
+
+  it("limits setup by IP before parsing or verifying the secret", async () => {
+    const bucket = new MockR2Bucket();
+    const env = makeEnv(bucket, "a".repeat(48));
+    const limit = vi.fn().mockResolvedValue({ success: false });
+    env.LOGIN_RATE_LIMITER = { limit } as RateLimit;
+    const request = setupRequest({});
+    request.headers.set("CF-Connecting-IP", "203.0.113.10");
+    const response = await handleSetupRoute(request, env, "/api/setup");
+    expect(response?.status).toBe(429);
+    expect(response?.headers.get("Retry-After")).toBe("60");
+    expect(limit).toHaveBeenCalledWith({ key: "admin-setup:203.0.113.10" });
+    expect(request.bodyUsed).toBe(false);
+    expect(bucket.rawValues()).toBe("");
+  });
+
+  it("fails closed when the configured limiter is unavailable", async () => {
+    const env = makeEnv(new MockR2Bucket(), "a".repeat(48));
+    env.LOGIN_RATE_LIMITER = {
+      limit: async () => {
+        throw new Error("unavailable");
+      },
+    } as RateLimit;
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const response = await handleSetupRoute(
+        setupRequest({}),
+        env,
+        "/api/setup",
+      );
+      expect(response?.status).toBe(503);
+      expect(log).toHaveBeenCalledOnce();
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it("rejects an incorrect instance secret", async () => {

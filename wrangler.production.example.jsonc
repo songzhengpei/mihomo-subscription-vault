@@ -13,11 +13,22 @@
       "bucket_name": "your-production-bucket",
     },
   ],
+  "ratelimits": [
+    {
+      "name": "LOGIN_RATE_LIMITER",
+      "namespace_id": "1001",
+      "simple": { "limit": 5, "period": 60 },
+    },
+  ],
   "observability": {
     "enabled": true,
-    "logs": { "head_sampling_rate": 1 },
+    "logs": {
+      "enabled": true,
+      "invocation_logs": false,
+      "head_sampling_rate": 1,
+    },
   },
-  "workers_dev": true,
+  "workers_dev": false,
   "vars": {
     // Optional comma-separated former domains accepted when importing backups.
     "TRUSTED_PUBLIC_ORIGINS": "https://old-vault.example.com",

@@ -33,8 +33,8 @@ function isPrivateIPv4(address) {
     (a === 100 && b >= 64 && b <= 127) ||
     (a === 169 && b === 254) ||
     (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 0) ||
-    (a === 192 && b === 88) ||
+    (a === 192 && b === 0 && (c === 0 || c === 2)) ||
+    (a === 192 && b === 88 && c === 99) ||
     (a === 192 && b === 168) ||
     (a === 198 && (b === 18 || b === 19)) ||
     (a === 198 && b === 51 && c === 100) ||
@@ -43,44 +43,53 @@ function isPrivateIPv4(address) {
   );
 }
 
-function expandIPv6(address) {
-  const normalized = address.toLowerCase().split("%", 1)[0];
-  const mapped = normalized.match(/::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-  if (mapped?.[1]) return { mapped: mapped[1] };
-
-  const halves = normalized.split("::");
+function expandIPv6(ip) {
+  // Convert a dotted IPv4 tail to two words before counting the groups.
+  if (ip.includes(".")) {
+    const tail = ip.lastIndexOf(":") + 1;
+    const bytes = ip.slice(tail).split(".").map(Number);
+    if (
+      bytes.length !== 4 ||
+      bytes.some((b) => !Number.isInteger(b) || b < 0 || b > 255)
+    )
+      return null;
+    ip =
+      ip.slice(0, tail) +
+      ((bytes[0] << 8) | bytes[1]).toString(16) +
+      ":" +
+      ((bytes[2] << 8) | bytes[3]).toString(16);
+  }
+  const halves = ip.split("::");
   if (halves.length > 2) return null;
   const before = halves[0] ? halves[0].split(":") : [];
   const after = halves[1] ? halves[1].split(":") : [];
-  if (halves.length === 1 && before.length !== 8) return null;
   const missing = 8 - before.length - after.length;
-  if (missing < 0 || (halves.length === 2 && missing < 1)) return null;
-  const groups = [...before, ...Array(missing).fill("0"), ...after].map(
-    (group) => Number.parseInt(group || "0", 16),
-  );
-  if (
-    groups.length !== 8 ||
-    groups.some(
-      (group) => !Number.isInteger(group) || group < 0 || group > 0xffff,
-    )
-  ) {
+  if (halves.length === 1 ? missing !== 0 : missing < 1) return null;
+  const words = [...before, ...Array(missing).fill("0"), ...after];
+  if (!words.every((word) => /^[0-9a-f]{1,4}$/i.test(word))) return null;
+  return words.map((word) => Number.parseInt(word, 16));
+}
+
+function mappedIPv4(groups) {
+  if (groups[5] !== 0xffff || !groups.slice(0, 5).every((word) => word === 0))
     return null;
-  }
-  return { groups };
+  const high = groups[6];
+  const low = groups[7];
+  return [high >>> 8, high & 255, low >>> 8, low & 255].join(".");
 }
 
 function isPrivateIPv6(address) {
-  const parsed = expandIPv6(address);
-  if (!parsed) return true;
-  if ("mapped" in parsed) return isPrivateIPv4(parsed.mapped);
-  const groups = parsed.groups;
+  const groups = expandIPv6(address.split("%", 1)[0]);
+  if (!groups) return true;
+  const mapped = mappedIPv4(groups);
+  if (mapped) return isPrivateIPv4(mapped);
   const first = groups[0];
-  const isUnspecified = groups.every((group) => group === 0);
-  const isLoopback =
-    groups.slice(0, 7).every((group) => group === 0) && groups[7] === 1;
   return (
-    isUnspecified ||
-    isLoopback ||
+    groups.slice(0, 6).every((word) => word === 0) || // ::/96 includes :: and ::1
+    (first === 0x64 &&
+      groups[1] === 0xff9b &&
+      groups.slice(2, 6).every((word) => word === 0)) || // NAT64
+    first === 0x2002 || // 6to4
     (first & 0xfe00) === 0xfc00 ||
     (first & 0xffc0) === 0xfe80 ||
     (first & 0xffc0) === 0xfec0 ||
@@ -161,8 +170,12 @@ export async function validateRemoteUrl(
   if (url.username || url.password) throw new Error("URL_CREDENTIALS");
   if (url.port && url.port !== "443") throw new Error("URL_PORT");
 
-  const hostname = url.hostname.toLowerCase();
+  const hostname = url.hostname
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.+$/, "");
   if (
+    !hostname ||
     hostname === "localhost" ||
     hostname === "metadata.google.internal" ||
     hostname.endsWith(".localhost")
@@ -204,6 +217,7 @@ function normalizeUserAgent(value) {
 async function readResponseBody(response, maxBytes) {
   const contentLength = Number(response.headers.get("content-length"));
   if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    await response.body?.cancel();
     throw new Error("RESPONSE_TOO_LARGE");
   }
   if (!response.body) throw new Error("RESPONSE_BODY");
@@ -276,6 +290,7 @@ export async function fetchRemoteSubscription(
 
     const location = response.headers.get("location");
     if (response.status >= 300 && response.status < 400 && location) {
+      await response.body?.cancel();
       if (redirectCount >= maxRedirects) throw new Error("REDIRECT_LIMIT");
       currentUrl = await validateRemoteUrl(
         new URL(location, currentUrl).toString(),

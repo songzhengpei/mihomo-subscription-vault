@@ -188,6 +188,7 @@ async function seedV1Provider(
     slug?: string;
     versionId?: string;
     profileYaml?: string;
+    providerName?: string;
     providerYaml?: string;
     rawContent?: string;
     subscriptionUserinfo?: string;
@@ -230,7 +231,7 @@ async function seedV1Provider(
     nodeCount: 1,
     generatorVersion: "1.0.0",
     distribution: {
-      providerName: "Test Provider",
+      providerName: opts?.providerName ?? "Test Provider",
       sourceHost: "example.com",
       subscriptionUserinfo: opts?.subscriptionUserinfo,
       profileUpdateInterval: opts?.profileUpdateInterval,
@@ -694,6 +695,29 @@ describe("/config/:slug/:token", () => {
           )
         ).headers.get("Content-Length"),
       ).toBe(String(profileContentLength));
+    });
+    it("supplies a UTF-8 subscription name for plain SlClash imports", async () => {
+      await seedV1Provider(bucket, { providerName: "主配置 A+B's (1)" });
+      for (const method of ["GET", "HEAD"] as const) {
+        const response = await handleConfig(
+          makeRequest(method, "/config/test-provider/test-download-token"),
+          env,
+          "test-provider",
+        );
+        expect(response.headers.get("content-disposition")).toBe(
+          "inline; filename*=UTF-8''%E4%B8%BB%E9%85%8D%E7%BD%AE%20A%2BB%27s%20%281%29",
+        );
+      }
+    });
+    it("omits unsafe file names without breaking a valid profile", async () => {
+      await seedV1Provider(bucket, { providerName: "../untrusted" });
+      const response = await handleConfig(
+        makeRequest("GET", "/config/test-provider/test-download-token"),
+        env,
+        "test-provider",
+      );
+      expect(response.status).toBe(200);
+      expect(response.headers.has("Content-Disposition")).toBe(false);
     });
     it("B5: Optional headers present", async () => {
       await seedV1Provider(bucket, {

@@ -515,12 +515,17 @@ dns: {nameserver: [https://dns.example/dns-query]}
   it("rebuilds an existing main after a real SlClash WebDAV restore", async () => {
     const { env, store } = fixture();
     env.DOWNLOAD_TOKEN = "fixed-token";
-    await saveWebDAVConfig(store.bucket, {
-      url: "https://dav.example/dav",
-      username: "test",
-      password: "test",
-      remotePath: "/clash-verge-rev-backup/worker-backup.zip",
-    });
+    env.INSTANCE_SECRET = "test-webdav-instance-secret-0123456789";
+    await saveWebDAVConfig(
+      store.bucket,
+      {
+        url: "https://dav.example/dav",
+        username: "test",
+        password: "test",
+        remotePath: "/clash-verge-rev-backup/worker-backup.zip",
+      },
+      env.INSTANCE_SECRET,
+    );
     const fileName = "O-android-backup-20260101200000.zip";
     const bytes = new Uint8Array(
       readFileSync("test/fixtures/slclash-client-policy-v1.zip"),

@@ -1,6 +1,6 @@
-import type { Env, ProviderDistributionMetadata } from "../types.ts";
+import type { Env } from "../types.ts";
 import { verifyDownloadAuth } from "../security/auth.ts";
-import { validateSlug, validateUrl } from "../security/ssrf.ts";
+import { validateSlug } from "../security/ssrf.ts";
 import { AirportDnsError } from "../services/airport-dns.ts";
 import {
   isBaseCurrent,
@@ -21,45 +21,7 @@ import {
   sha256Hex,
 } from "../services/storage.ts";
 
-function distributionHeaders(
-  headers: Headers,
-  metadata: ProviderDistributionMetadata,
-) {
-  const { subscriptionUserinfo, profileUpdateInterval, profileWebPageUrl } =
-    metadata;
-  if (
-    subscriptionUserinfo &&
-    subscriptionUserinfo.length <= 1024 &&
-    /^[\x20-\x7e]+$/.test(subscriptionUserinfo) &&
-    subscriptionUserinfo
-      .replace(/;\s*$/, "")
-      .split(";")
-      .every((field) =>
-        /^\s*(?:upload|download|total|expire|up|down)\s*=\s*\d+\s*$/i.test(
-          field,
-        ),
-      )
-  )
-    headers.set("subscription-userinfo", subscriptionUserinfo);
-  if (profileUpdateInterval && /^\d{1,9}$/.test(profileUpdateInterval))
-    headers.set("profile-update-interval", profileUpdateInterval);
-  if (
-    profileWebPageUrl &&
-    profileWebPageUrl.length <= 2048 &&
-    /^[\x21-\x7e]+$/.test(profileWebPageUrl) &&
-    validateUrl(profileWebPageUrl).valid
-  ) {
-    const url = new URL(profileWebPageUrl);
-    if (
-      url.protocol === "https:" &&
-      !url.username &&
-      !url.password &&
-      !url.search &&
-      !url.hash
-    )
-      headers.set("profile-web-page-url", profileWebPageUrl);
-  }
-}
+import { distributionHeaders } from "./distribution-headers.ts";
 
 export async function handleShadowrocket(
   request: Request,
@@ -101,33 +63,29 @@ export async function handleShadowrocket(
     if (slug === "main" && (!manifest || manifest.failed || !manifest.provider))
       return stale();
     if (manifest?.failed) return unavailable();
+    if (
+      manifest &&
+      !(await verifyDependenciesCurrent(bucket, manifest.dependencies, meta))
+    )
+      return stale();
     const current = async () =>
-      (await isPolicyCurrent(bucket, input)) &&
-      (await isBaseCurrent(bucket, pointer));
+      (
+        await Promise.all([
+          isPolicyCurrent(bucket, input),
+          isBaseCurrent(bucket, pointer),
+        ])
+      ).every(Boolean);
+    if (!(await current()))
+      return fail(503, "SUBSCRIPTION_CHANGED", "订阅已更新，请重试");
     let body: Uint8Array | string | null;
     let digest: string;
     let length: number;
     if (manifest) {
       const sr = manifest.shadowrocket;
-      if (!sr.exportedCount) {
-        if (
-          !(await current()) ||
-          !(await verifyDependenciesCurrent(
-            bucket,
-            manifest.dependencies,
-            meta,
-          ))
-        )
-          return stale();
-        return empty();
-      }
+      if (!sr.exportedCount) return empty();
       if (manifest.dns && sr.expiresAt === undefined) return unavailable();
       // A conditional GET must not hide a damaged object behind a 304.
       body = await readShadowrocketBody(bucket, manifest, head);
-      if (
-        !(await verifyDependenciesCurrent(bucket, manifest.dependencies, meta))
-      )
-        return stale();
       digest = sr.sha256;
       length = sr.contentLength;
     } else {
@@ -137,13 +95,13 @@ export async function handleShadowrocket(
         undefined,
         dnsMode,
       );
-      if (!rendered.exportedCount)
-        return (await current()) ? empty() : unavailable();
+      if (!rendered.exportedCount) return empty();
       body = head ? null : rendered.base64;
       digest = await sha256Hex(rendered.base64);
       length = rendered.base64.length;
     }
-    if (!(await current()))
+    // A password rotation or DNS policy edit may race a slow body read.
+    if (!head && !(await current()))
       return fail(503, "SUBSCRIPTION_CHANGED", "订阅已更新，请重试");
     const etag = '"' + digest + '"';
     headers.set("Content-Type", "text/plain; charset=utf-8");

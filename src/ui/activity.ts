@@ -72,10 +72,11 @@ export const activityScript = String.raw`
       return '请检查订阅来源后重试';
     }
 
-    function partialUpdate(settingsFailed, sync, stagingFailed) {
+    function partialUpdate(settingsFailed, sync, stagingFailed, shadowrocketFailed) {
       const notes = [];
       if (settingsFailed) notes.push('来源设置未保存');
       if (sync === 'failed') notes.push('主配置未同步');
+      if (shadowrocketFailed) notes.push('小火箭订阅生成失败');
       if (stagingFailed) notes.push('发布记录未保存');
       return '订阅已保存，' + (notes.join('，') || '部分操作未完成');
     }
@@ -90,10 +91,14 @@ export const activityScript = String.raw`
         if (!row || typeof row.id !== 'string' || !row.id || next.has(row.id) ||
             typeof row.slug !== 'string' || !activityDateValid(row.started) ||
             !['success', 'partial', 'failure'].includes(row.state)) continue;
-        const reason = row.state === 'failure' ? updateFailure(row.reason) :
-          row.state === 'partial' ? partialUpdate(row.settingsFailed, row.sync, row.trace?.stagingSaved === false) : '';
+        // Earlier entries recorded this failure only in the server's fixed note.
+        const shadowrocketFailed = row.shadowrocketSync?.status === 'failed' ||
+          (row.state === 'partial' && String(row.reason).includes('小火箭订阅生成失败'));
+        const state = row.state === 'success' && shadowrocketFailed ? 'partial' : row.state;
+        const reason = state === 'failure' ? updateFailure(row.reason) :
+          state === 'partial' ? partialUpdate(row.settingsFailed, row.sync, row.trace?.stagingSaved === false, shadowrocketFailed) : '';
         next.set(row.id, {
-          slug: row.slug, state: row.state, started: row.started,
+          slug: row.slug, state, started: row.started,
           done: activityDateValid(row.done) ? row.done : null,
           elapsed: Number.isFinite(row.elapsed) && row.elapsed >= 0 ? row.elapsed : null,
           nodes: Number.isInteger(row.nodes) && row.nodes >= 0 ? row.nodes : null,
@@ -170,11 +175,12 @@ export const activityScript = String.raw`
       if (published) {
         const sync = data.mainConfigSync?.status;
         const stagingFailed = res.trace?.stagingSaved === false;
-        const partial = sync === 'failed' || data.settingsSaved === false || stagingFailed;
+        const shadowrocketFailed = data.shadowrocketSync?.status === 'failed';
+        const partial = sync === 'failed' || data.settingsSaved === false || stagingFailed || shadowrocketFailed;
         item.state = partial ? 'partial' : 'success';
         item.nodes = Number.isInteger(data.nodeCount) && data.nodeCount >= 0 ? data.nodeCount : null;
         item.unchanged = data.isNew === false;
-        if (partial) item.reason = partialUpdate(data.settingsSaved === false, sync, stagingFailed);
+        if (partial) item.reason = partialUpdate(data.settingsSaved === false, sync, stagingFailed, shadowrocketFailed);
       } else {
         item.state = 'failure';
         item.reason = updateFailure(res?.error?.message) || '请检查历史版本后重试';

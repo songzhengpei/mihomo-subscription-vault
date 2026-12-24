@@ -336,7 +336,7 @@ export async function verifyDependenciesCurrent(
   )
     return false;
   if (!dependencies.length) return true;
-  const matches = await mapWithConcurrency(dependencies, 2, async (dep) => {
+  const matches = await mapWithConcurrency(dependencies, 4, async (dep) => {
     try {
       const [{ pointer, meta }, settings] = await Promise.all([
         resolveProviderBundleMetadata(bucket, dep.slug),
@@ -525,6 +525,30 @@ async function storeArtifact(
   return ref;
 }
 
+// Only a successful CAS owner may retire its previous immutable artifacts.
+// A stale or corrupt baseline cannot supply arbitrary keys for deletion.
+async function retireArtifacts(
+  bucket: R2Bucket,
+  previous: DerivedManifest,
+  current: DerivedManifest,
+  etag: string,
+) {
+  const base = prefix(current);
+  const keys: string[] = [];
+  if (previous.shadowrocket.sha256 !== current.shadowrocket.sha256)
+    keys.push(base + "bodies/" + previous.shadowrocket.sha256 + ".txt");
+  if (
+    previous.provider &&
+    previous.provider.sha256 !== current.provider?.sha256
+  )
+    keys.push(base + "bodies/" + previous.provider.sha256 + ".yaml");
+  if (previous.dns && previous.dns.sha256 !== current.dns?.sha256)
+    keys.push(base + "dns/" + previous.dns.sha256 + ".json");
+  if (!keys.length || (await bucket.head(base + "current.json"))?.etag !== etag)
+    return;
+  await Promise.all(keys.map((key) => bucket.delete(key)));
+}
+
 export async function publishDerived(
   bucket: R2Bucket,
   input: DerivedInput,
@@ -535,15 +559,16 @@ export async function publishDerived(
   const key = base + "current.json";
   // Capture this *before* rendering or making any external DNS request.
   const baseline = await bucket.get(key);
-  let previous: DerivedManifest | null = null;
+  let prior: DerivedManifest | null = null;
   if (baseline) {
     try {
-      previous = await decodeManifest(baseline, input);
+      prior = await checkedManifest(baseline, input);
     } catch (error) {
       // Admin rebuilds may repair a corrupt manifest. Public reads never do.
       if (!(error instanceof DerivedStorageError)) throw error;
     }
   }
+  const previous = prior && matchesInput(prior, input) ? prior : null;
   const {
     base64,
     dns,
@@ -611,7 +636,14 @@ export async function publishDerived(
   const digest = await sha256Hex(text);
   for (let attempt = 0; attempt < 3; attempt++) {
     if (!(await stillCurrent())) break;
-    if (await put(bucket, key, text, digest, baseline?.etag)) return manifest;
+    const published = await put(bucket, key, text, digest, baseline?.etag);
+    if (published) {
+      if (prior)
+        await retireArtifacts(bucket, prior, manifest, published.etag).catch(
+          () => console.warn("derived:cleanup-failed", { slug: input.slug }),
+        );
+      return manifest;
+    }
     const winner = await bucket.get(key);
     // Retry only against the original baseline. A new ETag is never
     // substituted under an already-rendered result, even on a DNS refresh.

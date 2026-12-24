@@ -166,6 +166,10 @@ beforeEach(() => {
   bucket = mock as unknown as R2Bucket;
 });
 
+function currentSecretKey(): string {
+  return JSON.parse(mock.store.get(llmMetaKey("deepseek-main"))!).secret.key;
+}
+
 async function expectLlmError(
   promise: Promise<unknown>,
   code: string,
@@ -201,7 +205,10 @@ describe("llm-key-store: create", () => {
     expect(storedMeta).not.toContain(API_KEY);
     expect(JSON.parse(storedMeta).secret.sha256).toHaveLength(64);
 
-    const storedSecret = mock.store.get(llmSecretKey("deepseek-main"))!;
+    const storedSecret = mock.store.get(currentSecretKey())!;
+    expect(meta.secret.key).toBe(
+      `llm/deepseek-main/secret.${meta.secret.sha256}.v1.enc.json`,
+    );
     expect(storedSecret).not.toContain(API_KEY);
     expect(JSON.parse(storedSecret).algorithm).toBe("AES-GCM");
     // The meta hash is the commit point for the ciphertext on disk.
@@ -212,7 +219,7 @@ describe("llm-key-store: create", () => {
 
   it("rejects a duplicate slug without touching the stored secret", async () => {
     await createLlmKey(bucket, INSTANCE_SECRET, makeInput(), FIXED_TIME);
-    const before = mock.store.get(llmSecretKey("deepseek-main"));
+    const before = mock.store.get(currentSecretKey());
 
     await expectLlmError(
       createLlmKey(
@@ -223,7 +230,8 @@ describe("llm-key-store: create", () => {
       ),
       "LLM_KEY_CONFLICT",
     );
-    expect(mock.store.get(llmSecretKey("deepseek-main"))).toBe(before);
+    expect(mock.store.get(currentSecretKey())).toBe(before);
+    expect(mock.store.size).toBe(2);
   });
 
   it("creates without a pre-flight existence read", async () => {
@@ -249,7 +257,7 @@ describe("llm-key-store: create", () => {
     expect(reads).toBe(0);
   });
 
-  it("records the ciphertext ETag so a rotation needs no extra read", async () => {
+  it("rotates without rereading ciphertext even when the ETag is absent", async () => {
     const created = await createLlmKey(
       bucket,
       INSTANCE_SECRET,
@@ -262,7 +270,7 @@ describe("llm-key-store: create", () => {
     const originalGet = api.get.bind(api);
     let secretReads = 0;
     api.get = async (key: string) => {
-      if (key === llmSecretKey("deepseek-main")) secretReads++;
+      if (key.startsWith("llm/deepseek-main/secret.")) secretReads++;
       return originalGet(key);
     };
 
@@ -275,8 +283,7 @@ describe("llm-key-store: create", () => {
     );
     expect(secretReads).toBe(0);
 
-    // A record written before the ETag field existed still works: it falls back
-    // to reading the ciphertext once.
+    // Older records omit the ciphertext ETag.
     const metaRecord = JSON.parse(mock.store.get(llmMetaKey("deepseek-main"))!);
     delete metaRecord.secret.etag;
     mock.store.set(llmMetaKey("deepseek-main"), JSON.stringify(metaRecord));
@@ -287,7 +294,7 @@ describe("llm-key-store: create", () => {
       { apiKey: "sk-rotated-again-8888" },
       FIXED_TIME,
     );
-    expect(secretReads).toBe(1);
+    expect(secretReads).toBe(0);
   });
 
   it("refuses to store anything without a usable INSTANCE_SECRET", async () => {
@@ -441,7 +448,7 @@ describe("llm-key-store: listing and isolation", () => {
     expect(serialized).not.toContain(API_KEY);
     expect(serialized).not.toContain("sk-mimo-0002");
     expect(serialized).not.toContain("ciphertext");
-    expect(serialized).not.toContain(llmSecretKey("deepseek-main"));
+    expect(serialized).not.toContain(currentSecretKey());
     expect(items[0]!.secretPresent).toBe(true);
     expect(items[0]!.hint.last4).toBe("0002");
   });
@@ -458,7 +465,7 @@ describe("llm-key-store: listing and isolation", () => {
 
   it("reports integrity as missing when the ciphertext is gone", async () => {
     await createLlmKey(bucket, INSTANCE_SECRET, makeInput(), FIXED_TIME);
-    await mock.delete(llmSecretKey("deepseek-main"));
+    await mock.delete(currentSecretKey());
 
     const detail = await getLlmKey(bucket, "deepseek-main");
     expect(detail!.integrity).toBe("missing");
@@ -513,7 +520,7 @@ describe("llm-key-store: listing and isolation", () => {
 describe("llm-key-store: update", () => {
   it("updates metadata without rotating the key", async () => {
     await createLlmKey(bucket, INSTANCE_SECRET, makeInput(), FIXED_TIME);
-    const secretBefore = mock.store.get(llmSecretKey("deepseek-main"));
+    const secretBefore = mock.store.get(currentSecretKey());
 
     const updated = await updateLlmKey(
       bucket,
@@ -526,7 +533,7 @@ describe("llm-key-store: update", () => {
     expect(updated.name).toBe("改名后");
     expect(updated.tags).toEqual(["prod"]);
     expect(updated.hint).toEqual({ last4: "0001", length: API_KEY.length });
-    expect(mock.store.get(llmSecretKey("deepseek-main"))).toBe(secretBefore);
+    expect(mock.store.get(currentSecretKey())).toBe(secretBefore);
     expect(
       (await revealLlmKey(bucket, INSTANCE_SECRET, "deepseek-main")).apiKey,
     ).toBe(API_KEY);
@@ -548,36 +555,111 @@ describe("llm-key-store: update", () => {
     );
 
     expect(rotated.hint).toEqual({ last4: "9999", length: 19 });
+    expect(rotated.secret.key).toBe(
+      `llm/deepseek-main/secret.${rotated.secret.sha256}.v1.enc.json`,
+    );
+    expect(mock.store.has(created.secret.key)).toBe(false);
     expect(rotated.secret.sha256).not.toBe(created.secret.sha256);
     expect(rotated.secret.sha256).toBe(
-      await sha256HexText(mock.store.get(llmSecretKey("deepseek-main"))!),
+      await sha256HexText(mock.store.get(currentSecretKey())!),
     );
     expect(
       (await revealLlmKey(bucket, INSTANCE_SECRET, "deepseek-main")).apiKey,
     ).toBe("sk-rotated-key-9999");
   });
 
-  it("fails closed when the ciphertext was replaced after the read", async () => {
-    await createLlmKey(bucket, INSTANCE_SECRET, makeInput(), FIXED_TIME);
-    const originalPut = bucket.put.bind(bucket);
+  it("preserves the live key and removes only the losing ciphertext on a rotation conflict", async () => {
+    const created = await createLlmKey(
+      bucket,
+      INSTANCE_SECRET,
+      makeInput(),
+      FIXED_TIME,
+    );
+    const previous = mock.store.get(created.secret.key);
+    const originalPut = mock.put.bind(mock);
     mock.put = async (key, value, opts) => {
-      if (key === llmSecretKey("deepseek-main") && opts?.onlyIf?.etagMatches) {
-        // Simulate a concurrent writer winning the race.
+      if (key === llmMetaKey(created.slug) && opts?.onlyIf?.etagMatches) {
+        expect(mock.store.get(created.secret.key)).toBe(previous);
+        expect(mock.store.size).toBe(3);
         mock.etags.set(key, '"someone-else"');
       }
       return originalPut(key, value, opts);
     };
-
     await expectLlmError(
-      updateLlmKey(
-        bucket,
-        INSTANCE_SECRET,
-        "deepseek-main",
-        { apiKey: "sk-rotated-key-9999" },
-        FIXED_TIME,
-      ),
+      updateLlmKey(bucket, INSTANCE_SECRET, created.slug, {
+        apiKey: "sk-rotated-key-9999",
+      }),
       "LLM_KEY_CONFLICT",
     );
+    expect(mock.store.size).toBe(2);
+    expect(
+      (await revealLlmKey(bucket, INSTANCE_SECRET, created.slug)).apiKey,
+    ).toBe(API_KEY);
+  });
+
+  it("reads a fixed-path legacy ciphertext and migrates it on rotation", async () => {
+    const meta = await createLlmKey(
+      bucket,
+      INSTANCE_SECRET,
+      makeInput(),
+      FIXED_TIME,
+    );
+    const old = llmSecretKey(meta.slug);
+    await mock.put(old, mock.store.get(meta.secret.key)!);
+    await mock.delete(meta.secret.key);
+    meta.secret.key = old;
+    delete meta.secret.etag;
+    await mock.put(llmMetaKey(meta.slug), JSON.stringify(meta));
+    expect(
+      (await revealLlmKey(bucket, INSTANCE_SECRET, meta.slug)).apiKey,
+    ).toBe(API_KEY);
+    const rotated = await updateLlmKey(bucket, INSTANCE_SECRET, meta.slug, {
+      apiKey: "sk-rotated-key-9999",
+    });
+    expect(rotated.secret.key).toBe(
+      llmSecretKey(meta.slug, rotated.secret.sha256),
+    );
+    expect(mock.store.has(old)).toBe(false);
+    expect(
+      (await revealLlmKey(bucket, INSTANCE_SECRET, meta.slug)).apiKey,
+    ).toBe("sk-rotated-key-9999");
+  });
+
+  it("does not roll back a published key when cleanup fails", async () => {
+    const meta = await createLlmKey(
+      bucket,
+      INSTANCE_SECRET,
+      makeInput(),
+      FIXED_TIME,
+    );
+    mock.delete = async () => {
+      throw new Error("cleanup unavailable");
+    };
+    await updateLlmKey(bucket, INSTANCE_SECRET, meta.slug, {
+      apiKey: "sk-rotated-key-9999",
+    });
+    expect(
+      (await revealLlmKey(bucket, INSTANCE_SECRET, meta.slug)).apiKey,
+    ).toBe("sk-rotated-key-9999");
+  });
+
+  it("rejects metadata pointing outside the credential's own directory", async () => {
+    const meta = await createLlmKey(
+      bucket,
+      INSTANCE_SECRET,
+      makeInput(),
+      FIXED_TIME,
+    );
+    meta.secret.key = "config/webdav.json";
+    await mock.put(llmMetaKey(meta.slug), JSON.stringify(meta));
+    await mock.put(meta.secret.key, "untouched");
+    await expectLlmError(
+      updateLlmKey(bucket, INSTANCE_SECRET, meta.slug, {
+        apiKey: "sk-rotated-key-9999",
+      }),
+      "LLM_KEY_CORRUPTED",
+    );
+    expect(mock.store.get(meta.secret.key)).toBe("untouched");
   });
 
   it("fails closed when the metadata was replaced after the read", async () => {
@@ -630,7 +712,7 @@ describe("llm-key-store: reveal", () => {
     const originalGet = api.get.bind(api);
     let secretReads = 0;
     api.get = async (key: string) => {
-      if (key === llmSecretKey("deepseek-main")) secretReads++;
+      if (key.startsWith("llm/deepseek-main/secret.")) secretReads++;
       return originalGet(key);
     };
 
@@ -647,7 +729,7 @@ describe("llm-key-store: reveal", () => {
 
   it("fails closed on a tampered ciphertext", async () => {
     await createLlmKey(bucket, INSTANCE_SECRET, makeInput(), FIXED_TIME);
-    mock.store.set(llmSecretKey("deepseek-main"), '{"schemaVersion":1}');
+    mock.store.set(currentSecretKey(), '{"schemaVersion":1}');
 
     expect((await getLlmKey(bucket, "deepseek-main"))!.integrity).toBe(
       "corrupted",
@@ -689,7 +771,7 @@ describe("llm-key-store: delete", () => {
     await createLlmKey(bucket, INSTANCE_SECRET, makeInput(), FIXED_TIME);
     expect(await deleteLlmKey(bucket, "deepseek-main")).toBe(true);
     expect(mock.store.has(llmMetaKey("deepseek-main"))).toBe(false);
-    expect(mock.store.has(llmSecretKey("deepseek-main"))).toBe(false);
+    expect(mock.store.size).toBe(0);
     expect(await listLlmKeys(bucket)).toEqual([]);
     expect(await deleteLlmKey(bucket, "deepseek-main")).toBe(false);
   });

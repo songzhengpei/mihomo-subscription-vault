@@ -12,6 +12,8 @@ import {
 } from "../src/services/derived-storage.ts";
 import {
   deleteProviderVersion,
+  recordStaging,
+  managedProfileKey,
   derivedVersionPrefix,
   getVersionKeys,
   publishProviderVersion,
@@ -352,6 +354,113 @@ const aggregate = (name: string, dependencies: DependencyFingerprint[]) => ({
   ...render(name),
   dependencies,
   provider: { yaml: "proxies:\n  - name: 香港 " + name + "\n", nodeCount: 1 },
+});
+
+describe("R2 cleanup", () => {
+  it("removes only replaced hashes after a successful manifest switch", async () => {
+    const { bucket, values } = new MemoryBucket();
+    const build = async (name: string) => ({
+      ...aggregate(name, []),
+      dns: [name],
+    });
+    const old = await publishDerived(
+      bucket,
+      main,
+      () => build("old"),
+      isCurrent,
+    );
+    const keys = Array.from(values.keys()).filter((key) => key !== mainCurrent);
+    expect(keys).toHaveLength(3);
+    await expect(
+      publishDerived(
+        bucket,
+        main,
+        () => build("new"),
+        async () => false,
+      ),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    for (const key of keys) expect(values.has(key)).toBe(true);
+    const current = await publishDerived(
+      bucket,
+      main,
+      () => build("new"),
+      isCurrent,
+    );
+    expect(current.provider?.sha256).not.toEqual(old.provider?.sha256);
+    for (const key of keys) expect(values.has(key)).toBe(false);
+    expect(await readDerivedDns(bucket, current)).toEqual(["new"]);
+    expect(await readProviderBody(bucket, current)).toBeTruthy();
+    expect(await readShadowrocketBody(bucket, current)).toBeTruthy();
+  });
+  it("cleans up a failed staging upload if the record cannot be committed", async () => {
+    const store = new MemoryBucket();
+    const orig = store.put.bind(store);
+    vi.spyOn(store, "put").mockImplementation(async (key, ...args) => {
+      if (key.endsWith(".json")) throw new Error("write failure");
+      return orig(key, ...args);
+    });
+    await expect(
+      recordStaging(
+        store.bucket,
+        "demo",
+        "0123456789abcdef",
+        {
+          sourceUrl: "manual",
+          fetchedAt: new Date().toISOString(),
+          contentLength: 4,
+        },
+        { status: "failed", error: "bad", rawContent: "test" },
+      ),
+    ).rejects.toThrow("write failure");
+    expect(store.values.size).toBe(0);
+  });
+  it("keeps the newest three staging records and failed raw files per source", async () => {
+    const { bucket, values } = new MemoryBucket();
+    const put = (slug: string, n: number) =>
+      recordStaging(
+        bucket,
+        slug,
+        n.toString(16).padStart(16, "0"),
+        {
+          sourceUrl: "manual",
+          fetchedAt: new Date(2026, 0, n).toISOString(),
+          contentLength: 1,
+        },
+        { status: "failed", rawContent: String(n), error: "invalid" },
+      );
+    await put("other", 1);
+    for (const n of [1, 2, 3, 4, 5]) await put("demo", n);
+    expect(values.size).toEqual(8);
+    for (const n of [1, 2, 3, 4, 5])
+      for (const ext of ["json", "raw"])
+        expect(
+          values.has(
+            "providers/demo/staging/" +
+              n.toString().padStart(16, "0") +
+              "." +
+              ext,
+          ),
+        ).toBe(n >= 3);
+  });
+  it("deletes old managed main profiles without downloading YAML or listing staging histories", async () => {
+    const store = new MemoryBucket();
+    const { bucket } = store;
+    await seed(bucket, "m1", "main");
+    await seed(bucket, "m2", "main");
+    for (const id of ["m1", "m2"])
+      await bucket.put(managedProfileKey(id), "profile");
+    const get = vi.spyOn(store, "get");
+    const list = vi.spyOn(store, "list");
+    await deleteProviderVersion(bucket, "main", "m1");
+    expect(await bucket.head(managedProfileKey("m1"))).toBeNull();
+    expect(await bucket.head(managedProfileKey("m2"))).toBeTruthy();
+    expect(get.mock.calls.some(([key]) => key.endsWith(".yaml"))).toBe(false);
+    expect(
+      list.mock.calls.some(
+        ([opts]) => opts?.prefix === "providers/" && !opts.delimiter,
+      ),
+    ).toBe(false);
+  });
 });
 
 describe("aggregate snapshots", () => {

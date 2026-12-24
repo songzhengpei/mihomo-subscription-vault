@@ -130,10 +130,17 @@ export async function prepareShadowrocket(
   let nodes = rewritten.proxies;
   let records: ResolvedDnsRecord[] = [];
   if (mode !== "off") {
-    const domains = nodes
-      .filter((n) => !isIP(String(n.server)) && !shadowrocketSkipReason(n))
-      .map((n) => String(n.server));
-    if (domains.length) {
+    const domains = new Set<string>();
+    for (const node of nodes) {
+      const server = String(node.server);
+      if (
+        !isIP(server) &&
+        !domains.has(server) &&
+        !shadowrocketSkipReason(node)
+      )
+        domains.add(server);
+    }
+    if (domains.size) {
       if (!task) throw new AirportDnsError("missing_endpoint");
       records =
         "snapshot" in task
@@ -142,7 +149,7 @@ export async function prepareShadowrocket(
               task.resolver,
               mode,
               config?.dns,
-              domains,
+              [...domains],
               task.previous,
               task.force,
             );
@@ -151,7 +158,7 @@ export async function prepareShadowrocket(
       const mapping = Object.fromEntries(records.map((r) => [r.domain, r.ip]));
       if (
         mode === "required" &&
-        domains.some((domain) => !Object.hasOwn(mapping, domain))
+        [...domains].some((domain) => !Object.hasOwn(mapping, domain))
       )
         throw new AirportDnsError("empty");
       nodes = rewriteShadowrocketHosts(nodes, mapping).proxies;

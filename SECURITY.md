@@ -59,12 +59,13 @@ Tokens are compared using timing-safe comparison to prevent timing attacks.
 - Browser login uses an `HttpOnly`, `Secure`, `SameSite=Strict` session cookie.
 - Sessions are signed, server-expiring after eight hours, and are not persisted by the browser.
 - Unsafe cookie-authenticated requests must be same-origin.
-- Login responses use generic credential errors and Cloudflare rate limiting.
+- Login responses use generic credential errors. Login and initial setup use separate per-client keys on the Cloudflare rate limiter.
 - `ADMIN_TOKEN` remains available only for compatible script/API authentication.
 
 ## R2 Data
 
-- Version distribution metadata records the source host. Private source settings contain complete upstream URLs, user agents and route preferences. WebDAV settings can contain passwords. Restrict access to the entire bucket.
+- Version distribution metadata records the source host. Private source settings contain complete upstream URLs, user agents and route preferences. Restrict access to the entire bucket.
+- WebDAV settings and LLM credentials use AES-GCM with separate HKDF-SHA256 keys derived from `INSTANCE_SECRET`. Save existing WebDAV settings once to upgrade legacy plaintext. Keep the original secret with your recovery keys.
 - A SlClash exchange ZIP can include fixed URLs, node credentials, native provider URLs and dependency snapshots. Store it privately. An independent [encrypted object backup](docs/vault-recovery.md) needs separate protection for its keys.
 - A private relay receives the full upstream URL for each request. Run it on a trusted, isolated host with loopback-only listening and a fixed VPC service. Never expose its HTTP port to the Internet. Do not commit tunnel tokens, state directories or SSH keys.
 - All versions are immutable

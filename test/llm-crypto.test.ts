@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { hkdfSync } from "node:crypto";
 import {
   decodeBase64Url,
@@ -60,6 +60,19 @@ describe("llm-crypto", () => {
       ),
     );
     expect(await deriveLlmKeyMaterial(INSTANCE_SECRET)).toEqual(expected);
+  });
+
+  it("does not produce a mislabeled envelope if HKDF fails", async () => {
+    const derive = vi
+      .spyOn(crypto.subtle, "deriveBits")
+      .mockRejectedValueOnce(new Error("HKDF unavailable"));
+    try {
+      await expect(
+        encryptLlmSecret({ apiKey: "sk-example", extra: {} }, INSTANCE_SECRET),
+      ).rejects.toThrow("HKDF unavailable");
+    } finally {
+      derive.mockRestore();
+    }
   });
 
   it("derives deterministic but secret-specific key material", async () => {

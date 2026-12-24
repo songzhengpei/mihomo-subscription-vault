@@ -61,10 +61,14 @@ describe("download consistency while changing DNS policy", () => {
       expect(etag).toBeTruthy();
       await enable();
       const write = vi.spyOn(store, "put");
+      const read = vi.spyOn(store, "get");
       for (const method of ["GET", "HEAD"]) {
         expect((await download(path, method, etag)).status).toBe(503);
       }
       expect(write).not.toHaveBeenCalled();
+      expect(read.mock.calls.some(([key]) => key.includes("/bodies/"))).toBe(
+        false,
+      );
       expect(fetch).not.toHaveBeenCalled();
     },
   );

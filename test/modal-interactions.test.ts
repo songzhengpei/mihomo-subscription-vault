@@ -163,6 +163,7 @@ describe("shared modal handling", () => {
     );
     expect(byId("qr-link-option").hidden).toBe(false);
     expect(byId("qr-summary").textContent).toContain("实时 Provider 9");
+    expect(byId("qr-summary").textContent).toContain("SlClash 2.3.0");
     expect(encodeClash).toHaveBeenCalledWith(configUrl, "<主配置>");
     expect(qrCode).toHaveBeenLastCalledWith(
       "clash://install-config?url=encoded",
@@ -320,24 +321,36 @@ describe("shared modal handling", () => {
   });
 });
 
-it("keeps WebDAV fields edited during a pending load or save", async () => {
+function backupPage() {
   const html = getAdminHtml();
   const source = html.slice(
-    html.indexOf("const webdavEdits ="),
-    html.indexOf("async function testWebDAV"),
+    html.indexOf("function downloadBlob("),
+    html.indexOf("let llmKeys ="),
   );
-  const fields = new Map<
-    string,
-    { id: string; value: string; classList: { remove: () => void } }
-  >();
+  const field = (id: string) => ({
+    id,
+    value: "",
+    defaultValue: "/clash-verge-rev-backup",
+    disabled: false,
+    innerHTML: "",
+    files: [] as { name: string; size: number }[],
+    classList: { remove: vi.fn(), add: vi.fn() },
+  });
+  const fields = new Map<string, ReturnType<typeof field>>();
   function byId(id: string) {
-    if (!fields.has(id))
-      fields.set(id, { id, value: "", classList: { remove: vi.fn() } });
+    if (!fields.has(id)) fields.set(id, field(id));
     return fields.get(id)!;
   }
   let edit: (event: { target: ReturnType<typeof byId> }) => void;
+  const click = vi.fn();
   const document = {
     getElementById: byId,
+    createElement: () => ({ click }),
+    querySelectorAll: () => [
+      byId("webdav"),
+      byId("export"),
+      byId("import-button"),
+    ],
     querySelector: () => ({
       addEventListener: (_type: string, cb: typeof edit) => {
         edit = cb;
@@ -349,14 +362,56 @@ it("keeps WebDAV fields edited during a pending load or save", async () => {
     data: { url: "https://example.invalid/old", username: "example" },
   });
   const show = vi.fn();
-  const { load, save } = new Function(
+  const loadProviders = vi.fn(),
+    authenticatedFetch = vi.fn(),
+    timer = vi.fn();
+  const url = {
+    createObjectURL: vi.fn(() => "blob:temporary"),
+    revokeObjectURL: vi.fn(),
+  };
+  const page = new Function(
     "document",
     "byId",
     "api",
     "showStatus",
     "sessionGeneration",
-    source + "return {load:loadWebDAVConfig, save:saveWebDAVConfig};",
-  )(document, byId, api, show, 1);
+    "ask",
+    "loadProviders",
+    "invalidateSecondaryViews",
+    "authenticatedFetch",
+    "URL",
+    "setTimeout",
+    source +
+      "return {load:loadWebDAVConfig, save:saveWebDAVConfig, push:pushWebDAV, pull:doPullWebDAV, upload:doUnifiedImport, download:doUnifiedExport, reset(){sessionGeneration++;setBackupBusy(false);}};",
+  )(
+    document,
+    byId,
+    api,
+    show,
+    1,
+    () => true,
+    loadProviders,
+    vi.fn(),
+    authenticatedFetch,
+    url,
+    timer,
+  );
+  return {
+    ...page,
+    api,
+    show,
+    byId,
+    edit: edit!,
+    loadProviders,
+    authenticatedFetch,
+    click,
+    timer,
+    url,
+  };
+}
+
+it("keeps WebDAV fields edited during a pending load or save", async () => {
+  const { load, save, byId, show, edit } = backupPage();
   const loading = load();
   const url = byId("webdav-url");
   url.value = "https://example.invalid/new";
@@ -373,4 +428,146 @@ it("keeps WebDAV fields edited during a pending load or save", async () => {
   expect(show).not.toHaveBeenCalled();
   await save();
   expect(password.value).toBe("***");
+});
+
+it("blocks duplicate backup actions and ignores late results and unlocks from a previous login", async () => {
+  const page = backupPage();
+  let finish!: (result: unknown) => void;
+  page.api.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  const push = page.push();
+  await Promise.resolve();
+  expect(page.byId("webdav").disabled).toBe(true);
+  await page.push();
+  expect(page.api).toHaveBeenCalledTimes(1);
+  page.reset();
+  expect(page.byId("webdav").disabled).toBe(false);
+  let complete!: (result: unknown) => void;
+  page.authenticatedFetch.mockReturnValueOnce(
+    new Promise((resolve) => {
+      complete = resolve;
+    }),
+  );
+  const download = page.download();
+  page.show.mockClear();
+  finish({ ok: true });
+  await push;
+  expect(page.byId("export").disabled).toBe(true);
+  expect(page.show).not.toHaveBeenCalled();
+  page.reset();
+  complete(new Response("zip"));
+  await download;
+  expect(page.click).not.toHaveBeenCalled();
+  await page.download();
+  expect(page.byId("export").disabled).toBe(false);
+});
+
+it("delays download URL reclamation for 30 seconds", async () => {
+  const page = backupPage();
+  page.authenticatedFetch.mockResolvedValueOnce(new Response("zip"));
+  await page.download();
+  expect(page.click).toHaveBeenCalledOnce();
+  expect(page.timer).toHaveBeenCalledWith(expect.any(Function), 30000);
+  expect(page.url.revokeObjectURL).not.toHaveBeenCalled();
+  page.timer.mock.calls[0]![0]();
+  expect(page.url.revokeObjectURL).toHaveBeenCalledWith("blob:temporary");
+});
+
+it("reconciles partially committed local and WebDAV imports, even when only dependencies were committed", async () => {
+  const page = backupPage();
+  const conflict = {
+    ok: false,
+    error: { code: "IMPORT_CONFLICT" },
+    data: { committedProviders: [], committedDependencies: [{ slug: "a" }] },
+  };
+  page.api.mockResolvedValueOnce(conflict);
+  await page.pull("worker.zip");
+  expect(page.show).toHaveBeenLastCalledWith(
+    page.byId("webdav-status"),
+    false,
+    expect.stringContaining("已提交 0 个订阅和 1 个依赖"),
+  );
+  page.byId("import-file").files.push({ name: "local.zip", size: 5 });
+  page.authenticatedFetch.mockResolvedValueOnce(
+    Response.json(
+      { ...conflict, data: { committedProviders: [{ slug: "example" }] } },
+      { status: 409 },
+    ),
+  );
+  await page.upload();
+  expect(page.byId("import-status").innerHTML).toContain("已提交 1 个订阅");
+  expect(page.byId("import-status").innerHTML).toContain("<li>example</li>");
+  expect(page.loadProviders).toHaveBeenCalledTimes(2);
+  expect(page.byId("import-button").disabled).toBe(false);
+});
+
+it("disables deletion while pending and ignores a response after logout", async () => {
+  const html = getAdminHtml();
+  const source = html.slice(
+    html.indexOf("async function removeLlmKey("),
+    html.indexOf("bindImportDrop();"),
+  );
+  const remove = vi.fn(),
+    notify = vi.fn(),
+    api = vi.fn().mockResolvedValue({ ok: true });
+  const page = new Function(
+    "api",
+    "ask",
+    "removeLlmKeyLocal",
+    "setLlmStatus",
+    "let sessionGeneration=1;" +
+      source +
+      "return {removeLlmKey,logout(){sessionGeneration++}};",
+  )(api, () => true, remove, notify);
+  const button = { disabled: false };
+  const pending = page.removeLlmKey("key", button);
+  await Promise.resolve();
+  expect(button.disabled).toBe(true);
+  page.logout();
+  await pending;
+  expect(remove).not.toHaveBeenCalled();
+  expect(notify).not.toHaveBeenCalled();
+});
+
+it("does not open the form, insert a row or post when the key store is unavailable", async () => {
+  const html = getAdminHtml();
+  const source = html.slice(
+    html.indexOf("let llmKeys ="),
+    html.indexOf("async function saveLlmEdit"),
+  );
+  const submit = { disabled: false },
+    trigger = { disabled: false };
+  const button = { querySelector: () => submit, addEventListener: vi.fn() };
+  const byId = (id: string) => (id === "llm-add-trigger" ? trigger : button);
+  const api = vi
+    .fn()
+    .mockResolvedValue({ ok: true, data: { keys: [], storeAvailable: false } });
+  const insert = vi.fn(),
+    showStatus = vi.fn();
+  const page = new Function(
+    "api",
+    "document",
+    "byId",
+    "showStatus",
+    "insert",
+    "icon",
+    "let sessionGeneration=1;" +
+      source +
+      "upsertLlmKeyLocal=insert; return {loadLlmKeys,openLlmAdd,saveLlmKey};",
+  )(api, { getElementById: byId }, byId, showStatus, insert, () => "");
+  await page.loadLlmKeys();
+  expect(showStatus).toHaveBeenCalledWith(
+    button,
+    false,
+    expect.stringContaining("INSTANCE_SECRET"),
+  );
+  expect(trigger.disabled).toBe(true);
+  expect(submit.disabled).toBe(true);
+  page.openLlmAdd();
+  await page.saveLlmKey();
+  expect(insert).not.toHaveBeenCalled();
+  expect(api).toHaveBeenCalledExactlyOnceWith("/api/llm/keys");
 });

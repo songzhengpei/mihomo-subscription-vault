@@ -1,6 +1,6 @@
 import { describe, expect, it, beforeEach } from "vitest";
 import { handleApi } from "../src/routes/api.ts";
-import { llmMetaKey, llmSecretKey } from "../src/services/llm-key-store.ts";
+import { llmMetaKey } from "../src/services/llm-key-store.ts";
 import type { Env } from "../src/types.ts";
 
 // ---------------------------------------------------------------------------
@@ -277,7 +277,7 @@ describe("llm-api: lifecycle", () => {
     const listBody = await listResponse.text();
     expect(listBody).not.toContain(API_KEY);
     expect(listBody).not.toContain("ciphertext");
-    expect(listBody).not.toContain("secret.v1.enc.json");
+    expect(listBody).not.toContain(".v1.enc.json");
     const items = JSON.parse(listBody).data.keys;
     expect(JSON.parse(listBody).data.storeAvailable).toBe(true);
     expect(items).toHaveLength(1);
@@ -315,7 +315,7 @@ describe("llm-api: lifecycle", () => {
     });
     expect(removed.status).toBe(200);
     expect(bucket.store.has(llmMetaKey("deepseek-main"))).toBe(false);
-    expect(bucket.store.has(llmSecretKey("deepseek-main"))).toBe(false);
+    expect(bucket.store.size).toBe(0);
 
     expect((await callApi("/api/llm/keys/deepseek-main")).status).toBe(404);
     expect((await jsonOf(await callApi("/api/llm/keys"))).data?.keys).toEqual(
@@ -342,6 +342,40 @@ describe("llm-api: lifecycle", () => {
 // ---------------------------------------------------------------------------
 
 describe("llm-api: errors", () => {
+  it("rejects oversized UTF-8 bodies by bytes without trusting Content-Length", async () => {
+    const response = await callApi("/api/llm/keys", {
+      method: "POST",
+      body: makePayload({ extra: "密".repeat(22000) }),
+      headers: { "Content-Length": "20" },
+    });
+    expect(response.status).toBe(400);
+    expect((await jsonOf(response)).error?.message).toBe("请求体过大");
+    expect(bucket.store.size).toBe(0);
+  });
+
+  it("cancels a chunked input once the byte limit is crossed", async () => {
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(65536));
+        controller.enqueue(new Uint8Array(1));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const path = "/api/llm/keys";
+    const options = {
+      method: "POST",
+      headers: { Authorization: `Bearer ${ADMIN_TOKEN}` },
+      body,
+      duplex: "half",
+    };
+    const request = new Request("https://example.com" + path, options);
+    const response = await handleApi(request, makeEnv(), path);
+    expect(response?.status).toBe(400);
+    expect(cancelled).toBe(true);
+  });
   it("rejects unexpected query parameters", async () => {
     const response = await callApi("/api/llm/keys?reveal=1");
     expect(response.status).toBe(400);
@@ -416,7 +450,8 @@ describe("llm-api: errors", () => {
 
   it("returns 500 when the stored ciphertext no longer verifies", async () => {
     await createOne();
-    bucket.store.set(llmSecretKey("deepseek-main"), '{"schemaVersion":1}');
+    const meta = JSON.parse(bucket.store.get(llmMetaKey("deepseek-main"))!);
+    bucket.store.set(meta.secret.key, '{"schemaVersion":1}');
 
     const response = await callApi("/api/llm/keys/deepseek-main/reveal", {
       method: "POST",

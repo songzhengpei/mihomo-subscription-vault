@@ -14,6 +14,7 @@ import { verifyDownloadAuth } from "../security/auth.ts";
 import { validateMainConfigYaml } from "./main-config-storage.ts";
 import {
   getLatest,
+  managedProfileKey,
   getProviderSourceSettings,
   PublicProviderError,
   sha256Hex,
@@ -156,12 +157,11 @@ function artifactKey(digest: string) {
   return `vault/main-config/managed/imm/${digest}.yaml`;
 }
 
-function managedProfileKey(baseVersion: string) {
-  return `vault/main-config/managed/profiles/${encodeURIComponent(baseVersion)}.yaml`;
+async function sha256(bytes: ArrayBuffer) {
+  return checksumHex(await crypto.subtle.digest("SHA-256", bytes));
 }
 
-async function sha256(bytes: ArrayBuffer) {
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
+function checksumHex(digest: ArrayBuffer) {
   return Array.from(new Uint8Array(digest), (value) =>
     value.toString(16).padStart(2, "0"),
   ).join("");
@@ -179,15 +179,25 @@ export async function readManagedMainProfile(
     getLatest(bucket, "imm"),
     getProviderSourceSettings(bucket, "imm"),
   ]);
-  if (!latest || settings.dnsMode === "off") {
+  // Legacy snapshots have no checksum. Fall back to the verified source until the next sync.
+  if (!latest || settings.dnsMode === "off" || !object.checksums?.sha256) {
     await object.body?.cancel?.();
     return;
   }
   const bytes = await object.arrayBuffer();
+  const digest = await sha256(bytes);
+  if (
+    bytes.byteLength !== object.size ||
+    digest !== checksumHex(object.checksums.sha256)
+  )
+    throw new PublicProviderError(
+      "CONFIG_CORRUPTED",
+      "托管主配置完整性校验失败",
+    );
   return {
     bytes,
     contentLength: bytes.byteLength,
-    sha256: await sha256(bytes),
+    sha256: digest,
   };
 }
 
@@ -327,7 +337,11 @@ export async function syncImmMainConfig(
       sha256Hex(yaml),
       bucket.get(key),
     ]);
-    const unchanged = previous && (await previous.text()) === yaml;
+    const unchanged =
+      previous &&
+      (await previous.text()) === yaml &&
+      previous.checksums?.sha256 &&
+      checksumHex(previous.checksums.sha256) === fingerprint;
     if (snapshot && (await snapshot.text()) !== providerYaml)
       throw new ImmSyncError("imm 节点快照完整性校验失败");
     const age = receipt ? Date.now() - receipt.checked : -1;
@@ -365,6 +379,7 @@ export async function syncImmMainConfig(
     });
     if (!snapshot) {
       const written = await bucket.put(key, bytes, {
+        sha256: digest,
         onlyIf: { etagDoesNotMatch: "*" },
         httpMetadata: { contentType: "text/yaml; charset=utf-8" },
       });
@@ -383,6 +398,7 @@ export async function syncImmMainConfig(
     }
     if (unchanged) return { status: "unchanged" };
     const published = await bucket.put(profileKey, yaml, {
+      sha256: fingerprint,
       onlyIf: previous
         ? { etagMatches: previous.etag }
         : { etagDoesNotMatch: "*" },

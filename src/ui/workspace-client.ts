@@ -42,6 +42,7 @@ function goTab(name, push = true) {
   byId('page-title').textContent = pages[name];
   byId('add-provider').hidden = name !== 'list';
   byId('llm-add-trigger').hidden = name !== 'llm';
+  byId('llm-add-trigger').disabled = !llmStoreAvailable;
   document.querySelector('.return').hidden = name !== 'history';
   if (push && location.hash !== '#' + name) history.pushState({}, '', '#' + name);
   if (name === 'list' && !providersLoaded) loadProviders();
@@ -623,7 +624,8 @@ function renderQr() {
   byId('qr-copy').disabled = !url;
   const provider = delivery?.providerNodeCount;
   const summary = clash
-    ? (provider == null ? 'Clash 完整配置' : '实时 Provider ' + provider + ' 个节点')
+    ? (provider == null ? 'Clash 完整配置' : '实时 Provider ' + provider + ' 个节点') +
+      '\nSlClash 2.3.0 起可直接扫码添加'
     : qrDeliverySummary(delivery);
   byId('qr-summary').textContent = summary + (delivery?.updatedAt
     ? '\n分发更新于 ' + new Date(delivery.updatedAt).toLocaleString() : '');
@@ -706,9 +708,9 @@ async function refreshDns(slug) {
     const outcome = res.data?.outcome;
     if (outcome === 'partial') showToast('子订阅已刷新，main 聚合异常', 'warn');
     else if (outcome === 'ok' || (!outcome && res.ok)) showToast('解析 IP 已刷新', 'ok');
-    else if (outcome === 'failed' && !document.querySelector('.modal-overlay.show') && !byId('confirm-dialog').open)
+    else if (outcome === 'failed' && res.data.diagnostics?.kind && !document.querySelector('.modal-overlay.show') && !byId('confirm-dialog').open)
       openDnsRecovery(slug, res.data.diagnostics);
-    else showToast('刷新解析 IP 失败，请查看订阅状态', 'error');
+    else showToast(res.error?.message || '刷新解析 IP 失败，请查看订阅状态', 'error');
   } finally {
     if (generation === sessionGeneration) {
       pending.delete(slug);
@@ -742,12 +744,7 @@ async function exportLink(slug, kind) {
       if (!response.ok) throw Error('下载失败');
       const file = await response.blob();
       if (!loggedIn || generation !== sessionGeneration) return;
-      const url = URL.createObjectURL(file);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = slug + '.yaml';
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 30000);
+      downloadBlob(file, slug + '.yaml');
       showToast('已开始下载完整配置');
       return;
     }

@@ -71,7 +71,9 @@ function transport(node: ProxyNode, query: Record<string, string>): boolean {
   return false;
 }
 
-type Serialized = { uri: string } | { reason: string };
+// DNS eligibility checks validate options without generating links. Only the
+// final, possibly rewritten node pays the URI and Base64 encoding cost.
+type UriPlan = { encode: () => string } | { reason: string };
 type Params = Record<string, string>;
 
 function nonblank(value: unknown): value is string {
@@ -181,23 +183,35 @@ function shadowsocks(
   endpoint: string,
   label: string,
   sni?: string,
-): Serialized {
+): UriPlan {
   const cipher = node.cipher;
   if (!nonblank(cipher) || !/^[\w.-]+$/.test(cipher))
     return { reason: "unsupported_type" };
-  const userinfo = cipher.startsWith("2022-blake3-")
-    ? encodeURIComponent(cipher) + ":" + encodeURIComponent(password)
-    : encodeBase64(cipher + ":" + password)
-        .replace(/\+/g, "-")
-        .replace(/\//g, "_")
-        .replace(/=+$/, "");
-  let suffix = "";
+  let plugin: string | undefined;
   if (node.plugin || node["plugin-opts"]) {
-    const plugin = pluginArgument(node.plugin, node["plugin-opts"] ?? {}, sni);
+    plugin = pluginArgument(node.plugin, node["plugin-opts"] ?? {}, sni);
     if (!plugin) return { reason: "unsupported_plugin" };
-    suffix = "/?plugin=" + encodeURIComponent(plugin);
   }
-  return { uri: "ss://" + userinfo + "@" + endpoint + suffix + "#" + label };
+  return {
+    encode: () => {
+      const userinfo = cipher.startsWith("2022-blake3-")
+        ? encodeURIComponent(cipher) + ":" + encodeURIComponent(password)
+        : encodeBase64(cipher + ":" + password)
+            .replace(/\+/g, "-")
+            .replace(/\//g, "_")
+            .replace(/=+$/, "");
+      const suffix = plugin ? "/?plugin=" + encodeURIComponent(plugin) : "";
+      return (
+        "ss://" +
+        userinfo +
+        "@" +
+        endpoint +
+        suffix +
+        "#" +
+        encodeURIComponent(label)
+      );
+    },
+  };
 }
 
 function vmess(
@@ -207,7 +221,7 @@ function vmess(
   port: number,
   name: string,
   query: Params,
-): Serialized {
+): UriPlan {
   const aid = node.alterId ?? node["alter-id"] ?? 0;
   if (!(
     (typeof aid === "number" || typeof aid === "string") &&
@@ -217,28 +231,32 @@ function vmess(
     return { reason: "invalid_alter_id" };
   const cipher = node.cipher ?? "auto";
   if (!nonblank(cipher)) return { reason: "invalid_cipher" };
-  const net = query.type ?? "tcp";
-  const doc: Record<string, string> = {
-    v: "2",
-    ps: name,
-    add: server,
-    port: String(port),
-    id: uuid,
-    aid: String(aid),
-    scy: cipher,
-    net,
-    type: net === "grpc" ? "gun" : "none",
-    host: query.host ?? "",
-    path: query.path ?? "",
-    tls: node.tls ? "tls" : "",
-    sni: node.tls ? (query.sni ?? "") : "",
-    alpn: node.tls ? (query.alpn ?? "") : "",
-    fp: node.tls ? (query.fp ?? "") : "",
+  return {
+    encode: () => {
+      const net = query.type ?? "tcp";
+      const doc: Record<string, string> = {
+        v: "2",
+        ps: name,
+        add: server,
+        port: String(port),
+        id: uuid,
+        aid: String(aid),
+        scy: cipher,
+        net,
+        type: net === "grpc" ? "gun" : "none",
+        host: query.host ?? "",
+        path: query.path ?? "",
+        tls: node.tls ? "tls" : "",
+        sni: node.tls ? (query.sni ?? "") : "",
+        alpn: node.tls ? (query.alpn ?? "") : "",
+        fp: node.tls ? (query.fp ?? "") : "",
+      };
+      if (node.tls && query.allowInsecure !== undefined) {
+        doc.insecure = query.allowInsecure;
+      }
+      return "vmess://" + encodeBase64(JSON.stringify(doc));
+    },
   };
-  if (node.tls && query.allowInsecure !== undefined) {
-    doc.insecure = query.allowInsecure;
-  }
-  return { uri: "vmess://" + encodeBase64(JSON.stringify(doc)) };
 }
 
 function vless(
@@ -291,7 +309,7 @@ function vless(
   }
 }
 
-function serialize(node: ProxyNode): Serialized {
+function planUri(node: ProxyNode): UriPlan {
   if (!isShadowrocketType(node.type)) return { reason: "unsupported_type" };
   const type = node.type.toLowerCase();
   if (type === "tuic" && node.token !== undefined)
@@ -394,14 +412,22 @@ function serialize(node: ProxyNode): Serialized {
   }
   if (node.udp !== undefined && !quic) query.udp = node.udp ? "1" : "0";
   if (!transport(node, query)) return { reason: "unsupported_transport" };
-  const label = encodeURIComponent(name);
-  const uri = (scheme: string, auth: string, path = ""): Serialized => {
-    const authority = (auth ? auth + "@" : "") + endpoint;
-    const qs = queryString(query);
-    return {
-      uri: `${scheme}://${authority}${path}${qs ? "?" + qs : ""}#${label}`,
-    };
-  };
+  const uri = (scheme: string, auth: () => string, path = ""): UriPlan => ({
+    encode() {
+      const userinfo = auth();
+      const authority = (userinfo ? userinfo + "@" : "") + endpoint;
+      const qs = queryString(query);
+      return (
+        scheme +
+        "://" +
+        authority +
+        path +
+        (qs ? "?" + qs : "") +
+        "#" +
+        encodeURIComponent(name)
+      );
+    },
+  });
   if (type === "socks5" || type === "http") {
     const username = credential(node.username);
     if (
@@ -409,7 +435,7 @@ function serialize(node: ProxyNode): Serialized {
       (password !== undefined && !text(password))
     )
       return { reason: "invalid_credentials" };
-    const auth =
+    const auth = () =>
       username || password
         ? encodeURIComponent(username ?? "") +
           ":" +
@@ -419,18 +445,19 @@ function serialize(node: ProxyNode): Serialized {
     return uri(type === "http" && node.tls ? "https" : type, auth);
   }
   if (type === "vmess" || type === "vless") {
-    if (!nonblank(node.uuid)) return { reason: "invalid_uuid" };
-    if (type === "vmess")
-      return vmess(node, node.uuid, server, port, name, query);
+    const uuid = node.uuid;
+    if (!nonblank(uuid)) return { reason: "invalid_uuid" };
+    if (type === "vmess") return vmess(node, uuid, server, port, name, query);
     const reason = vless(node, server, query);
-    return reason ? { reason } : uri(type, encodeURIComponent(node.uuid));
+    return reason ? { reason } : uri(type, () => encodeURIComponent(uuid));
   }
   if (typeof password !== "string" || !password.trim())
     return { reason: "invalid_password" };
   if (type === "ss")
-    return shadowsocks(node, password, endpoint, label, validatedSni);
+    return shadowsocks(node, password, endpoint, name, validatedSni);
   if (type === "tuic") {
-    if (!nonblank(node.uuid)) return { reason: "invalid_uuid" };
+    const uuid = node.uuid;
+    if (!nonblank(uuid)) return { reason: "invalid_uuid" };
     for (const [field, key] of [
       ["congestion-controller", "congestion_control"],
       ["udp-relay-mode", "udp_relay_mode"],
@@ -442,7 +469,7 @@ function serialize(node: ProxyNode): Serialized {
     }
     return uri(
       type,
-      encodeURIComponent(node.uuid) + ":" + encodeURIComponent(password),
+      () => encodeURIComponent(uuid) + ":" + encodeURIComponent(password),
     );
   }
   if (
@@ -457,14 +484,17 @@ function serialize(node: ProxyNode): Serialized {
   }
   return uri(
     type,
-    encodeURIComponent(password),
+    () => encodeURIComponent(password),
     type === "anytls" || type === "hysteria2" ? "/" : "",
   );
 }
 
-function serializeSafely(node: ProxyNode): ReturnType<typeof serialize> {
+function serializeSafely(
+  node: ProxyNode,
+): { uri: string } | { reason: string } {
   try {
-    return serialize(node);
+    const plan = planUri(node);
+    return "reason" in plan ? plan : { uri: plan.encode() };
   } catch (error) {
     // A malformed UTF-16 field must not invalidate other nodes.
     if (!(error instanceof URIError)) throw error;
@@ -473,7 +503,7 @@ function serializeSafely(node: ProxyNode): ReturnType<typeof serialize> {
 }
 
 export function shadowrocketSkipReason(node: ProxyNode): string | undefined {
-  const result = serializeSafely(node);
+  const result = planUri(node);
   return "reason" in result ? result.reason : undefined;
 }
 

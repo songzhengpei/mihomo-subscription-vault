@@ -31,6 +31,11 @@ import {
   isLatestVersionPointerV1,
 } from "../types.ts";
 import { validateSlug } from "../security/ssrf.ts";
+import {
+  decryptCredential,
+  encryptCredential,
+  isValidInstanceSecret,
+} from "../security/credential-crypto.ts";
 
 // --- Path helpers (centralized) ---
 
@@ -51,6 +56,10 @@ export function getVersionKeys(slug: string, versionId: string) {
     meta: `${base}/meta.json`,
     latest: `${getProviderBaseKey(slug)}/latest.json`,
   };
+}
+
+export function managedProfileKey(baseVersion: string) {
+  return `vault/main-config/managed/profiles/${encodeURIComponent(baseVersion)}.yaml`;
 }
 
 /** Legacy flat paths (pre–version-directory). */
@@ -690,7 +699,12 @@ const PROVIDER_ORDER_KEY = "vault/provider-order.json";
 export async function getProviderSelection(
   bucket: R2Bucket,
 ): Promise<{ slugs: string[]; currentUid?: string }> {
-  const object = await bucket.get(PROVIDER_ORDER_KEY);
+  return parseProviderSelection(await bucket.get(PROVIDER_ORDER_KEY));
+}
+
+async function parseProviderSelection(
+  object: R2ObjectBody | null,
+): Promise<{ slugs: string[]; currentUid?: string }> {
   if (!object) return { slugs: [] };
   try {
     const value = (await object.json()) as {
@@ -728,19 +742,31 @@ export async function getProviderOrder(bucket: R2Bucket) {
 
 export async function saveProviderOrder(
   bucket: R2Bucket,
-  slugs: string[],
+  slugs: string[] | ((existing: string[]) => string[]),
   currentUid?: string,
 ): Promise<void> {
-  await bucket.put(
+  const previous = await bucket.get(PROVIDER_ORDER_KEY);
+  const selection = await parseProviderSelection(previous);
+  const saved = await bucket.put(
     PROVIDER_ORDER_KEY,
     JSON.stringify({
       schemaVersion: 1,
-      slugs,
-      currentUid: currentUid ?? (await getProviderSelection(bucket)).currentUid,
+      slugs: typeof slugs === "function" ? slugs(selection.slugs) : slugs,
+      currentUid: currentUid ?? selection.currentUid,
       updatedAt: new Date().toISOString(),
     }),
-    { httpMetadata: { contentType: "application/json" } },
+    {
+      httpMetadata: { contentType: "application/json" },
+      onlyIf: previous
+        ? { etagMatches: previous.etag }
+        : { etagDoesNotMatch: "*" },
+    },
   );
+  if (!saved)
+    throw new VersionPublishError(
+      "VERSION_CONFLICT",
+      "订阅顺序已变化，请刷新后重试",
+    );
 }
 
 export async function orderProviderSlugs(
@@ -888,22 +914,30 @@ export async function deleteProviderVersion(
 // when deletion is actually needed. A failed scan prevents deletion.
 async function referencedVersions(bucket: R2Bucket, slug: string) {
   const pins = new Set<string>();
-  let cursor: string | undefined;
-  do {
-    const page = await bucket.list({ prefix: "providers/", cursor });
-    const metas = page.objects.filter((o) =>
-      /^providers\/[^/]+\/versions\/[^/]+\/meta\.json$/.test(o.key),
-    );
-    await mapWithConcurrency(metas, 4, async ({ key }) => {
-      const obj = await bucket.get(key);
-      if (!obj) return;
-      const meta = await obj.json<ProviderVersionMeta>();
-      if (!isProviderVersionMeta(meta)) throw new Error("无法确认历史版本引用");
-      for (const dep of meta.internalDependencies ?? [])
-        if (dep.slug === slug) pins.add(dep.versionId);
-    });
-    cursor = page.truncated ? page.cursor : undefined;
-  } while (cursor);
+  // Delimit subscriptions first, including archived ones. Avoid enumerating
+  // staging records and their potentially large history under providers/.
+  for (const parent of await listSlugs(bucket)) {
+    let cursor: string | undefined;
+    do {
+      const page = await bucket.list({
+        prefix: getProviderBaseKey(parent) + "/versions/",
+        cursor,
+      });
+      const metas = page.objects.filter((o) =>
+        /^providers\/[^/]+\/versions\/[^/]+\/meta\.json$/.test(o.key),
+      );
+      await mapWithConcurrency(metas, 4, async ({ key }) => {
+        const obj = await bucket.get(key);
+        if (!obj) return;
+        const meta = await obj.json<ProviderVersionMeta>();
+        if (!isProviderVersionMeta(meta))
+          throw new Error("无法确认历史版本引用");
+        for (const dep of meta.internalDependencies ?? [])
+          if (dep.slug === slug) pins.add(dep.versionId);
+      });
+      cursor = page.truncated ? page.cursor : undefined;
+    } while (cursor);
+  }
   return pins;
 }
 
@@ -950,11 +984,15 @@ async function deleteUnreferencedVersion(
     legacyVersionYamlPath(slug, versionId),
     legacyVersionJsonPath(slug, versionId),
   ]) {
-    const obj = await bucket.get(key);
-    if (obj) {
+    if (await bucket.head(key)) {
       await bucket.delete(key);
       deleted++;
     }
+  }
+  if (slug === "main") {
+    await bucket
+      .delete(managedProfileKey(versionId))
+      .catch(() => console.warn("managed-profile:cleanup-failed", { slug }));
   }
   // Derived files are disposable and do not count towards version artifacts.
   await clearDerivedVersion(bucket, slug, versionId).catch(() =>
@@ -1009,8 +1047,7 @@ export async function deleteStagingEntry(
   const rawKey = stagingRawPath(slug, requestId);
   let deleted = 0;
   for (const key of [jsonKey, rawKey]) {
-    const obj = await bucket.get(key);
-    if (obj) {
+    if (await bucket.head(key)) {
       await bucket.delete(key);
       deleted++;
     }
@@ -1336,11 +1373,67 @@ export async function recordStaging(
     outcome.status === "failed"
       ? { status: outcome.status, error: outcome.error }
       : outcome;
-  await bucket.put(
-    stagingPath(slug, requestId),
-    JSON.stringify({ slug, requestId, ...meta, ...result }),
-    { httpMetadata: { contentType: "application/json" } },
+  const key = stagingPath(slug, requestId);
+  try {
+    await bucket.put(
+      key,
+      JSON.stringify({ slug, requestId, ...meta, ...result }),
+      { httpMetadata: { contentType: "application/json" } },
+    );
+  } catch (error) {
+    // A failed response can arrive after the object was committed. Never
+    // remove its raw data unless the metadata is confirmed absent.
+    if (outcome.status === "failed") {
+      try {
+        if (!(await bucket.head(key)))
+          await bucket.delete(stagingRawPath(slug, requestId));
+      } catch {
+        console.warn("staging:cleanup-failed", { slug });
+      }
+    }
+    throw error;
+  }
+  await pruneStaging(bucket, slug, requestId).catch(() =>
+    console.warn("staging:cleanup-failed", { slug }),
   );
+}
+
+async function pruneStaging(bucket: R2Bucket, slug: string, newest: string) {
+  const prefix = getProviderBaseKey(slug) + "/staging/";
+  let cursor: string | undefined;
+  const records: R2Object[] = [];
+  do {
+    const page = await bucket.list({ prefix, cursor });
+    for (const obj of page.objects)
+      if (/^[^/]+\.json$/.test(obj.key.slice(prefix.length))) records.push(obj);
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  if (records.length <= 3) return;
+  const current = stagingPath(slug, newest);
+  const sorted = await mapWithConcurrency(
+    records,
+    4,
+    async ({ key, uploaded }) => {
+      // R2 lists upload times. Older S3-compatible backends may omit them.
+      const time =
+        uploaded?.getTime() ??
+        Date.parse(
+          (await (await bucket.get(key))?.json<{ fetchedAt: string }>())
+            ?.fetchedAt ?? "",
+        );
+      return { key, time: time || 0 };
+    },
+  );
+  sorted.sort(
+    (a, b) =>
+      b.time - a.time ||
+      Number(b.key === current) - Number(a.key === current) ||
+      b.key.localeCompare(a.key),
+  );
+  await mapWithConcurrency(sorted.slice(3), 4, async ({ key }) => {
+    await bucket.delete(key.slice(0, -5) + ".raw");
+    await bucket.delete(key);
+  });
 }
 
 export async function getStagingRaw(
@@ -2569,24 +2662,55 @@ export async function resolveProviderBundleMetadata(
 // ── WebDAV config (stored in R2 at config/webdav.json) ──
 
 const WEBDAV_CONFIG_KEY = "config/webdav.json";
+const WEBDAV_KDF_INFO = "msv/webdav-config/v1";
+
+function isWebDAVConfig(value: unknown): value is WebDAVConfig {
+  if (!value || typeof value !== "object") return false;
+  const data = value as Record<string, unknown>;
+  return (
+    typeof data.url === "string" &&
+    typeof data.username === "string" &&
+    typeof data.password === "string" &&
+    typeof data.remotePath === "string" &&
+    Object.keys(data).length === 4
+  );
+}
 
 export async function getWebDAVConfig(
   bucket: R2Bucket,
+  instanceSecret: string | undefined,
 ): Promise<WebDAVConfig | null> {
   const obj = await bucket.get(WEBDAV_CONFIG_KEY);
   if (!obj) return null;
-  try {
-    return (await obj.json()) as WebDAVConfig;
-  } catch {
-    return null;
-  }
+  const stored = await obj.json<unknown>();
+  // Legacy objects are upgraded only on explicit save. Never fall back to
+  // plaintext if an encrypted object fails authentication.
+  if (isWebDAVConfig(stored)) return stored;
+  if (!isValidInstanceSecret(instanceSecret))
+    throw new Error("缺少有效的 INSTANCE_SECRET");
+  const config = await decryptCredential(
+    stored,
+    WEBDAV_KDF_INFO,
+    instanceSecret,
+  );
+  if (!isWebDAVConfig(config)) throw new Error("WebDAV 配置内容无效");
+  return config;
 }
 
 export async function saveWebDAVConfig(
   bucket: R2Bucket,
   config: WebDAVConfig,
+  instanceSecret: string | undefined,
 ): Promise<void> {
-  await bucket.put(WEBDAV_CONFIG_KEY, JSON.stringify(config, null, 2), {
+  if (!isValidInstanceSecret(instanceSecret))
+    throw new Error("缺少有效的 INSTANCE_SECRET");
+  if (!isWebDAVConfig(config)) throw new Error("WebDAV 配置内容无效");
+  const envelope = await encryptCredential(
+    config,
+    WEBDAV_KDF_INFO,
+    instanceSecret,
+  );
+  await bucket.put(WEBDAV_CONFIG_KEY, JSON.stringify(envelope), {
     httpMetadata: { contentType: "application/json" },
   });
 }

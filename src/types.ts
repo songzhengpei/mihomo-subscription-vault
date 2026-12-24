@@ -609,8 +609,8 @@ export interface LlmSecretHint {
   length: number;
 }
 
-/** AES-GCM envelope persisted at `llm/{slug}/secret.v1.enc.json`. */
-export interface LlmSecretEnvelope {
+/** Domain-separated AES-GCM envelope for private R2 credentials. */
+export interface CredentialEnvelope {
   schemaVersion: 1;
   algorithm: "AES-GCM";
   kdf: "HKDF-SHA256";
@@ -618,6 +618,9 @@ export interface LlmSecretEnvelope {
   iv: string;
   ciphertext: string;
 }
+
+/** Persisted at `llm/{slug}/secret.{sha256}.v1.enc.json`. */
+export type LlmSecretEnvelope = CredentialEnvelope;
 
 /** Decrypted payload of a secret envelope. */
 export interface LlmSecretPlaintext {
@@ -630,11 +633,7 @@ export interface LlmSecretPointer {
   key: string;
   sha256: string;
   updatedAt: string;
-  /**
-   * ETag of the stored ciphertext, recorded so a rotation can assert the exact
-   * revision it replaces without re-reading the object first. Optional: records
-   * written before this field existed fall back to a read.
-   */
+  /** Ciphertext ETag. Older records may omit it. */
   etag?: string;
 }
 

@@ -137,6 +137,7 @@ describe("real Slclash -> Worker client policy roundtrip", () => {
     const env = {
       SUBSCRIPTION_BUCKET: bucket,
       ADMIN_TOKEN: "test-admin",
+      INSTANCE_SECRET: "test-webdav-instance-secret-0123456789",
       DOWNLOAD_TOKEN: "fixed-token",
       PUBLIC_BASE_URL: baseUrl,
     } as Env;
@@ -148,12 +149,16 @@ describe("real Slclash -> Worker client policy roundtrip", () => {
         "test/fixtures/slclash-client-policy-v1.zip",
     );
     const remote = new Map<string, Blob>([[android, new Blob([input])]]);
-    await saveWebDAVConfig(bucket, {
-      url: dav,
-      username: "test",
-      password: "test",
-      remotePath: dir + "/worker-backup.zip",
-    });
+    await saveWebDAVConfig(
+      bucket,
+      {
+        url: dav,
+        username: "test",
+        password: "test",
+        remotePath: dir + "/worker-backup.zip",
+      },
+      env.INSTANCE_SECRET,
+    );
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string, init: RequestInit) => {

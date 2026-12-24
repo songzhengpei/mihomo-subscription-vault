@@ -1,5 +1,11 @@
+import {
+  encodeBase64Url,
+  decodeBase64Url,
+  isValidInstanceSecret,
+} from "../security/credential-crypto.ts";
 import type { Env } from "../types.ts";
 import { createPasswordHash, isPasswordHash } from "../security/password.ts";
+import { timingSafeEqual } from "../security/tokens.ts";
 
 const INSTANCE_CONFIG_KEY = "config/instance.v1.enc.json";
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]+$/;
@@ -33,26 +39,6 @@ export type RuntimeEnvResult =
       reason: "INSTANCE_SECRET_REQUIRED" | "SETUP_REQUIRED";
     };
 
-function encodeBase64Url(bytes: Uint8Array): string {
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary)
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/g, "");
-}
-
-function decodeBase64Url(value: string): Uint8Array | null {
-  if (!TOKEN_PATTERN.test(value)) return null;
-  const padded = value.replace(/-/g, "+").replace(/_/g, "/");
-  try {
-    const binary = atob(padded + "=".repeat((4 - (padded.length % 4)) % 4));
-    return Uint8Array.from(binary, (char) => char.charCodeAt(0));
-  } catch {
-    return null;
-  }
-}
-
 function randomToken(byteLength: number): string {
   return encodeBase64Url(crypto.getRandomValues(new Uint8Array(byteLength)));
 }
@@ -60,10 +46,7 @@ function randomToken(byteLength: number): string {
 function hasValidInstanceSecret(env: Env): env is Env & {
   INSTANCE_SECRET: string;
 } {
-  return (
-    typeof env.INSTANCE_SECRET === "string" &&
-    new TextEncoder().encode(env.INSTANCE_SECRET).length >= 32
-  );
+  return isValidInstanceSecret(env.INSTANCE_SECRET);
 }
 
 export function hasLegacyConfiguration(env: Env): boolean {
@@ -206,18 +189,7 @@ export async function secretsMatch(
   provided: string,
   expected: string,
 ): Promise<boolean> {
-  const encoder = new TextEncoder();
-  const [providedHash, expectedHash] = await Promise.all([
-    crypto.subtle.digest("SHA-256", encoder.encode(provided)),
-    crypto.subtle.digest("SHA-256", encoder.encode(expected)),
-  ]);
-  const left = new Uint8Array(providedHash);
-  const right = new Uint8Array(expectedHash);
-  let difference = 0;
-  for (let index = 0; index < left.length; index++) {
-    difference |= left[index]! ^ right[index]!;
-  }
-  return difference === 0;
+  return timingSafeEqual(provided, expected);
 }
 
 export async function createInstanceConfiguration(
@@ -232,7 +204,7 @@ export async function createInstanceConfiguration(
   const config: InstanceConfig = {
     schemaVersion: 1,
     adminUsername: username,
-    adminPasswordHash: createPasswordHash(password),
+    adminPasswordHash: await createPasswordHash(password),
     adminToken: randomToken(32),
     downloadToken: randomToken(24),
     sessionSecret: randomToken(48),

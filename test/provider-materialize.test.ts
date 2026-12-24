@@ -5,10 +5,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import jsYaml from "js-yaml";
 import type { Env, ProxyNode } from "../src/types.ts";
 import { expectedProviderNodeCount } from "../src/types.ts";
-import {
-  materializeProviderProxies,
-  updateProvider,
-} from "../src/services/updater.ts";
+import { materializeProviderProxies } from "../src/services/provider-projection.ts";
+import { updateProvider } from "../src/services/updater.ts";
 import * as storage from "../src/services/storage.ts";
 import { buildUnifiedExport } from "../src/services/unified-export.ts";
 import {
@@ -549,7 +547,9 @@ describe("full-config Provider materialization", () => {
       "flower",
     );
     expect(cached.status).toBe(304);
-    expect(spy).toHaveBeenCalledTimes(2);
+    expect(cached.headers.get("etag")).toEqual(response.headers.get("etag"));
+    expect(cached.headers.get("cache-control")).toBe("no-store");
+    expect(spy).toHaveBeenCalledTimes(3);
     spy.mockRestore();
     const pack = async () =>
       new Uint8Array(

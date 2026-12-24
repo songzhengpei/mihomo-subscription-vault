@@ -5,6 +5,7 @@ import type {
   LlmKeyListItem,
   LlmKeyMeta,
   LlmSecretHint,
+  LlmSecretPointer,
 } from "../types.ts";
 import {
   decryptLlmSecret,
@@ -52,8 +53,9 @@ export function llmMetaKey(slug: string): string {
   return `${LLM_PREFIX}${slug}/meta.v1.json`;
 }
 
-export function llmSecretKey(slug: string): string {
-  return `${LLM_PREFIX}${slug}/secret.v1.enc.json`;
+/** Without a digest this identifies the legacy, fixed-location ciphertext. */
+export function llmSecretKey(slug: string, sha256?: string): string {
+  return `${LLM_PREFIX}${slug}/secret.${sha256 ? sha256 + "." : ""}v1.enc.json`;
 }
 
 // ---------------------------------------------------------------------------
@@ -284,10 +286,15 @@ function isLlmKeyMeta(value: unknown): value is LlmKeyMeta {
   );
 }
 
-function parseMeta(text: string): LlmKeyMeta | null {
+function parseMeta(text: string, slug: string): LlmKeyMeta | null {
   try {
     const value: unknown = JSON.parse(text);
-    return isLlmKeyMeta(value) ? value : null;
+    if (!isLlmKeyMeta(value) || value.slug !== slug) return null;
+    // Never let a corrupted pointer target an unrelated object on read or cleanup.
+    const { key, sha256 } = value.secret;
+    if (key !== llmSecretKey(slug, sha256) && key !== llmSecretKey(slug))
+      return null;
+    return value;
   } catch {
     return null;
   }
@@ -352,6 +359,37 @@ function requireSecret(instanceSecret: unknown): string {
   return instanceSecret;
 }
 
+async function writeCiphertext(
+  bucket: R2Bucket,
+  slug: string,
+  instanceSecret: string,
+  apiKey: string,
+  updatedAt: string,
+): Promise<LlmSecretPointer> {
+  const envelope = await encryptLlmSecret(
+    { apiKey, extra: {} },
+    instanceSecret,
+  );
+  const serialized = JSON.stringify(envelope);
+  const sha256 = await sha256HexText(serialized);
+  const key = llmSecretKey(slug, sha256);
+  const stored = await bucket.put(key, serialized, {
+    httpMetadata: { contentType: "application/json" },
+    onlyIf: { etagDoesNotMatch: "*" },
+  });
+  if (!stored)
+    throw new LlmKeyError("LLM_KEY_CONFLICT", "密钥正被并发修改，请刷新后重试");
+  return { key, sha256, updatedAt, etag: stored.etag };
+}
+
+async function cleanupCiphertext(bucket: R2Bucket, key: string): Promise<void> {
+  try {
+    await bucket.delete(key);
+  } catch {
+    // An orphan does not change the outcome of the metadata CAS.
+  }
+}
+
 export async function createLlmKey(
   bucket: R2Bucket,
   instanceSecret: string | undefined,
@@ -362,23 +400,13 @@ export async function createLlmKey(
   const input = normalizeLlmKeyCreate(rawInput);
   const metaKey = llmMetaKey(input.slug);
   const timestamp = now.toISOString();
-  const envelope = await encryptLlmSecret(
-    { apiKey: input.apiKey, extra: {} },
+  const pointer = await writeCiphertext(
+    bucket,
+    input.slug,
     secret,
+    input.apiKey,
+    timestamp,
   );
-  const serialized = JSON.stringify(envelope);
-  const secretKey = llmSecretKey(input.slug);
-  // The conditional create *is* the existence check: an unconditional
-  // pre-flight read would cost a whole extra round trip. A pre-existing
-  // ciphertext makes this put fail, so nothing is overwritten.
-  const secretPut = await bucket.put(secretKey, serialized, {
-    httpMetadata: { contentType: "application/json" },
-    onlyIf: { etagDoesNotMatch: "*" },
-  });
-  if (!secretPut) {
-    throw new LlmKeyError("LLM_KEY_CONFLICT", "该 Slug 已存在");
-  }
-
   const meta: LlmKeyMeta = {
     schemaVersion: 1,
     slug: input.slug,
@@ -389,12 +417,7 @@ export async function createLlmKey(
     notes: input.notes,
     tags: input.tags,
     hint: buildHint(input.apiKey),
-    secret: {
-      key: secretKey,
-      sha256: await sha256HexText(serialized),
-      updatedAt: timestamp,
-      etag: secretPut.etag,
-    },
+    secret: pointer,
     createdAt: timestamp,
     updatedAt: timestamp,
   };
@@ -403,10 +426,7 @@ export async function createLlmKey(
     onlyIf: { etagDoesNotMatch: "*" },
   });
   if (!metaPut) {
-    // The slug already had a meta record but no ciphertext (a pointer left
-    // behind by a manual delete). Undo our ciphertext write so the entry keeps
-    // its previous "missing" state instead of becoming hash-mismatched.
-    await bucket.delete(secretKey);
+    await cleanupCiphertext(bucket, pointer.key);
     throw new LlmKeyError("LLM_KEY_CONFLICT", "该 Slug 已存在");
   }
   return meta;
@@ -419,7 +439,7 @@ export async function listLlmKeys(bucket: R2Bucket): Promise<LlmKeyListItem[]> {
     slugs.map(async (slug): Promise<LlmKeyListItem | null> => {
       const record = await readObject(bucket, llmMetaKey(slug));
       if (!record) return null;
-      const meta = parseMeta(record.text);
+      const meta = parseMeta(record.text, slug);
       if (!meta) return null;
       return {
         slug: meta.slug,
@@ -450,7 +470,7 @@ export async function getLlmKey(
   if (!validateSlug(slug)) throw invalidSlug();
   const metaRecord = await readObject(bucket, llmMetaKey(slug));
   if (!metaRecord) return null;
-  const meta = parseMeta(metaRecord.text);
+  const meta = parseMeta(metaRecord.text, slug);
   if (!meta) {
     throw new LlmKeyError("LLM_KEY_CORRUPTED", "凭据元数据已损坏");
   }
@@ -476,45 +496,24 @@ export async function updateLlmKey(
   if (!metaRecord) {
     throw new LlmKeyError("LLM_KEY_NOT_FOUND", "凭据不存在");
   }
-  const current = parseMeta(metaRecord.text);
+  const current = parseMeta(metaRecord.text, slug);
   if (!current) {
     throw new LlmKeyError("LLM_KEY_CORRUPTED", "凭据元数据已损坏");
   }
 
   const timestamp = now.toISOString();
-  let pointer = current.secret;
-  if (patch.apiKey !== undefined) {
-    const secret = requireSecret(instanceSecret);
-    const secretKey = current.secret.key || llmSecretKey(slug);
-    // Assert the exact revision being replaced. The ETag recorded on create or
-    // the last rotation avoids re-reading the ciphertext; records written before
-    // that field existed fall back to a read.
-    const expectedEtag =
-      current.secret.etag ?? (await readObject(bucket, secretKey))?.etag;
-    const envelope = await encryptLlmSecret(
-      { apiKey: patch.apiKey, extra: {} },
-      secret,
-    );
-    const serialized = JSON.stringify(envelope);
-    const secretPut = await bucket.put(secretKey, serialized, {
-      httpMetadata: { contentType: "application/json" },
-      onlyIf: expectedEtag
-        ? { etagMatches: expectedEtag }
-        : { etagDoesNotMatch: "*" },
-    });
-    if (!secretPut) {
-      throw new LlmKeyError(
-        "LLM_KEY_CONFLICT",
-        "密钥正被并发修改，请刷新后重试",
-      );
-    }
-    pointer = {
-      key: secretKey,
-      sha256: await sha256HexText(serialized),
-      updatedAt: timestamp,
-      etag: secretPut.etag,
-    };
-  }
+  // Only the metadata CAS publishes the new immutable object. A rejected
+  // update must leave the currently referenced ciphertext untouched.
+  const pointer =
+    patch.apiKey === undefined
+      ? current.secret
+      : await writeCiphertext(
+          bucket,
+          slug,
+          requireSecret(instanceSecret),
+          patch.apiKey,
+          timestamp,
+        );
 
   const next: LlmKeyMeta = {
     ...current,
@@ -532,12 +531,15 @@ export async function updateLlmKey(
     httpMetadata: { contentType: "application/json" },
     onlyIf: { etagMatches: metaRecord.etag },
   });
+  const rotated = pointer.key !== current.secret.key;
   if (!metaPut) {
+    if (rotated) await cleanupCiphertext(bucket, pointer.key);
     throw new LlmKeyError(
       "LLM_KEY_CONFLICT",
       "凭据元数据正被并发修改，请刷新后重试",
     );
   }
+  if (rotated) await cleanupCiphertext(bucket, current.secret.key);
   return next;
 }
 
@@ -549,9 +551,9 @@ export async function deleteLlmKey(
   const metaKey = llmMetaKey(slug);
   const metaRecord = await readObject(bucket, metaKey);
   if (!metaRecord) return false;
-  const meta = parseMeta(metaRecord.text);
+  const meta = parseMeta(metaRecord.text, slug);
   // Meta first so the entry disappears from listings immediately; a leftover
-  // ciphertext is harmless and gets overwritten by the next create.
+  // ciphertext cannot be referenced by a later create.
   await bucket.delete(metaKey);
   await bucket.delete(meta?.secret.key ?? llmSecretKey(slug));
   return true;
@@ -571,7 +573,7 @@ export async function revealLlmKey(
   if (!metaRecord) {
     throw new LlmKeyError("LLM_KEY_NOT_FOUND", "凭据不存在");
   }
-  const meta = parseMeta(metaRecord.text);
+  const meta = parseMeta(metaRecord.text, slug);
   if (!meta) {
     throw new LlmKeyError("LLM_KEY_CORRUPTED", "凭据元数据已损坏");
   }

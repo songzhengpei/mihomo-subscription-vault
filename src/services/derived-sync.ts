@@ -45,7 +45,11 @@ import {
   type PinnedSource,
 } from "./main-delivery.ts";
 
-type Pinned = { pointer: LatestVersionPointer; meta: ProviderVersionMeta };
+type Pinned = {
+  pointer: LatestVersionPointer;
+  meta: ProviderVersionMeta;
+  rawText?: string;
+};
 export type ShadowrocketSync =
   | { status: "ready" | "empty"; exportedCount: number; skippedCount: number }
   | {
@@ -256,7 +260,9 @@ async function cascade(
       main?.base ?? (await resolveProviderBundleMetadata(bucket, "main"));
     if (main?.versionId && main.versionId !== pointer.versionId)
       throw new DerivedStorageError("CONFLICT");
-    const raw = new TextDecoder().decode(await readVerifiedRaw(bucket, meta));
+    const raw =
+      main?.base?.rawText ??
+      new TextDecoder().decode(await readVerifiedRaw(bucket, meta));
     const plan = extractMainProjection(raw, env);
     if (!main && !plan.dependencies.some((ref) => changed.has(ref.slug)))
       return;

@@ -31,6 +31,7 @@ function createView() {
   const icons = new Set<string>();
   const copyLlmDirect = vi.fn();
   const openLlmView = vi.fn();
+  const removeLlmKey = vi.fn();
   const view = new Function(
     "document",
     "esc",
@@ -38,6 +39,7 @@ function createView() {
     "maskedLlmHint",
     "copyLlmDirect",
     "openLlmView",
+    "removeLlmKey",
     libraryScript +
       "\nreturn {renderHistory, renderLlmKeys, renderVersionDetails};",
   )(
@@ -51,8 +53,16 @@ function createView() {
       key.secretPresent ? "••••" + esc(key.hint.last4) : "密文缺失",
     copyLlmDirect,
     openLlmView,
+    removeLlmKey,
   );
-  return { getElementById, icons, copyLlmDirect, openLlmView, ...view };
+  return {
+    getElementById,
+    icons,
+    copyLlmDirect,
+    openLlmView,
+    removeLlmKey,
+    ...view,
+  };
 }
 
 describe("Credential, history and backup screens", () => {
@@ -129,7 +139,8 @@ describe("Credential, history and backup screens", () => {
       expect(iconSprite).toContain('id="v-' + name + '"');
   });
   it("copies directly without opening the viewer and ignores disabled actions", () => {
-    const { getElementById, copyLlmDirect, openLlmView } = createView();
+    const { getElementById, copyLlmDirect, openLlmView, removeLlmKey } =
+      createView();
     const click =
       getElementById("llm-keys-list").addEventListener.mock.calls[0][1];
     const trigger = (libAction: string, disabled = false) => {
@@ -150,6 +161,9 @@ describe("Credential, history and backup screens", () => {
     trigger("view");
     expect(openLlmView).toHaveBeenCalledWith("work");
     expect(copyLlmDirect).toHaveBeenCalledTimes(1);
+    trigger("delete", true);
+    const deleteButton = trigger("delete");
+    expect(removeLlmKey).toHaveBeenCalledExactlyOnceWith("work", deleteButton);
   });
   it("selects current or previous snapshots, never offering to remove a live one", () => {
     const { renderHistory, getElementById, icons } = createView();
@@ -201,6 +215,9 @@ describe("Credential, history and backup screens", () => {
         `id="${id}" class="status-msg" role="status"`,
       );
     expect(libraryHtml).toContain('id="import-file-name">选择 ZIP 文件');
+    expect(libraryHtml).toContain(
+      'placeholder="/clash-verge-rev-backup" value="/clash-verge-rev-backup"',
+    );
     expect(libraryHtml).toContain('class="modal-overlay"');
     expect(libraryHtml).toContain('id="llm-add-key" required type="password"');
     for (const [, name] of libraryHtml.matchAll(/href="#v-([^"]+)"/g))

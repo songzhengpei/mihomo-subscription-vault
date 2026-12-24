@@ -36,8 +36,10 @@ describe("admin unified import UI", () => {
 
     expect(html).toContain("ask('导入订阅备份','确认导入“'");
     expect(html).toContain("result.data?.providers");
-    expect(html).toContain("result.data?.committedProviders");
-    expect(html).toContain("部分订阅已提交，随后发生并发冲突");
+    expect(html).toContain("data?.committedProviders");
+    expect(html).toContain("data?.committedDependencies");
+    expect(html).toContain("导入遇到并发冲突，已提交");
+    expect(html).not.toMatch(/showImportResult\([^\n]+, ''\);/);
     expect(html).toContain("服务器响应格式无效");
   });
 
@@ -60,6 +62,11 @@ describe("admin unified import UI", () => {
     expect(html).toContain("/api/unified-export");
     expect(html).toContain("WebDAV 同步");
     expect(html).toContain("/api/webdav/push");
+    expect(html).toContain("上传一个以时间戳命名的新 ZIP 备份");
+    expect(html).toContain(
+      "byId('webdav-remote-path').value=byId('webdav-remote-path').defaultValue",
+    );
+    expect(html).not.toMatch(/远端同名文件|mihomo-vault\/通用-backup-v1/);
     expect(html).not.toContain("/api/export");
   });
 
@@ -345,10 +352,16 @@ describe("admin unified import UI", () => {
   });
 
   it("copies the selected feed and downloads the original full configuration", async () => {
-    const block = workspaceScript.slice(
-      workspaceScript.indexOf("async function exportLink"),
-      workspaceScript.indexOf("async function runUpdate"),
-    );
+    const html = getAdminHtml();
+    const block =
+      html.slice(
+        html.indexOf("function downloadBlob("),
+        html.indexOf("async function downloadVersion("),
+      ) +
+      workspaceScript.slice(
+        workspaceScript.indexOf("async function exportLink"),
+        workspaceScript.indexOf("async function runUpdate"),
+      );
     const configUrl = "https://example.invalid/config/main/demo";
     const providerUrl = "https://example.invalid/provider/main/demo";
     const shadowrocketUrl = "https://example.invalid/sr/sub/main/demo";
@@ -466,6 +479,19 @@ describe("admin unified import UI", () => {
       if (outcome === "failed") {
         expect(recover).toHaveBeenCalledExactlyOnceWith("imm", diagnostics);
         expect(toast).not.toHaveBeenCalled();
+        for (const diagnostics of [undefined, null, {}]) {
+          api.mockResolvedValueOnce({
+            ok: false,
+            error: { message: "当前订阅没有可用源文件" },
+            data: { outcome, diagnostics },
+          });
+          await refresh("imm");
+          expect(toast).toHaveBeenLastCalledWith(
+            "当前订阅没有可用源文件",
+            "error",
+          );
+        }
+        expect(recover).toHaveBeenCalledOnce();
       } else if (outcome === "partial") {
         expect(toast).toHaveBeenCalledExactlyOnceWith(
           "子订阅已刷新，main 聚合异常",

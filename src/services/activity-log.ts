@@ -21,6 +21,7 @@ export interface UpdateActivity {
   nodes?: number;
   version?: string;
   sync?: "updated" | "unchanged" | "failed";
+  shadowrocketSync?: { status: "failed" };
   isNew?: boolean;
   settingsFailed?: boolean;
   reason?: string;

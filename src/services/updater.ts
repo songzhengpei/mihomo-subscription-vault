@@ -6,7 +6,6 @@ import type {
   ProxyNode,
   NodeStats,
   InternalDependencyInfo,
-  ProxyProviderEntry,
   ClientUpdatePolicy,
 } from "../types.ts";
 import {
@@ -15,7 +14,7 @@ import {
   type UpdatePhase,
 } from "./update-diagnostics.ts";
 import { isLatestVersionPointerV1 } from "../types.ts";
-import { validateUrl, validateSlug } from "../security/ssrf.ts";
+import { validateUrl } from "../security/ssrf.ts";
 import {
   parseAndValidateProvider,
   generateProviderYaml,
@@ -25,7 +24,14 @@ import * as storage from "./storage.ts";
 import puppeteer from "@cloudflare/puppeteer";
 import type { ImmMainSyncResult } from "./imm-main-sync.ts";
 import { syncAfterPublish, type ShadowrocketSync } from "./derived-sync.ts";
-import { extractMainProjection } from "./provider-projection.ts";
+import {
+  dependenciesOf,
+  extractMainProjection,
+  materializeProviderProxies,
+  sourcedProxies,
+  type MainDependency,
+} from "./provider-projection.ts";
+import { readVerifiedProvider } from "./derived-storage.ts";
 import {
   PROVIDER_HOSTS_GENERATOR_VERSION,
   PROVIDER_HOSTS_GENERAL_GENERATOR_VERSION,
@@ -187,16 +193,31 @@ async function fetchWithBrowserFallback(
     const page = await browser.newPage();
     await page.setUserAgent(userAgent);
 
-    // A subscription response may carry Content-Disposition: attachment.
-    // Chromium aborts top-level navigation to downloads with ERR_ABORTED, so
-    // establish a same-origin page and read the resource through browser fetch.
+    // A synthetic same-origin page avoids downloading the origin landing page
+    // (and running its scripts) while allowing attachment responses via fetch.
     const origin = new URL(url).origin;
+    await page.setRequestInterception(true);
+    page.on("request", async (request) => {
+      const target = request.url();
+      const hops = request.redirectChain().length;
+      if (!validateUrl(target).valid || hops > config.maxRedirects)
+        return request.abort("blockedbyclient");
+      if (request.isNavigationRequest() && target === origin + "/" && !hops)
+        return request.respond({
+          status: 200,
+          contentType: "text/html",
+          body: "<!doctype html>",
+        });
+      if (request.resourceType() !== "fetch" || request.method() !== "GET")
+        return request.abort("blockedbyclient");
+      return request.continue();
+    });
     await page.goto(origin, {
       waitUntil: "domcontentloaded",
       timeout: config.fetchTimeoutMs,
     });
     const browserResponse = await page.evaluate(
-      async ({ targetUrl, timeoutMs }) => {
+      async ({ targetUrl, timeoutMs, maxBytes }) => {
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
         try {
@@ -204,17 +225,36 @@ async function fetchWithBrowserFallback(
             signal: controller.signal,
             redirect: "follow",
           });
+          const reader = response.body?.getReader();
+          if (!reader) throw new Error("No response body");
+          const decoder = new TextDecoder();
+          let content = "";
+          let bytes = 0;
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            bytes += value.byteLength;
+            if (bytes > maxBytes) {
+              await reader.cancel();
+              throw new Error("Response too large");
+            }
+            content += decoder.decode(value, { stream: true });
+          }
           return {
             status: response.status,
             finalUrl: response.url,
             headers: Object.fromEntries(response.headers.entries()),
-            content: await response.text(),
+            content: content + decoder.decode(),
           };
         } finally {
           clearTimeout(timeoutId);
         }
       },
-      { targetUrl: url, timeoutMs: config.fetchTimeoutMs },
+      {
+        targetUrl: url,
+        timeoutMs: config.fetchTimeoutMs,
+        maxBytes: config.maxSourceBytes,
+      },
     );
 
     const finalUrl = browserResponse.finalUrl;
@@ -264,6 +304,7 @@ async function fetchWithPrivateRelay(
     "http://upstream-relay.internal/fetch",
     {
       method: "POST",
+      signal: AbortSignal.timeout(config.fetchTimeoutMs),
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         url,
@@ -302,132 +343,13 @@ export function generateRequestId(): string {
     .join("");
 }
 
-interface InternalProviderRef {
-  slug: string;
-  excludeFilter?: string[];
-}
-
-function identifyInternalProviders(
-  proxyProviders: Record<string, ProxyProviderEntry> | undefined,
-  publicBaseUrl: string,
-  downloadToken: string,
-): Map<string, InternalProviderRef> {
-  const result = new Map<string, InternalProviderRef>();
-  if (!proxyProviders) return result;
-
-  let baseOrigin: string;
-  try {
-    baseOrigin = new URL(publicBaseUrl).origin;
-  } catch {
-    return result;
-  }
-
-  for (const [name, entry] of Object.entries(proxyProviders)) {
-    if (!entry.url || entry.type !== "http") continue;
-
-    let url: URL;
-    try {
-      url = new URL(entry.url);
-    } catch {
-      continue;
-    }
-
-    // Must be HTTPS
-    if (url.protocol !== "https:") continue;
-
-    // Origin must match PUBLIC_BASE_URL exactly
-    if (`${url.protocol}//${url.host}` !== baseOrigin) continue;
-
-    // Path must match /provider/:slug/:token
-    const match = url.pathname.match(/^\/provider\/([^/]+)\/([^/]+)$/);
-    if (!match) continue;
-
-    const depSlug = match[1]!;
-    const depToken = match[2]!;
-
-    // Token must match DOWNLOAD_TOKEN
-    if (depToken !== downloadToken) continue;
-
-    // No query, no fragment
-    if (url.search || url.hash) continue;
-
-    // Slug must be valid
-    if (!validateSlug(depSlug)) continue;
-
-    result.set(name, {
-      slug: depSlug,
-      excludeFilter: entry["exclude-filter"],
-    });
-  }
-
-  return result;
-}
-
-function applyExcludeFilter(
-  proxies: ProxyNode[],
-  excludeFilter: string[] | undefined,
-): { total: number; excluded: number; effective: ProxyNode[] } {
-  if (!excludeFilter || excludeFilter.length === 0) {
-    return { total: proxies.length, excluded: 0, effective: proxies };
-  }
-
-  const patterns = excludeFilter
-    .map((p) => {
-      try {
-        return new RegExp(p, "i");
-      } catch {
-        return null;
-      }
-    })
-    .filter(Boolean) as RegExp[];
-
-  if (patterns.length === 0) {
-    return { total: proxies.length, excluded: 0, effective: proxies };
-  }
-
-  const effective = proxies.filter(
-    (p) => !patterns.some((re) => re.test(p.name)),
+async function resolveInternalDependency(bucket: R2Bucket, slug: string) {
+  const { pointer, meta } = await storage.resolveProviderBundleMetadata(
+    bucket,
+    slug,
   );
-  return {
-    total: proxies.length,
-    excluded: proxies.length - effective.length,
-    effective,
-  };
-}
-
-async function resolveInternalDependency(
-  bucket: R2Bucket,
-  slug: string,
-): Promise<{
-  subscriptionId: string;
-  uid: string;
-  versionId: string;
-  proxies: ProxyNode[];
-  providerSha256: string;
-  profileSha256: string;
-} | null> {
-  const stored = await storage.readStoredLatestPointer(bucket, slug);
-  if (!stored || !isLatestVersionPointerV1(stored.pointer)) return null;
-
-  const pointer = stored.pointer;
-
-  // Resolve and verify the version
-  let resolved: Awaited<
-    ReturnType<typeof storage.resolveProviderBundleAtVersion>
-  >;
-  try {
-    resolved = await storage.resolveProviderBundleAtVersion(
-      bucket,
-      slug,
-      pointer,
-    );
-  } catch {
-    return null;
-  }
-
-  // Parse provider.yaml to get proxies
-  const providerText = new TextDecoder().decode(resolved.providerBytes);
-  const parsed = parseAndValidateProvider(providerText);
+  const verified = await readVerifiedProvider(bucket, meta);
+  const parsed = parseAndValidateProvider(new TextDecoder().decode(verified));
   if (!parsed.valid || !parsed.proxies) return null;
 
   return {
@@ -435,58 +357,15 @@ async function resolveInternalDependency(
     uid: pointer.uid,
     versionId: pointer.versionId,
     proxies: parsed.proxies,
-    providerSha256: resolved.meta.artifacts.provider.sha256,
-    profileSha256: resolved.meta.artifacts.profile.sha256,
+    providerSha256: meta.artifacts.provider.sha256,
+    profileSha256: meta.artifacts.profile.sha256,
   };
-}
-
-/**
- * Build the materialized proxy list that provider.yaml should serve.
- *
- * A full-config subscription keeps its native `proxy-providers`, so its inline
- * `proxies` are typically hand-written placeholders (for example the three
- * `DIRECT` variants used by a "直连" group) rather than connectable nodes. A
- * Provider URL is expected to serve real nodes, so we materialize the effective
- * node set instead: inline nodes first, then the resolved nodes of every
- * internal dependency (already exclude-filtered).
- *
- * `direct` entries are dropped because they are not connectable proxies, and
- * duplicate names are dropped because mihomo rejects a Provider holding two
- * proxies with the same name.
- */
-export function materializeProviderProxies(
-  inlineProxies: ProxyNode[],
-  dependencyProxies: ProxyNode[],
-): { proxies: ProxyNode[]; droppedDirect: number; droppedDuplicate: number } {
-  const seen = new Set<string>();
-  const proxies: ProxyNode[] = [];
-  let droppedDirect = 0;
-  let droppedDuplicate = 0;
-
-  for (const node of [...inlineProxies, ...dependencyProxies]) {
-    if (String(node.type) === "direct") {
-      droppedDirect += 1;
-      continue;
-    }
-    const name = String(node.name);
-    if (seen.has(name)) {
-      droppedDuplicate += 1;
-      continue;
-    }
-    seen.add(name);
-    proxies.push(node);
-  }
-
-  return { proxies, droppedDirect, droppedDuplicate };
 }
 
 async function computeNodeStats(
   bucket: R2Bucket,
   inlineProxies: ProxyNode[],
-  proxyProviders: Record<string, ProxyProviderEntry> | undefined,
-  publicBaseUrl: string,
-  downloadToken: string,
-  mainRefs?: InternalProviderRef[],
+  internalRefs: MainDependency[],
 ): Promise<{
   nodeStats: NodeStats;
   internalDependencies: InternalDependencyInfo[];
@@ -498,13 +377,6 @@ async function computeNodeStats(
   materializedProxies: ProxyNode[] | null;
 }> {
   const inline = inlineProxies.length;
-  const internalRefs = mainRefs ?? [
-    ...identifyInternalProviders(
-      proxyProviders,
-      publicBaseUrl,
-      downloadToken,
-    ).values(),
-  ];
 
   if (internalRefs.length === 0) {
     // Either a plain provider list, or every `proxy-providers` entry points
@@ -527,49 +399,43 @@ async function computeNodeStats(
   let excluded = 0;
   const dependencies: InternalDependencyInfo[] = [];
   const dependencyProxies: ProxyNode[] = [];
-  // Keep first occurrence and output order, with at most two bundles in flight.
-  const refs = internalRefs;
-  const seen = new Set<string>();
-  const unique = refs.filter((ref) => {
-    if (seen.has(ref.slug)) return false;
-    seen.add(ref.slug);
-    return true;
-  });
-  for (let i = 0; i < unique.length; i += 2) {
-    const batch = unique.slice(i, i + 2);
-    const bundles = await Promise.all(
-      batch.map((ref) => resolveInternalDependency(bucket, ref.slug)),
-    );
-    for (const [index, ref] of batch.entries()) {
-      const resolved = bundles[index];
-      if (!resolved) {
-        throw new Error(
-          `内部依赖 Provider ${ref.slug} 缺失或损坏，无法完成更新`,
-        );
-      }
-
-      const {
-        total,
-        excluded: excl,
-        effective,
-      } = applyExcludeFilter(resolved.proxies, ref.excludeFilter);
-
-      dependencyRaw += total;
-      excluded += excl;
-      dependencyProxies.push(...effective);
-
-      dependencies.push({
-        slug: ref.slug,
-        subscriptionId: resolved.subscriptionId,
-        uid: resolved.uid,
-        versionId: resolved.versionId,
-        nodeCount: total,
-        excludedCount: excl,
-        effectiveCount: effective.length,
-        providerSha256: resolved.providerSha256,
-        profileSha256: resolved.profileSha256,
-      });
+  // Projection preserves first occurrence and document order.
+  const bundles = await storage.mapWithConcurrency(
+    internalRefs,
+    4,
+    async (ref) =>
+      resolveInternalDependency(bucket, ref.slug).catch(() => null),
+  );
+  for (const [index, ref] of internalRefs.entries()) {
+    const resolved = bundles[index];
+    if (!resolved) {
+      throw new Error(`内部依赖 Provider ${ref.slug} 缺失或损坏，无法完成更新`);
     }
+
+    const total = resolved.proxies.length;
+    const effective = sourcedProxies(
+      ref.slug,
+      resolved.uid,
+      resolved.proxies,
+      ref.excludeFilter,
+    ).map((n) => n.proxy);
+    const excl = total - effective.length;
+
+    dependencyRaw += total;
+    excluded += excl;
+    dependencyProxies.push(...effective);
+
+    dependencies.push({
+      slug: ref.slug,
+      subscriptionId: resolved.subscriptionId,
+      uid: resolved.uid,
+      versionId: resolved.versionId,
+      nodeCount: total,
+      excludedCount: excl,
+      effectiveCount: effective.length,
+      providerSha256: resolved.providerSha256,
+      profileSha256: resolved.profileSha256,
+    });
   }
   const effective = inline + dependencyRaw - excluded;
 
@@ -690,9 +556,13 @@ async function acquireUpstream(
       const relayResult = await traceFetch(trace, "relay", () =>
         fetchWithPrivateRelay(env, sourceUrl, config, userAgent),
       );
-      await fetched.response.body?.cancel?.();
-      fetched = relayResult;
-      fetchMethod = "relay";
+      if (relayResult.response.ok) {
+        await fetched.response.body?.cancel?.();
+        fetched = relayResult;
+        fetchMethod = "relay";
+      } else {
+        await relayResult.response.body?.cancel();
+      }
     } catch (error) {
       console.warn("provider-fetch:relay-failed", {
         slug,
@@ -838,9 +708,6 @@ export async function updateProvider(
       if (!validation.valid || !validation.proxies)
         throw new Error(validation.error || "验证失败");
 
-      const publicBaseUrl = (env.PUBLIC_BASE_URL || "").replace(/\/+$/, "");
-      const downloadToken = env.DOWNLOAD_TOKEN || "";
-
       // 4. Resolve internal dependencies so provider.yaml can be materialized
       next("dependencies");
       // Expand only the source's own nodes. A main alias must never override a
@@ -857,12 +724,9 @@ export async function updateProvider(
         await computeNodeStats(
           bucket,
           inline,
-          validation.proxyProviders,
-          publicBaseUrl,
-          downloadToken,
           slug === "main"
             ? extractMainProjection(validation, env).dependencies
-            : undefined,
+            : dependenciesOf(validation.proxyProviders, env),
         );
 
       trace.inline = nodeStats.inline;
@@ -1004,7 +868,7 @@ export async function updateProvider(
     next("sync");
     const { mainConfigSync, shadowrocketSync } = await syncAfterPublish(
       env,
-      { pointer: published.latest, meta: published.meta },
+      { pointer: published.latest, meta: published.meta, rawText },
       requestId,
       slug === "imm"
         ? {
