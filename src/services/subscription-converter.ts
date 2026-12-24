@@ -404,7 +404,7 @@ function parseUrlNode(raw: string): ProxyNode {
   const username = decodeComponent(url.username);
   const password = decodeComponent(url.password);
 
-  if (type === "vless" || type === "vmess") {
+  if (type === "vless") {
     if (!username) throw new Error(`${type.toUpperCase()} URI 缺少 UUID`);
     node.uuid = username;
     if (url.searchParams.get("flow")) node.flow = url.searchParams.get("flow")!;

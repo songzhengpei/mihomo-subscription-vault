@@ -555,25 +555,15 @@ reveal 只读 **1 次**密文。
 
 ### 8.2 证据：导出链路根本不枚举 `llm/`
 
-全仓库只有 4 处 `bucket.list()` 调用，**全部使用字面前缀，不存在 bucket 级全量枚举**：
-
-| 位置 | 前缀 | 用途 |
-| --- | --- | --- |
-| `src/services/storage.ts:636` | `providers/` | `listSlugs()`，订阅枚举 |
-| `src/services/storage.ts:869` | `providers/{slug}/versions/` | 版本历史 |
-| `src/services/storage.ts:1125` | `providers/{slug}/staging/` | 暂存区 |
-| `src/services/main-config-storage.ts:893` | `main-config/versions/` | 主配置版本 |
-
-统一母包导出的数据来源是 `src/services/unified-export.ts:276` 的
-`await storage.listSlugs(bucket)`，即上表第一行的 `providers/` 前缀。
-
-而 `buildUnifiedExport` 的全部三个消费者，都继承这一排除结果：
+全量导出通过 [listSlugs](../src/services/storage.ts) 枚举 `providers/` 下的订阅。
+单项导出按 slug 读取指定订阅。两者都通过[统一导出服务](../src/services/unified-export.ts)
+解析版本与依赖，范围不含 `llm/` 和 `config/webdav.json`。这适用于以下三个入口。
 
 | 消费者 | 位置 | 影响 |
 | --- | --- | --- |
-| WebDAV 推送 | `src/routes/api.ts:254` | **凭据不会上传到第三方云盘** |
-| 母包导出 API | `src/routes/api.ts:703` | 导出的 ZIP 不含凭据 |
-| 客户端配置下载 | `src/routes/config.ts:224` | 分发给客户端的包里不含凭据 |
+| WebDAV 推送 | `src/routes/api.ts` | 云盘备份不含大模型 API 密钥 |
+| 母包导出 API | `src/routes/api.ts` | 导出的 ZIP 不含大模型 API 密钥 |
+| 客户端配置下载 | `src/routes/config.ts` | 分发给客户端的包里不含大模型 API 密钥 |
 
 其中 WebDAV 这一条尤其重要：母包会被推送到坚果云之类的第三方云盘，
 凭据默认不进入该路径，等于**默认不会上云**。

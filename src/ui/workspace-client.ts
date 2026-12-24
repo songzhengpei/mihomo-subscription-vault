@@ -40,6 +40,7 @@ function goTab(name, push = true) {
     .forEach((el) => el.classList.toggle('active', el.id === 'tab-' + name));
   document.title = pages[name] + ' · ' + appName;
   byId('page-title').textContent = pages[name];
+  byId('update-all').hidden = name !== 'list';
   byId('add-provider').hidden = name !== 'list';
   byId('llm-add-trigger').hidden = name !== 'llm';
   byId('llm-add-trigger').disabled = !llmStoreAvailable;
@@ -358,7 +359,7 @@ function nodeCell(p, busy) {
     }
   }
   return '<td class="node-cell" title="' + esc(details.join(' · ')) + '"><span>' +
-    esc(p.nodeCount ?? '—') + '<span class="brief"> 节点</span></span>' + badge + '</td>';
+    esc(d?.providerNodeCount ?? p.nodeCount ?? '—') + '<span class="brief"> 节点</span></span>' + badge + '</td>';
 }
 function renderSubscriptionRows() {
   closeMenu();
@@ -791,7 +792,7 @@ function setRowBusy(slug, busy) {
 async function runUpdate(prefix, slug, name, url, userAgent, fetchMode, dnsMode) {
   if (pending.has(slug)) return showToast('此订阅正在更新，请稍候');
   const isAdd = prefix === 'update',
-    isQuick = prefix === 'quick';
+    isQuick = prefix === 'quick' || prefix === 'batch';
   const status = byId(prefix + '-status'),
     button = byId(prefix + '-save');
   const generation = sessionGeneration;
@@ -806,22 +807,22 @@ async function runUpdate(prefix, slug, name, url, userAgent, fetchMode, dnsMode)
     !(await ask('标识已存在', '将更新同一条订阅并继续沿用已有固定链接。是否继续？', '继续更新'))
   )
     return;
-  if (current && !current()) return;
+  if (!loggedIn || generation !== sessionGeneration || pending.has(slug) || (current && !current())) return;
   pending.add(slug);
-  const id = startUpdate(slug, name);
+  const id = startUpdate(slug, name, fetchMode);
   if (button) button.disabled = true;
   if (status) showStatus(status, true, '正在获取并校验订阅，请稍候…');
   setRowBusy(slug, true);
   try {
     const res = await publishSubscription(prefix, slug, name, url, userAgent, fetchMode, dnsMode);
     if (!loggedIn || generation !== sessionGeneration) return;
-    finishUpdate(id, res);
+    const outcome = finishUpdate(id, res);
     if (!res.ok || !res.data) {
       if (status && current?.())
         showStatus(status, false, res.error?.code === 'UPDATE_FAILED'
           ? updateFailure(res.error.message) || '请检查历史版本后重试'
           : activityText(res.error?.message || '更新失败，请检查来源后重试'));
-      return;
+      return outcome;
     }
     if (current?.()) {
       if (isAdd) closeAdd();
@@ -840,27 +841,81 @@ async function runUpdate(prefix, slug, name, url, userAgent, fetchMode, dnsMode)
         ? {}
         : { sourceUrl: url, userAgent, fetchMode }),
     });
-    loadProviders({ silent: true });
-    if (currentTab === 'history') loadHistory({ silent: true });
+    if (prefix !== 'batch') {
+      loadProviders({ silent: true });
+      if (currentTab === 'history') loadHistory({ silent: true });
+    }
+    return outcome;
   } finally {
-    if (button) button.disabled = false;
     if (loggedIn && generation === sessionGeneration) {
+      if (button) button.disabled = false;
       pending.delete(slug);
       setRowBusy(slug, false);
     }
   }
 }
-async function quickUpdate(slug) {
+async function quickUpdate(slug, batch = false) {
   const p = cachedProviders.find((p) => p.slug === slug);
+  if (batch && !canBatchUpdate(p)) return 'skipped';
   if (!p || !p.sourceUrl) return openEditModal(slug);
   return runUpdate(
-    'quick',
+    batch ? 'batch' : 'quick',
     slug,
     p.name || slug,
     p.sourceUrl,
     p.userAgent || USER_AGENT_OPTIONS[0],
     p.fetchMode || 'auto'
   );
+}
+let updatingAll = false;
+function canBatchUpdate(p) {
+  return p?.slug !== 'main' && p?.sourceUrl?.trim() && p.fetchMode !== 'upload' && !pending.has(p.slug);
+}
+async function updateAll() {
+  if (!loggedIn || updatingAll || !providersLoaded) return;
+  // Only hold identifiers. Each job uses the current source and pending state.
+  const queue = cachedProviders.filter(canBatchUpdate).map(p => p.slug);
+  const status = byId('update-all-status');
+  if (!queue.length) {
+    status.textContent = '没有可更新的在线订阅，已跳过 main、上传型和更新中的订阅。';
+    return;
+  }
+  const generation = sessionGeneration;
+  const active = () => loggedIn && generation === sessionGeneration;
+  const counts = {success: 0, partial: 0, failure: 0, skipped: cachedProviders.length - queue.length};
+  let next = 0, done = 0;
+  const progress = () => { status.textContent = '正在更新在线订阅 · ' + done + ' / ' + queue.length; };
+  async function worker() {
+    while (active() && next < queue.length) {
+      const slug = queue[next++];
+      const result = await quickUpdate(slug, true).catch(() => 'failure');
+      if (!active()) return;
+      counts[result || 'failure']++;
+      done++;
+      progress();
+    }
+  }
+  updatingAll = true;
+  byId('update-all').disabled = true;
+  progress();
+  try {
+    await Promise.all([worker(), worker()]);
+    if (!active()) return;
+    const summary = '更新结束 · 成功 ' + counts.success + ' · 部分成功 ' + counts.partial +
+      ' · 失败 ' + counts.failure + ' · 跳过 ' + counts.skipped;
+    status.textContent = summary;
+    if (currentTab !== 'list') showToast(summary, counts.failure || counts.partial ? 'warn' : 'ok');
+    // Reconcile the cascaded main and all changed sources in one request.
+    if (counts.success || counts.partial) {
+      loadProviders({ silent: true });
+      if (currentTab === 'history') loadHistory({ silent: true });
+    }
+  } finally {
+    if (active()) {
+      updatingAll = false;
+      byId('update-all').disabled = false;
+    }
+  }
 }
 function saveEdit() {
   return submitProvider('edit', editingSlug);
@@ -894,6 +949,7 @@ function swapTheme() {
     ? root.dataset.theme === 'dark'
     : matchMedia('(prefers-color-scheme:dark)').matches;
   root.dataset.theme = dark ? 'light' : 'dark';
+  try { localStorage.setItem('msv-theme', root.dataset.theme); } catch {}
 }
 let searching = false;
 async function openFind() {

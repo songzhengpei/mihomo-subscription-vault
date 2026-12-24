@@ -1,4 +1,4 @@
-import { appName, favicon } from "./identity.ts";
+import { appName, favicon, themeInit } from "./identity.ts";
 import { iconSprite, svg } from "./icons.ts";
 import { sortingScript } from "./sorting.ts";
 import { loginForm, loginScript, loginStyles } from "./login.ts";
@@ -21,6 +21,7 @@ export function getAdminHtml(): string {
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
   <title>${appName}</title>
+  ${themeInit}
   ${favicon}
   <style>${styles}${loginStyles}</style>
 </head>
@@ -98,7 +99,7 @@ export function getAdminHtml(): string {
   ${utilityDialogs}
   <!-- Edit subscription modal -->
   <div id="edit-modal" class="modal-overlay">
-    <div class="modal">
+    <form id="edit-form" class="modal" onsubmit="event.preventDefault();saveEdit()">
       ${sheetHeading("编辑订阅", "folder")}
       <div class="sheet-body">
         <div class="form-group">
@@ -137,10 +138,10 @@ export function getAdminHtml(): string {
         <div id="edit-status" class="status-msg" role="status"></div>
       </div>
       <div class="modal-actions">
-        <button class="btn btn-outline" onclick="closeEditModal()">取消</button>
-        <button class="btn btn-primary" id="edit-save" onclick="saveEdit()">保存并更新</button>
+        <button type="button" class="btn btn-outline" onclick="closeEditModal()">取消</button>
+        <button type="submit" class="btn btn-primary" id="edit-save">保存并更新</button>
       </div>
-    </div>
+    </form>
   </div>
 
   <div id="shadowrocket-qr" class="modal-overlay">
@@ -210,7 +211,7 @@ export function getAdminHtml(): string {
 
   <!-- LLM credential modal -->
   <div id="llm-modal" class="modal-overlay">
-    <div class="modal">
+    <form id="llm-edit-form" class="modal" onsubmit="event.preventDefault();saveLlmEdit()">
       ${sheetHeading("编辑大模型密钥", "key")}
       <div class="sheet-body">
         <div class="form-group">
@@ -223,15 +224,15 @@ export function getAdminHtml(): string {
         </div>
         <div class="form-group">
           <label for="llm-api-key">API 密钥</label>
-          <input id="llm-api-key" type="password" autocomplete="off" placeholder="留空表示不修改">
+          <input id="llm-api-key" type="password" minlength="8" maxlength="512" autocomplete="off" placeholder="留空表示不修改">
         </div>
         <div id="llm-modal-status" class="status-msg" role="status"></div>
       </div>
       <div class="modal-actions">
-        <button class="btn btn-outline" onclick="closeLlmModal()">取消</button>
-        <button class="btn btn-primary" id="llm-edit-save" onclick="saveLlmEdit()">保存并更新</button>
+        <button type="button" class="btn btn-outline" onclick="closeLlmModal()">取消</button>
+        <button type="submit" class="btn btn-primary" id="llm-edit-save">保存并更新</button>
       </div>
-    </div>
+    </form>
   </div>
 
 
@@ -248,6 +249,10 @@ export function getAdminHtml(): string {
 
     function showAuthScreen() {
       loggedIn=false;sessionGeneration++;pending.clear();
+      updatingAll=false;
+      byId('update-all').disabled=true;
+      byId('update-all-status').textContent='';
+      byId('edit-save').disabled=byId('update-save').disabled=false;
       sessionRequests.abort();
       sessionRequests=new AbortController();
       cancelProviderDrag();
@@ -415,6 +420,7 @@ export function getAdminHtml(): string {
         return;
       }
       providersLoaded = true;
+      if (!updatingAll) byId('update-all').disabled=false;
       renderProviders(res.data || []);
     }
 

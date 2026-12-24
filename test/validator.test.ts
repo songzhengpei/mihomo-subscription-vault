@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   parseAndValidateProvider,
-  isBase64Content,
+  validateMainConfigYaml,
   generateProfileYaml,
 } from "../src/services/validator.ts";
 
@@ -605,19 +605,17 @@ script-providers:
     });
   });
 
-  describe("isBase64Content", () => {
-    it("detects single-line Base64", () => {
-      const long = "A".repeat(200);
-      expect(isBase64Content(long)).toBe(true);
+  describe("validateMainConfigYaml", () => {
+    it("accepts a managed mapping", () => {
+      expect(() =>
+        validateMainConfigYaml("rules: [MATCH,DIRECT]\n"),
+      ).not.toThrow();
     });
-
-    it("rejects multi-line content", () => {
-      const multi = "line1\nline2\nline3";
-      expect(isBase64Content(multi)).toBe(false);
-    });
-
-    it("rejects short content", () => {
-      expect(isBase64Content("abc")).toBe(false);
-    });
+    it.each(["", "# comment", "null", "scalar", "- item", "broken: ["])(
+      "rejects a malformed or non-mapping root %j",
+      (content) => {
+        expect(() => validateMainConfigYaml(content)).toThrow(/YAML/);
+      },
+    );
   });
 });

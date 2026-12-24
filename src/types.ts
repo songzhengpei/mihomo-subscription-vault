@@ -13,7 +13,6 @@ export interface Env {
   MAX_SOURCE_BYTES?: string;
   MAX_REDIRECTS?: string;
   FETCH_TIMEOUT_MS?: string;
-  MAX_MAIN_CONFIG_BYTES?: string;
   PUBLIC_BASE_URL?: string;
   TRUSTED_PUBLIC_ORIGINS?: string;
 }
@@ -48,13 +47,6 @@ export interface LatestJson {
 export interface ProxyNode {
   name: string;
   type: string;
-  [key: string]: unknown;
-}
-
-export interface ClashConfig {
-  proxies?: ProxyNode[];
-  "proxy-groups"?: unknown[];
-  rules?: unknown[];
   [key: string]: unknown;
 }
 
@@ -127,12 +119,6 @@ export interface ProviderDeliveryStatus {
   updatedAt?: string;
 }
 
-export interface ProviderOrderDocument {
-  schemaVersion: 1;
-  slugs: string[];
-  updatedAt: string;
-}
-
 export interface HistoryItem {
   versionId: string;
   createdAt: string;
@@ -141,14 +127,6 @@ export interface HistoryItem {
   contentLength: number;
   sourceHost: string;
   isCurrent: boolean;
-}
-
-export interface BackupManifest {
-  format: string;
-  version: number;
-  exportedAt: string;
-  providers: string[];
-  truncatedFiles?: string[];
 }
 
 export interface StagingItem {
@@ -208,15 +186,6 @@ export interface ProxyProviderEntry {
   type: string;
   url?: string;
   "exclude-filter"?: string[];
-  [key: string]: unknown;
-}
-
-// Raw proxy-provider as parsed from YAML (before normalization)
-export interface RawProxyProviderEntry {
-  name?: string;
-  type?: string;
-  url?: string;
-  "exclude-filter"?: string | string[];
   [key: string]: unknown;
 }
 
@@ -386,104 +355,6 @@ export type VersionPublishErrorCode =
   | "STORED_VERSION_CORRUPTED"
   | "PROVIDER_IDENTITY_CONFLICT";
 
-// --- Main Config Types (Phase 3) ---
-
-export interface MainConfigIdentity {
-  schemaVersion: 1;
-  configId: string;
-  createdAt: string;
-}
-
-export interface MainConfigArtifact {
-  key: string;
-  sha256: string;
-  contentLength: number;
-}
-
-export interface MainConfigVersionMeta {
-  schemaVersion: 1;
-  configId: string;
-  versionId: string;
-  createdAt: string;
-  name: string;
-  source: "manual";
-  artifact: MainConfigArtifact;
-}
-
-export interface MainConfigLatestPointer {
-  schemaVersion: 1;
-  configId: string;
-  versionId: string;
-  status: "active" | "disabled";
-  publishedAt: string;
-  metaKey: string;
-  metaSha256: string;
-  disabledAt?: string;
-}
-
-export interface PublishMainConfigInput {
-  name: string;
-  yaml: string;
-  /**
-   * null = operation start must have no latest.json (first creation).
-   * string = operation start latest.json ETag must exactly match.
-   * undefined = no precondition check (internal use only).
-   */
-  expectedLatest?: string | null;
-}
-
-export interface MainConfigDependencies {
-  now(): Date;
-  generateConfigId(): string;
-  generateVersionId(contentSha256: string): string | Promise<string>;
-}
-
-export interface MainConfigVersionListItem {
-  versionId: string;
-  name: string;
-  createdAt: string;
-  sha256: string;
-  contentLength: number;
-  isCurrent: boolean;
-}
-
-export interface MainConfigCurrentView {
-  configId: string;
-  status: "active" | "disabled";
-  versionId: string;
-  name: string;
-  yaml: string;
-  sha256: string;
-  contentLength: number;
-  createdAt: string;
-  publishedAt: string;
-  disabledAt: string | null;
-}
-
-export interface MainConfigVersionView {
-  configId: string;
-  versionId: string;
-  name: string;
-  yaml: string;
-  sha256: string;
-  contentLength: number;
-  createdAt: string;
-  isCurrent: boolean;
-}
-
-export type MainConfigErrorCode =
-  | "INVALID_MAIN_CONFIG"
-  | "MAIN_CONFIG_TOO_LARGE"
-  | "MAIN_CONFIG_NOT_FOUND"
-  | "MAIN_CONFIG_VERSION_NOT_FOUND"
-  | "MAIN_CONFIG_PRECONDITION_REQUIRED"
-  | "MAIN_CONFIG_CONFLICT"
-  | "MAIN_CONFIG_OBJECT_CONFLICT"
-  | "INVALID_MAIN_CONFIG_IDENTITY"
-  | "INVALID_MAIN_CONFIG_POINTER"
-  | "MAIN_CONFIG_IDENTITY_CONFLICT"
-  | "MAIN_CONFIG_CORRUPTED";
-
 // --- Public Download Route Types (Phase 4) ---
 
 export type PublicProviderErrorCode =
@@ -502,23 +373,6 @@ export interface ResolvedProfileMetadata {
   size: number;
   meta: ProviderVersionMeta;
   pointer: LatestVersionPointer;
-  sha256: string;
-  contentLength: number;
-}
-
-export interface ResolvedMainConfigBytes {
-  bytes: ArrayBuffer;
-  pointer: MainConfigLatestPointer;
-  meta: MainConfigVersionMeta;
-  sha256: string;
-  contentLength: number;
-}
-
-export interface ResolvedMainConfigMetadata {
-  exists: boolean;
-  size: number;
-  pointer: MainConfigLatestPointer;
-  meta: MainConfigVersionMeta;
   sha256: string;
   contentLength: number;
 }

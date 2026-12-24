@@ -5,6 +5,46 @@ import { workspaceScript } from "../src/ui/workspace-client.ts";
 import { sortingScript } from "../src/ui/sorting.ts";
 
 describe("admin unified import UI", () => {
+  it("applies a saved palette before painting and tolerates blocked storage", () => {
+    const doc = { documentElement: { dataset: { theme: "" } } };
+    const root = doc.documentElement.dataset;
+    const storage = { getItem: vi.fn(), setItem: vi.fn() };
+    for (const html of [getAdminHtml(), getLoginHtml()]) {
+      const head = html.split("</head>")[0]!;
+      const script = head
+        .split("<style>")[0]!
+        .match(/<script data-theme-init>(.*?)<\/script>/)![1]!;
+      const init = new Function("document", "localStorage", script);
+      root.theme = "";
+      storage.getItem.mockReturnValueOnce("unexpected");
+      init(doc, storage);
+      expect(root.theme).toBe("");
+      storage.getItem.mockReturnValueOnce("dark");
+      init(doc, storage);
+      expect(root.theme).toBe("dark");
+      storage.getItem.mockImplementationOnce(() => {
+        throw Error("denied");
+      });
+      expect(() => init(doc, storage)).not.toThrow();
+    }
+    const swap = new Function(
+      "document",
+      "localStorage",
+      workspaceScript.slice(
+        workspaceScript.indexOf("function swapTheme()"),
+        workspaceScript.indexOf("let searching"),
+      ) + "swapTheme();",
+    );
+    swap(doc, storage);
+    expect(root.theme).toBe("light");
+    expect(storage.setItem).toHaveBeenCalledWith("msv-theme", "light");
+    storage.setItem.mockImplementationOnce(() => {
+      throw Error("denied");
+    });
+    swap(doc, storage);
+    expect(root.theme).toBe("dark");
+  });
+
   it("emits syntactically valid inline JavaScript", () => {
     const html = getAdminHtml();
     const start = html.indexOf("<script>") + "<script>".length;
@@ -349,6 +389,10 @@ describe("admin unified import UI", () => {
     expect(render({ providerNodeCount: 201, exportedCount: 201 })).toContain(
       ">SR 201</span>",
     );
+    expect(render({ providerNodeCount: 201 })).toContain(">201<");
+    expect(render({ providerNodeCount: 0 })).toContain(">0<");
+    expect(render({ providerNodeCount: null })).toContain(">194<");
+    expect(cell({ nodeCount: 0, delivery: healthy })).toContain(">194<");
   });
 
   it("copies the selected feed and downloads the original full configuration", async () => {
@@ -818,7 +862,10 @@ describe("admin LLM credential UI", () => {
     expect(html).toContain("'/api/llm/keys'");
     expect(html).toContain("navigator.clipboard");
     expect(html).toContain("ask('确认删除','删除密钥“'");
-    expect(html).not.toContain("localStorage");
+    expect(html.match(/localStorage[^;]*?(?:;|$)/g)).toEqual([
+      "localStorage.getItem('msv-theme');",
+      "localStorage.setItem('msv-theme', root.dataset.theme);",
+    ]);
     expect(html).not.toContain("Authorization");
     expect(html).not.toContain("sessionStorage");
     expect(html).not.toContain("ADMIN_TOKEN");
@@ -947,7 +994,11 @@ describe("admin LLM credential UI", () => {
       "pending.delete(",
     ])
       expect(update).toContain(action);
-    expect(html).toMatch(/runUpdate\(\s*'quick',\s*slug/);
+    expect(html).toMatch(/runUpdate\(\s*batch \? 'batch' : 'quick',\s*slug/);
+    expect(html).toContain(
+      'id="update-all" class="btn btn-outline" onclick="updateAll()"',
+    );
+    expect(html).toContain("byId('update-all').hidden = name !== 'list'");
     expect(html).toMatch(/submitProvider\('edit',/);
     expect(html).toMatch(/submitProvider\('update',/);
     expect(html).toContain("application/octet-stream");

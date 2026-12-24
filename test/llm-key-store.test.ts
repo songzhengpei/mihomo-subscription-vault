@@ -4,7 +4,6 @@ import {
   deleteLlmKey,
   getLlmKey,
   listLlmKeys,
-  listLlmSlugs,
   llmMetaKey,
   llmSecretKey,
   normalizeLlmKeyCreate,
@@ -458,7 +457,9 @@ describe("llm-key-store: listing and isolation", () => {
     mock.store.set("providers/airport-a/latest.json", "{}");
     mock.store.set("providers/airport-a/versions/v1/meta.json", "{}");
 
-    expect(await listLlmSlugs(bucket)).toEqual(["deepseek-main"]);
+    expect((await listLlmKeys(bucket)).map((entry) => entry.slug)).toEqual([
+      "deepseek-main",
+    ]);
     // The subscription listing keeps ignoring llm/ entirely.
     expect(await storage.listSlugs(bucket)).toEqual(["airport-a"]);
   });

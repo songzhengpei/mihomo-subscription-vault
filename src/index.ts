@@ -4,7 +4,7 @@ import { handleProvider } from "./routes/provider.ts";
 import { handleShadowrocket } from "./routes/shadowrocket.ts";
 import { mark } from "./ui/identity.ts";
 import { handleAdmin } from "./routes/admin.ts";
-import { handleConfig, handleMainConfig } from "./routes/config.ts";
+import { handleConfig } from "./routes/config.ts";
 import {
   handleAdminAuthRoute,
   hasValidAdminSession,
@@ -92,12 +92,6 @@ export default {
       const configMatch = path.match(/^\/config\/([^/]+)\/([^/]+)$/);
       if (configMatch) {
         return handleConfig(request, env, configMatch[1]!);
-      }
-
-      // Main config download: /main-config/:token (path match before method check)
-      const mainConfigMatch = path.match(/^\/main-config\/([^/]+)$/);
-      if (mainConfigMatch) {
-        return handleMainConfig(request, env);
       }
 
       // API routes

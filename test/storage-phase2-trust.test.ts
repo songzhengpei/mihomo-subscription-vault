@@ -8,7 +8,6 @@ import {
   getVersionJsonForExport,
   getLatestJsonForExport,
   rollbackLatest,
-  VersionPublishError,
 } from "../src/services/storage.ts";
 import type { PublishVersionInput, PublishDependencies } from "../src/types.ts";
 
@@ -154,14 +153,6 @@ function fixedDeps(
     now: () => new Date("2026-01-01T00:00:00.000Z"),
     generateVersionId: () => versionId,
   };
-}
-
-async function sha256(content: string): Promise<string> {
-  const data = new TextEncoder().encode(content);
-  const hash = await crypto.subtle.digest("SHA-256", data);
-  return Array.from(new Uint8Array(hash))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
 }
 
 // ---------------------------------------------------------------------------

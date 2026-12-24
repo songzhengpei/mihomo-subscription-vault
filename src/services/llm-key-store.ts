@@ -24,7 +24,6 @@ import { validateSlug } from "../security/ssrf.ts";
 export const LLM_PREFIX = "llm/";
 
 const NAME_MAX = 64;
-const PROVIDER_MAX = 32;
 const PROVIDER_RE = /^[a-z0-9._-]{1,32}$/;
 const BASE_URL_MAX = 512;
 const NOTES_MAX = 2000;
@@ -339,10 +338,6 @@ async function listLlmObjects(
     cursor = result.truncated ? result.cursor : undefined;
   } while (cursor);
   return { slugs: [...slugs].sort(), keys };
-}
-
-export async function listLlmSlugs(bucket: R2Bucket): Promise<string[]> {
-  return (await listLlmObjects(bucket)).slugs;
 }
 
 // ---------------------------------------------------------------------------

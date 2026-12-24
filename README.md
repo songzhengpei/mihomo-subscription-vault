@@ -20,6 +20,7 @@
 | 你想做的事 | 在统一订阅中心怎么做 |
 | --- | --- |
 | 手机、电脑和路由器共用一份订阅 | 给各设备选择对应的固定链接，在后台集中更新 |
+| 一次刷新多个在线订阅 | 点「全部更新」，查看进度和结果汇总。文件订阅、正在更新的条目和 `main` 会跳过 |
 | 在 iPhone 上用小火箭 | 点「复制链接 → 扫码导入 → Shadowrocket」，用小火箭扫描本地生成的二维码 |
 | 已经写好了分流规则，只想替换节点 | 复制 Provider 节点链接，接入现有 Mihomo 配置 |
 | 官网需要登录后才能下载 | 上传原始文件，以后用「上传更新」替换内容 |
@@ -38,13 +39,13 @@ npm ci
 node scripts/preview-ui.mjs --html-only
 ```
 
-用浏览器打开 `preview/admin-preview.html`。点「主配置」的「更新」看成功结果，再更新「香港专线」体验失败提示。演示只使用示例数据，刷新即重置。请勿输入真实凭据。
+用浏览器打开 `preview/admin-preview.html`。点「全部更新」查看汇总，再到「更新记录」查看各条订阅的获取方式和结果。演示只使用示例数据，刷新后订阅数据重置。请勿输入真实凭据。
 
 ## 部署自己的实例
 
 1. 用密码管理器生成并保存一串随机字母和数字（至少 32 位），作为主密钥 `INSTANCE_SECRET`。也可以用[本地命令生成](docs/deployment.md#准备主密钥)。已有实例请走[升级流程](docs/deployment.md#升级已有实例)。
 2. [点击部署到 Cloudflare](https://deploy.workers.cloudflare.com/?url=https://github.com/songzhengpei/mihomo-subscription-vault)，选择自己的账号，按提示授权代码仓库，配置 R2、浏览器绑定和 `INSTANCE_SECRET`。
-3. 打开部署得到的地址，在 `/setup` 输入同一个主密钥，创建管理员。保存仅显示一次的管理员 API Token 和下载 Token。
+3. 打开部署得到的地址，在 `/setup` 输入同一个主密钥，创建管理员。用复制按钮分别保存仅显示一次的管理员 API Token 和下载 Token。
 4. 登录 `/admin`，点「添加订阅」。例如名称填「家庭网络」，固定标识填 `home`，粘贴自己的订阅地址，点「测试并添加」。
 5. 看到节点数后，点「复制链接」，按下表选择。示例中的 `home` 是固定标识，`<token>` 是下载 Token 的占位符。
 
@@ -54,11 +55,11 @@ node scripts/preview-ui.mjs --html-only
 | Provider 节点链接 | `/provider/home/<token>` | 在已有配置中引用节点。参见 [Mihomo 示例](docs/usage.md#mihomo-配置示例) |
 | Shadowrocket · 小火箭 | `/sr/sub/home/<token>` | 在小火箭中添加 Subscribe 订阅。参见[扫码步骤与协议支持](docs/shadowrocket.md) |
 
-打开「复制链接 → 扫码导入」，选择 Shadowrocket 或 Clash / Mihomo。浏览器在本地生成二维码。若客户端无法识别 `clash://`，请勾选「纯链接二维码」。同一台设备上可直接复制 HTTPS 链接。只想保存 YAML 文件时选「下载完整配置」。
+打开「复制链接 → 扫码导入」，选择 Shadowrocket 或 Clash / Mihomo。浏览器在本地生成二维码。SlClash 2.3.0 起可直接扫码添加。若客户端无法识别 `clash://`，请勾选「纯链接二维码」。同一台设备上可直接复制 HTTPS 链接。只想保存 YAML 文件时选「下载完整配置」。
 
-用 `main` 汇总多个机场时，子订阅更新后会自动重建实时分发内容，保留原来的主配置版本。可在添加或编辑订阅时开启专用 DoH，让 Worker 为小火箭预解析入口 IP，并为 TLS 连接保留握手域名。详见[聚合与解析](docs/usage.md#main-聚合与实时分发)。
+用 `main` 汇总多个机场时，完整配置地址是 `/config/main/<token>`。子订阅更新后会自动重建实时分发内容，保留原来的主配置版本。可在添加或编辑订阅时开启专用 DoH，让 Worker 为小火箭预解析入口 IP，并为 TLS 连接保留握手域名。详见[聚合与解析](docs/usage.md#main-聚合与实时分发)。
 
-> **请保管好固定链接、二维码和主密钥。** 链接和二维码都含下载凭据，请勿公开截图。丢失主密钥会导致加密的实例配置无法解密。订阅 ZIP 不含大模型 API 密钥，迁移整个实例请看[整桶备份与恢复](docs/vault-recovery.md)。
+> **请保管好固定链接、二维码和主密钥。** 链接和二维码都含下载凭据，请勿公开截图。主密钥用于加密实例配置、WebDAV 设置和大模型 API 密钥，丢失后无法解密。订阅 ZIP 不含大模型 API 密钥，迁移整个实例请看[整桶备份与恢复](docs/vault-recovery.md)。
 
 ## 按需深入
 

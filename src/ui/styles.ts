@@ -333,7 +333,13 @@ kbd {
   margin: 46px 0 24px;
 }
 .headline-actions {
-  gap: 24px;
+  gap: 12px;
+}
+#update-all-status:not(:empty) {
+  color: var(--sub);
+  font-size: 14px;
+  margin-bottom: 12px;
+  font-variant-numeric: tabular-nums;
 }
 .icon-btn {
   width: 36px;
@@ -778,6 +784,18 @@ dt {
 .activity-title {
   font-size: 16px;
   font-weight: 600;
+}
+.activity-channel {
+  display: inline-block;
+  margin-inline-start: 8px;
+  padding: 1px 6px;
+  border-radius: var(--radius-badge);
+  color: var(--sub);
+  background: var(--quiet);
+  font-size: 12px;
+  font-weight: 500;
+  vertical-align: middle;
+  white-space: nowrap;
 }
 .activity-meta {
   font-size: 14px;
@@ -1421,14 +1439,16 @@ textarea {
   .headline {
     margin: 26px 0 16px;
     gap: 8px;
+    flex-wrap: wrap;
   }
   h1 {
     font-size: 24px;
     letter-spacing: -0.5px;
   }
   .headline-actions {
-    gap: 15px;
+    gap: 8px;
   }
+  #update-all .icon { display: none; }
   .btn { padding: 7px 13px; }
   .register tbody tr:first-child,
   .lib-head + .lib-row {
@@ -1710,6 +1730,7 @@ textarea {
   .modal-actions { padding-block: 2px; }
 }
 @media (max-width: 365px) {
+  #add-provider .icon { display: none; }
   .register tbody tr { padding-inline: 10px; }
   .row-tools { font-size: 13px; gap: 5px; }
   h1 {

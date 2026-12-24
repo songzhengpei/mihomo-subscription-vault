@@ -87,6 +87,56 @@ describe("first-run setup", () => {
     });
   });
 
+  it("copies each displayed token on demand, showing feedback even without clipboard access", async () => {
+    const response = await handleSetupRoute(
+      new Request("https://vault.example/setup"),
+      makeEnv(new MockR2Bucket(), "s".repeat(32)),
+      "/setup",
+    );
+    const html = await response!.text();
+    const buttons = [...html.matchAll(/data-copy="([^"]+)"/g)].map(
+      ([, copy]) => ({
+        dataset: { copy },
+        disabled: false,
+        textContent: "复制",
+        addEventListener: vi.fn(),
+      }),
+    );
+    expect(buttons.map((button) => button.dataset.copy)).toEqual([
+      "admin-token",
+      "download-token",
+    ]);
+    const writeText = vi.fn();
+    const doc = {
+      getElementById: (id: string) => ({
+        textContent: id + "-value",
+        addEventListener: vi.fn(),
+      }),
+      querySelectorAll: () => buttons,
+    };
+    const script = html.split("<script>")[1]!.split("</script>")[0]!;
+    expect(script).not.toMatch(/localStorage|sessionStorage/);
+    new Function("document", "navigator", "setTimeout", script)(
+      doc,
+      { clipboard: { writeText } },
+      vi.fn(),
+    );
+    expect(writeText).not.toHaveBeenCalled();
+    for (const button of buttons) {
+      const [kind, click] = button.addEventListener.mock.calls[0]!;
+      expect(kind).toBe("click");
+      await click();
+      expect(writeText).toHaveBeenLastCalledWith(
+        button.dataset.copy + "-value",
+      );
+      expect(button.textContent).toBe("已复制");
+      writeText.mockRejectedValueOnce(new Error("not allowed"));
+      await click();
+      expect(button.textContent).toBe("请手动复制");
+      expect(button.disabled).toBe(false);
+    }
+  });
+
   it("limits setup by IP before parsing or verifying the secret", async () => {
     const bucket = new MockR2Bucket();
     const env = makeEnv(bucket, "a".repeat(48));

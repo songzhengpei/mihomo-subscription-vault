@@ -11,6 +11,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-node@v4
         with:
@@ -28,8 +30,20 @@ jobs:
       - name: Test
         run: npm test
 
+      - name: Build offline admin preview
+        run: node scripts/preview-ui.mjs --html-only
+
       - name: Exercise relay recovery with mocked networking and Docker
         run: sh test/relay-watch.sh deploy/relay-watch.sh
 
       - name: Wrangler dry-run
         run: npx wrangler deploy --dry-run --outdir=.wrangler/dist
+
+      - name: Check whitespace in submitted and generated changes
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+            git diff --check "$BASE_SHA" HEAD
+          fi
+          git diff --check

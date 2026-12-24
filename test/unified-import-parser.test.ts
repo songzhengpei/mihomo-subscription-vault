@@ -93,37 +93,6 @@ function envFor(bucket: MockBucket): Env {
   };
 }
 
-async function seedArchiveDependencies(bucket: MockBucket): Promise<void> {
-  bucket.seed("providers/alpha/versions/v1/raw.yaml", RAW);
-  bucket.seed(
-    "vault/main-config/identity.json",
-    JSON.stringify({
-      schemaVersion: 1,
-      configId: "c1",
-      createdAt: "2026-07-15T00:00:00.000Z",
-    }),
-  );
-  const yaml = mainConfigYaml();
-  const yamlHash = await sha(enc.encode(yaml));
-  bucket.seed("vault/main-config/versions/m1/main-config.yaml", yaml);
-  bucket.seed(
-    "vault/main-config/versions/m1/meta.json",
-    JSON.stringify({
-      schemaVersion: 1,
-      configId: "c1",
-      versionId: "m1",
-      createdAt: "2026-07-15T00:00:00.000Z",
-      name: "Main",
-      source: "manual",
-      artifact: {
-        key: "vault/main-config/versions/m1/main-config.yaml",
-        sha256: yamlHash,
-        contentLength: enc.encode(yaml).length,
-      },
-    }),
-  );
-}
-
 async function sha(data: Uint8Array): Promise<string> {
   return [...new Uint8Array(await crypto.subtle.digest("SHA-256", data))]
     .map((b) => b.toString(16).padStart(2, "0"))
@@ -776,7 +745,7 @@ describe("parseUnifiedImport", () => {
     const archive = await validArchive();
     const plan = await parseUnifiedImport(archive, BASE);
     const bucket = new MockBucket();
-    await seedArchiveDependencies(bucket);
+    bucket.seed("providers/alpha/versions/v1/raw.yaml", RAW);
 
     const first = await executeUnifiedImport(
       bucket as unknown as R2Bucket,
@@ -810,7 +779,7 @@ describe("parseUnifiedImport", () => {
       BASE,
     );
     const bucket = new MockBucket();
-    await seedArchiveDependencies(bucket);
+    bucket.seed("providers/alpha/versions/v1/raw.yaml", RAW);
     let injected = false;
     bucket.onHead = (key) => {
       if (key !== "providers/alpha/latest.json" || injected) return;
@@ -878,7 +847,7 @@ describe("POST /api/unified-import", () => {
 
   it("imports a valid archive and exposes committed pointer state", async () => {
     const bucket = new MockBucket();
-    await seedArchiveDependencies(bucket);
+    bucket.seed("providers/alpha/versions/v1/raw.yaml", RAW);
     const response = await handleApi(
       new Request(`${BASE}/api/unified-import`, {
         method: "POST",

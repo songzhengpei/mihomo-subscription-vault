@@ -3,10 +3,6 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { updateActivityLog } from "../src/services/activity-log.ts";
 import * as storage from "../src/services/storage.ts";
 import {
-  getMainConfig,
-  publishMainConfig,
-} from "../src/services/main-config-storage.ts";
-import {
   handleManagedImm,
   syncImmMainConfig,
 } from "../src/services/imm-main-sync.ts";
@@ -436,11 +432,6 @@ ${alias ? `hosts:\n  ${host}: ${alias}\n` : ""}`;
 
   it("publishes explicit aliases with matching DNS and preserves the complete upstream profile", async () => {
     await saveMainProfile(main);
-    const separateProfile = "rules: [MATCH,DIRECT]\n";
-    await publishMainConfig(bucket, {
-      name: "独立主配置",
-      yaml: separateProfile,
-    });
     const customDoh = "https://new-doh.example.net:44443/dns-query";
     const defaultDoh = "https://new-doh.example.net/dns-query";
     const lookedUp = stubImm(
@@ -467,7 +458,6 @@ ${alias ? `hosts:\n  ${host}: ${alias}\n` : ""}`;
     expect(head.headers.get("Content-Length")).toBe(
       profile.headers.get("Content-Length"),
     );
-    expect((await getMainConfig(bucket))!.view.yaml).toBe(separateProfile);
     const yaml = await profile.text();
     expect(yaml).toContain("# 手搓配置注释");
     expect(yaml).toContain("# Flower 注释");
@@ -569,8 +559,8 @@ ${alias ? `hosts:\n  ${host}: ${alias}\n` : ""}`;
     expect((await managedNode(url)).proxies[0]?.server).toBe(newAlias);
   });
 
-  it("rewrites stored Flower and imm providers and cleans the existing main profile", async () => {
-    const shell = "11612bj3-b76c.aws-agent.biz";
+  it("rewrites stored Flower and imm providers without modifying the base main profile on download", async () => {
+    const shell = "original.flower.example.net";
     const entry = "fresh.apt-agent.com";
     const flowerUrl = `https://example.com/provider/flower/${env.DOWNLOAD_TOKEN}`;
     const flowerProvider = `proxies:
@@ -606,26 +596,8 @@ ${alias ? `hosts:\n  ${host}: ${alias}\n` : ""}`;
         },
       });
     }
-    await saveMainProfile(
-      "defaults: &defaults { interval: 86400 }\n" +
-        main
-          .replace(
-            "    url: https://flower.example.net/sub",
-            `    <<: *defaults\n    url: ${flowerUrl}`,
-          )
-          .replace(
-            "hosts:\n",
-            `hosts:\n  ${shell}: 192.0.2.1\n  b76c5sh0-fde6.aws-agent.biz: 192.0.2.2\n  fde63gz6-1y61.aws-agent.biz: 192.0.2.3\n  unrelated.example.net: other.example.net\n`,
-          )
-          .replace(
-            "fake-ip-filter:\n",
-            "fake-ip-filter:\n    - '+.apt-agent.com'\n",
-          )
-          .replace(
-            "      override-expr:\n",
-            "      override-expr:\n        - '.udp = true'\n",
-          ),
-    );
+    const original = main.replace("https://flower.example.net/sub", flowerUrl);
+    await saveMainProfile(original);
     const reads = vi.spyOn(mockBucket, "get");
     const flower = await handleProvider(new Request(flowerUrl), env, "flower");
     expect(reads).toHaveBeenCalledTimes(4);
@@ -669,15 +641,7 @@ ${alias ? `hosts:\n  ${host}: ${alias}\n` : ""}`;
       "main",
     );
     expect(headMain.headers.get("etag")).toBe(profile.headers.get("etag"));
-    const parsed = load(await profile.text()) as any;
-    expect(parsed.hosts).toEqual({
-      "unrelated.example.net": "other.example.net",
-    });
-    expect(parsed.dns["fake-ip-filter"]).toContain("+.apt-agent.com");
-    expect(parsed["proxy-providers"].Flower.interval).toBe(86400);
-    expect(
-      parsed["proxy-providers"].ImmTelecom.override["override-expr"],
-    ).toEqual([".udp = true"]);
+    expect(await profile.text()).toBe(original);
   });
 
   it("reuses a matching DNS check across main versions, then revalidates after expiry", async () => {
@@ -803,14 +767,16 @@ ${alias ? `hosts:\n  ${host}: ${alias}\n` : ""}`;
     await saveMainProfile(main);
     const before = await (await mainProfile()).text();
     const source = immUpstream(newHost, newAlias);
-    const lookup = vi.fn(async (input: string | URL, options?: RequestInit) => {
-      if (new URL(input).hostname === "upstream.example.com")
-        return new Response(source);
-      return new Response(null, {
-        status: 307,
-        headers: { Location: "https://elsewhere.example.net/dns-query" },
-      });
-    });
+    const lookup = vi.fn(
+      async (input: string | URL, _options?: RequestInit) => {
+        if (new URL(input).hostname === "upstream.example.com")
+          return new Response(source);
+        return new Response(null, {
+          status: 307,
+          headers: { Location: "https://elsewhere.example.net/dns-query" },
+        });
+      },
+    );
     vi.stubGlobal("fetch", lookup);
     expect((await updateImm()).data?.mainConfigSync).toMatchObject({
       status: "failed",

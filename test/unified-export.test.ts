@@ -347,94 +347,6 @@ async function seedV1Provider(
   };
 }
 
-async function seedMainConfig(
-  bucket: MockR2Bucket,
-  opts: {
-    yaml?: string;
-    name?: string;
-    status?: "active" | "disabled";
-    missingIdentity?: boolean;
-    wrongConfigId?: boolean;
-    missingMeta?: boolean;
-    corruptMetaSha?: boolean;
-    missingYaml?: boolean;
-    corruptYamlSha?: boolean;
-    corruptYamlSize?: boolean;
-  } = {},
-) {
-  const yaml =
-    opts.yaml ??
-    "proxy-providers:\n  airport-a:\n    type: http\n    url: https://old.example.com/sub\n    interval: 3600\nproxy-groups: []\nrules: []\n";
-  const name = opts.name ?? "my-config";
-  const status = opts.status ?? "active";
-  const cid = "test-config-id-001";
-  const vid = "mc-v0001";
-  const ySha = await sha256Hex(yaml);
-
-  const art = {
-    key: `vault/main-config/versions/${vid}/main-config.yaml`,
-    sha256: opts.corruptYamlSha ? "c".repeat(64) : ySha,
-    contentLength: opts.corruptYamlSize ? clb(yaml) + 100 : clb(yaml),
-  };
-  const meta = {
-    schemaVersion: 1,
-    configId: cid,
-    versionId: vid,
-    createdAt: "2026-07-15T12:00:00.000Z",
-    name,
-    source: "manual" as const,
-    artifact: art,
-  };
-  const metaJson = JSON.stringify(sortKeysDeep(meta), null, 2);
-  const metaSha = opts.corruptMetaSha
-    ? "d".repeat(64)
-    : await sha256Hex(metaJson);
-
-  const identity = {
-    schemaVersion: 1,
-    configId: opts.wrongConfigId ? "wrong-cid" : cid,
-    createdAt: "2026-07-14T00:00:00.000Z",
-  };
-  const pointer: Record<string, unknown> = {
-    schemaVersion: 1,
-    configId: cid,
-    versionId: vid,
-    status,
-    publishedAt: "2026-07-15T12:00:00.000Z",
-    metaKey: `vault/main-config/versions/${vid}/meta.json`,
-    metaSha256: metaSha,
-  };
-  if (status === "disabled") pointer.disabledAt = "2026-07-15T13:00:00.000Z";
-
-  bucket.store.set(
-    "vault/main-config/latest.json",
-    JSON.stringify(pointer, null, 2),
-  );
-  if (!opts.missingIdentity) {
-    bucket.store.set(
-      "vault/main-config/identity.json",
-      JSON.stringify(identity, null, 2),
-    );
-  }
-  if (!opts.missingMeta) {
-    bucket.store.set(`vault/main-config/versions/${vid}/meta.json`, metaJson);
-  }
-  if (!opts.missingYaml) {
-    bucket.store.set(
-      `vault/main-config/versions/${vid}/main-config.yaml`,
-      yaml,
-    );
-  }
-
-  return {
-    yaml,
-    yamlSha256: ySha,
-    yamlContentLength: clb(yaml),
-    configId: cid,
-    versionId: vid,
-  };
-}
-
 // --- Route-level test helper ---
 
 async function callHandleApi(
@@ -569,7 +481,6 @@ describe("unified-export", () => {
   // ----------------------------------------------------------
   describe("B. canonical origin", () => {
     it("B1: missing PUBLIC_BASE_URL → 500 CONFIGURATION_ERROR", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket);
       const res = await callUnifiedExport(bucket, {
         PUBLIC_BASE_URL: undefined,
@@ -580,14 +491,12 @@ describe("unified-export", () => {
     });
 
     it("B2: empty PUBLIC_BASE_URL → 500", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket);
       const res = await callUnifiedExport(bucket, { PUBLIC_BASE_URL: "  " });
       expect(res.status).toBe(500);
     });
 
     it("B3: HTTP URL → 500", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket);
       const res = await callUnifiedExport(bucket, {
         PUBLIC_BASE_URL: "http://example.com",
@@ -596,7 +505,6 @@ describe("unified-export", () => {
     });
 
     it("B4: URL with path → 500", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket);
       const res = await callUnifiedExport(bucket, {
         PUBLIC_BASE_URL: "https://example.com/sub",
@@ -605,7 +513,6 @@ describe("unified-export", () => {
     });
 
     it("B5: URL with query → 500", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket);
       const res = await callUnifiedExport(bucket, {
         PUBLIC_BASE_URL: "https://example.com?x=1",
@@ -614,7 +521,6 @@ describe("unified-export", () => {
     });
 
     it("B6: URL with fragment → 500", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket);
       const res = await callUnifiedExport(bucket, {
         PUBLIC_BASE_URL: "https://example.com#frag",
@@ -623,7 +529,6 @@ describe("unified-export", () => {
     });
 
     it("B7: URL with userinfo → 500", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket);
       const res = await callUnifiedExport(bucket, {
         PUBLIC_BASE_URL: "https://user:pass@example.com",
@@ -632,7 +537,6 @@ describe("unified-export", () => {
     });
 
     it("B8: DOWNLOAD_TOKEN with illegal chars → 500", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket);
       const res = await callUnifiedExport(bucket, {
         DOWNLOAD_TOKEN: "token/with/slashes",
@@ -641,7 +545,6 @@ describe("unified-export", () => {
     });
 
     it("B9: trailing slash on origin normalized", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket);
       const res = await callUnifiedExport(bucket, {
         PUBLIC_BASE_URL: "https://vault.example.com/",
@@ -657,88 +560,7 @@ describe("unified-export", () => {
   });
 
   // ----------------------------------------------------------
-  // C. MainConfig
-  // ----------------------------------------------------------
-  describe.skip("C. obsolete stored main config behavior", () => {
-    it("C1: no main config → 409 MAIN_CONFIG_REQUIRED", async () => {
-      await seedV1Provider(bucket);
-      const res = await callUnifiedExport(bucket);
-      expect(res.status).toBe(409);
-      const body = (await res.json()) as { error: { code: string } };
-      expect(body.error.code).toBe("UNIFIED_EXPORT_MAIN_CONFIG_REQUIRED");
-    });
-
-    it("C2: disabled main config → 409 MAIN_CONFIG_DISABLED", async () => {
-      await seedMainConfig(bucket, { status: "disabled" });
-      await seedV1Provider(bucket);
-      const res = await callUnifiedExport(bucket);
-      expect(res.status).toBe(409);
-      const body = (await res.json()) as { error: { code: string } };
-      expect(body.error.code).toBe("UNIFIED_EXPORT_MAIN_CONFIG_DISABLED");
-    });
-
-    it("C3: missing identity → 500 MAIN_CONFIG_CORRUPTED", async () => {
-      await seedMainConfig(bucket, { missingIdentity: true });
-      await seedV1Provider(bucket);
-      const res = await callUnifiedExport(bucket);
-      expect(res.status).toBe(500);
-      const body = (await res.json()) as { error: { code: string } };
-      expect(body.error.code).toBe("UNIFIED_EXPORT_MAIN_CONFIG_CORRUPTED");
-    });
-
-    it("C4: wrong configId → 500 MAIN_CONFIG_CORRUPTED", async () => {
-      await seedMainConfig(bucket, { wrongConfigId: true });
-      await seedV1Provider(bucket);
-      const res = await callUnifiedExport(bucket);
-      expect(res.status).toBe(500);
-    });
-
-    it("C5: missing meta → 500 MAIN_CONFIG_CORRUPTED", async () => {
-      await seedMainConfig(bucket, { missingMeta: true });
-      await seedV1Provider(bucket);
-      const res = await callUnifiedExport(bucket);
-      expect(res.status).toBe(500);
-    });
-
-    it("C6: corrupt meta SHA → 500 MAIN_CONFIG_CORRUPTED", async () => {
-      await seedMainConfig(bucket, { corruptMetaSha: true });
-      await seedV1Provider(bucket);
-      const res = await callUnifiedExport(bucket);
-      expect(res.status).toBe(500);
-    });
-
-    it("C7: missing YAML → 500 MAIN_CONFIG_CORRUPTED", async () => {
-      await seedMainConfig(bucket, { missingYaml: true });
-      await seedV1Provider(bucket);
-      const res = await callUnifiedExport(bucket);
-      expect(res.status).toBe(500);
-    });
-
-    it("C8: corrupt YAML SHA → 500 MAIN_CONFIG_CORRUPTED", async () => {
-      await seedMainConfig(bucket, { corruptYamlSha: true });
-      await seedV1Provider(bucket);
-      const res = await callUnifiedExport(bucket);
-      expect(res.status).toBe(500);
-    });
-
-    it("C9: corrupt YAML size → 500 MAIN_CONFIG_CORRUPTED", async () => {
-      await seedMainConfig(bucket, { corruptYamlSize: true });
-      await seedV1Provider(bucket);
-      const res = await callUnifiedExport(bucket);
-      expect(res.status).toBe(500);
-    });
-
-    it("C10: error response contains no tokens or SHA", async () => {
-      await seedMainConfig(bucket, { missingIdentity: true });
-      await seedV1Provider(bucket);
-      const res = await callUnifiedExport(bucket);
-      const text = await res.text();
-      expect(text).not.toContain("test-download-token");
-      expect(text).not.toContain("admin-test-token");
-    });
-  });
-
-  describe("C2. generated compatibility config", () => {
+  describe("C. generated compatibility config", () => {
     it("exports without any stored main config", async () => {
       await seedV1Provider(bucket);
       const res = await callUnifiedExport(bucket);
@@ -750,7 +572,7 @@ describe("unified-export", () => {
     });
 
     it("ignores obsolete stored main-config state", async () => {
-      await seedMainConfig(bucket, { corruptMetaSha: true });
+      bucket.store.set("vault/main-config/latest.json", "bad json");
       await seedV1Provider(bucket);
       const res = await callUnifiedExport(bucket);
       expect(res.status).toBe(200);
@@ -762,7 +584,6 @@ describe("unified-export", () => {
   // ----------------------------------------------------------
   describe("D. provider", () => {
     it("D1: single V1 provider → 200 with ZIP", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket);
       const res = await callUnifiedExport(bucket);
       expect(res.status).toBe(200);
@@ -770,7 +591,6 @@ describe("unified-export", () => {
     });
 
     it("D2: specified slug not found → 404", async () => {
-      await seedMainConfig(bucket);
       const res = await callUnifiedExport(bucket, {}, "nonexistent");
       expect(res.status).toBe(404);
       const body = (await res.json()) as { error: { code: string } };
@@ -778,7 +598,6 @@ describe("unified-export", () => {
     });
 
     it("D3: legacy provider → 409 PROVIDER_NOT_AVAILABLE", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket, { legacy: true });
       const res = await callUnifiedExport(bucket);
       expect(res.status).toBe(409);
@@ -787,14 +606,12 @@ describe("unified-export", () => {
     });
 
     it("D4: legacy single slug → 409", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket, { slug: "leg", legacy: true });
       const res = await callUnifiedExport(bucket, {}, "leg");
       expect(res.status).toBe(409);
     });
 
     it("D5: corrupt profile SHA → 500 PROVIDER_CORRUPTED", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket, { corruptProfileSha: true });
       const res = await callUnifiedExport(bucket);
       expect(res.status).toBe(500);
@@ -803,70 +620,60 @@ describe("unified-export", () => {
     });
 
     it("D6: missing profile → 500 PROVIDER_CORRUPTED", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket, { missingProfile: true });
       const res = await callUnifiedExport(bucket);
       expect(res.status).toBe(500);
     });
 
     it("D7: corrupt meta SHA → 500", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket, { corruptMetaSha: true });
       const res = await callUnifiedExport(bucket);
       expect(res.status).toBe(500);
     });
 
     it("D8: missing meta → 500", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket, { missingMeta: true });
       const res = await callUnifiedExport(bucket);
       expect(res.status).toBe(500);
     });
 
     it("D9: wrong pointer slug → 500", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket, { wrongPointerSlug: true });
       const res = await callUnifiedExport(bucket);
       expect(res.status).toBe(500);
     });
 
     it("D10: wrong pointer metaKey → 500", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket, { wrongPointerMetaKey: true });
       const res = await callUnifiedExport(bucket);
       expect(res.status).toBe(500);
     });
 
     it("D11: wrong meta versionId → 500", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket, { wrongMetaVersionId: true });
       const res = await callUnifiedExport(bucket);
       expect(res.status).toBe(500);
     });
 
     it("D12: wrong meta subscriptionId → 500", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket, { wrongMetaSubId: true });
       const res = await callUnifiedExport(bucket);
       expect(res.status).toBe(500);
     });
 
     it("D13: corrupt provider SHA → 500", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket, { corruptProviderSha: true });
       const res = await callUnifiedExport(bucket);
       expect(res.status).toBe(500);
     });
 
     it("D14: missing provider artifact → 500", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket, { missingProvider: true });
       const res = await callUnifiedExport(bucket);
       expect(res.status).toBe(500);
     });
 
     it("D15: full export with no providers → 409 PROVIDERS_REQUIRED", async () => {
-      await seedMainConfig(bucket);
       // No providers seeded
       const res = await callUnifiedExport(bucket);
       expect(res.status).toBe(409);
@@ -875,7 +682,6 @@ describe("unified-export", () => {
     });
 
     it("D16: multiple V1 providers → 200", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket, { slug: "alpha", subscriptionId: "sub-a" });
       await seedV1Provider(bucket, { slug: "beta", subscriptionId: "sub-b" });
       const res = await callUnifiedExport(bucket);
@@ -887,7 +693,6 @@ describe("unified-export", () => {
     });
 
     it("D17: meta.json uses original stored bytes", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket);
       const res = await callUnifiedExport(bucket);
       const data = new Uint8Array(await res.arrayBuffer());
@@ -904,7 +709,6 @@ describe("unified-export", () => {
   // ----------------------------------------------------------
   describe("E. profile UID", () => {
     it("E1: UID based on subscriptionId", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket, {
         slug: "test",
         subscriptionId: "sub-abc-123",
@@ -918,7 +722,6 @@ describe("unified-export", () => {
     });
 
     it("E2: slug rename doesn't change UID", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket, {
         slug: "old-name",
         subscriptionId: "sub-fixed",
@@ -931,7 +734,6 @@ describe("unified-export", () => {
     });
 
     it("E3: UID format is R + 8 hex chars", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket, { subscriptionId: "sub-format-test" });
       const res = await callUnifiedExport(bucket, {});
       const data = new Uint8Array(await res.arrayBuffer());
@@ -945,7 +747,6 @@ describe("unified-export", () => {
     });
 
     it("E4: two different subscriptionIds with colliding UID → 409", async () => {
-      await seedMainConfig(bucket);
       // We need two subscriptionIds that hash to the same 8-char prefix.
       // Use brute force: generate until collision found, or mock.
       // For a deterministic test, we'll compute UIDs for many IDs and find a collision.
@@ -971,7 +772,6 @@ describe("unified-export", () => {
     });
 
     it("E5: UID is restored from persisted meta.uid", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket, {
         slug: "test",
         subscriptionId: "sub-uid-test",
@@ -985,136 +785,10 @@ describe("unified-export", () => {
   });
 
   // ----------------------------------------------------------
-  // F. config.yaml rewriting
-  // ----------------------------------------------------------
-  describe.skip("F. obsolete config.yaml rewriting", () => {
-    it("F1: proxy-providers URLs rewritten to PUBLIC_BASE_URL", async () => {
-      await seedMainConfig(bucket, {
-        yaml: "proxy-providers:\n  airport-a:\n    type: http\n    url: https://old.example.com/sub\n    interval: 3600\n",
-      });
-      await seedV1Provider(bucket, { slug: "airport-a" });
-      const res = await callUnifiedExport(bucket);
-      expect(res.status).toBe(200);
-      const data = new Uint8Array(await res.arrayBuffer());
-      const files = parseZip(data);
-      const configYaml = new TextDecoder().decode(files.get("config.yaml")!);
-      expect(configYaml).toContain(
-        "https://vault.example.com/provider/airport-a/test-download-token",
-      );
-      expect(configYaml).not.toContain("old.example.com");
-    });
-
-    it("F2: non-URL providers not modified", async () => {
-      const yaml =
-        "proxy-providers:\n  local-file:\n    type: file\n    path: ./local.yaml\n";
-      await seedMainConfig(bucket, { yaml });
-      await seedV1Provider(bucket, { slug: "test" });
-      const res = await callUnifiedExport(bucket);
-      const data = new Uint8Array(await res.arrayBuffer());
-      const files = parseZip(data);
-      const configYaml = new TextDecoder().decode(files.get("config.yaml")!);
-      expect(configYaml).toContain("type: file");
-      expect(configYaml).toContain("path: ./local.yaml");
-    });
-
-    it("F3: proxy-groups not modified", async () => {
-      const yaml =
-        "proxy-providers:\n  airport-a:\n    type: http\n    url: https://x.com/sub\nproxy-groups:\n  - name: auto\n    type: url-test\n";
-      await seedMainConfig(bucket, { yaml });
-      await seedV1Provider(bucket, { slug: "airport-a" });
-      const res = await callUnifiedExport(bucket);
-      const data = new Uint8Array(await res.arrayBuffer());
-      const files = parseZip(data);
-      const configYaml = new TextDecoder().decode(files.get("config.yaml")!);
-      expect(configYaml).toContain("name: auto");
-      expect(configYaml).toContain("type: url-test");
-    });
-
-    it("F4: rules not modified", async () => {
-      const yaml =
-        "proxy-providers:\n  airport-a:\n    type: http\n    url: https://x.com/sub\nrules:\n  - MATCH,auto\n";
-      await seedMainConfig(bucket, { yaml });
-      await seedV1Provider(bucket, { slug: "airport-a" });
-      const res = await callUnifiedExport(bucket);
-      const data = new Uint8Array(await res.arrayBuffer());
-      const files = parseZip(data);
-      const configYaml = new TextDecoder().decode(files.get("config.yaml")!);
-      expect(configYaml).toContain("- MATCH,auto");
-    });
-
-    it("F5: slug export preserves full config topology", async () => {
-      const yaml =
-        "proxy-providers:\n  airport-a:\n    type: http\n    url: https://a.com/sub\n  airport-b:\n    type: http\n    url: https://b.com/sub\n";
-      await seedMainConfig(bucket, { yaml });
-      await seedV1Provider(bucket, {
-        slug: "airport-a",
-        subscriptionId: "sub-a",
-      });
-      await seedV1Provider(bucket, {
-        slug: "airport-b",
-        subscriptionId: "sub-b",
-      });
-      // Export only airport-a but config.yaml should contain both providers
-      const res = await callUnifiedExport(bucket, {}, "airport-a");
-      const data = new Uint8Array(await res.arrayBuffer());
-      const files = parseZip(data);
-      const configYaml = new TextDecoder().decode(files.get("config.yaml")!);
-      // Both providers should still be in config.yaml (topology preserved)
-      expect(configYaml).toContain("airport-a:");
-      expect(configYaml).toContain("airport-b:");
-      // But only airport-a's profile should be in profiles/
-      expect(
-        files.has(
-          "profiles/R" + (await sha256Hex("sub-a")).slice(0, 8) + ".yaml",
-        ),
-      ).toBe(true);
-      // airport-b's profile should NOT be present
-      const profileKeys = [...files.keys()].filter(
-        (k) => k.startsWith("profiles/") && k.endsWith(".yaml"),
-      );
-      expect(profileKeys.length).toBe(1);
-    });
-
-    it("F6: invalid provider key → 409 CONFIG_MAPPING_INVALID", async () => {
-      const yaml =
-        "proxy-providers:\n  INVALID_KEY:\n    type: http\n    url: https://x.com/sub\n";
-      await seedMainConfig(bucket, { yaml });
-      await seedV1Provider(bucket, { slug: "test" });
-      const res = await callUnifiedExport(bucket);
-      expect(res.status).toBe(409);
-      const body = (await res.json()) as { error: { code: string } };
-      expect(body.error.code).toBe("UNIFIED_EXPORT_CONFIG_MAPPING_INVALID");
-    });
-
-    it("F7: output YAML is re-parseable", async () => {
-      await seedMainConfig(bucket);
-      await seedV1Provider(bucket);
-      const res = await callUnifiedExport(bucket);
-      const data = new Uint8Array(await res.arrayBuffer());
-      const files = parseZip(data);
-      const configYaml = new TextDecoder().decode(files.get("config.yaml")!);
-      // Should not throw
-      const jsYaml = await import("js-yaml");
-      const parsed = jsYaml.load(configYaml);
-      expect(typeof parsed).toBe("object");
-    });
-
-    it("F8: no original subscription URL in ZIP or error", async () => {
-      await seedMainConfig(bucket);
-      await seedV1Provider(bucket);
-      const res = await callUnifiedExport(bucket);
-      const data = new Uint8Array(await res.arrayBuffer());
-      const text = new TextDecoder().decode(data);
-      expect(text).not.toContain("https://old.example.com");
-    });
-  });
-
-  // ----------------------------------------------------------
   // G. profiles.yaml
   // ----------------------------------------------------------
   describe("G. profiles.yaml", () => {
     it("uses the persisted subscription order", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket, { slug: "alpha", subscriptionId: "sub-a" });
       await seedV1Provider(bucket, { slug: "beta", subscriptionId: "sub-b" });
       await storage.saveProviderOrder(bucket as unknown as R2Bucket, [
@@ -1146,7 +820,6 @@ describe("unified-export", () => {
     });
 
     it("G1: current points to first UID", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket, { slug: "alpha", subscriptionId: "sub-a" });
       const res = await callUnifiedExport(bucket);
       const data = new Uint8Array(await res.arrayBuffer());
@@ -1164,7 +837,6 @@ describe("unified-export", () => {
     });
 
     it("G2: items contain uid, type, name, file, url", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket, {
         slug: "test-slug",
         subscriptionId: "sub-test",
@@ -1191,7 +863,6 @@ describe("unified-export", () => {
     });
 
     it("G3: native Worker Provider defaults auto update to false", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket);
       const res = await callUnifiedExport(bucket);
       const data = new Uint8Array(await res.arrayBuffer());
@@ -1210,7 +881,6 @@ describe("unified-export", () => {
     });
 
     it("G4: profileUpdateInterval=24 → update_interval=1440", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket, { profileUpdateInterval: "24" });
       const res = await callUnifiedExport(bucket);
       const data = new Uint8Array(await res.arrayBuffer());
@@ -1259,7 +929,6 @@ describe("unified-export", () => {
     });
 
     it("G5: invalid legacy interval falls back to 60", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket, { profileUpdateInterval: "not-a-number" });
       const res = await callUnifiedExport(bucket);
       const data = new Uint8Array(await res.arrayBuffer());
@@ -1277,7 +946,6 @@ describe("unified-export", () => {
     });
 
     it("G6: subscriptionUserinfo parsed into extra", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket, {
         subscriptionUserinfo:
           "upload=100; download=200; total=1000; expire=1800000000",
@@ -1301,7 +969,6 @@ describe("unified-export", () => {
     });
 
     it("G7: no subscriptionUserinfo → no extra", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket); // no subscriptionUserinfo
       const res = await callUnifiedExport(bucket);
       const data = new Uint8Array(await res.arrayBuffer());
@@ -1319,7 +986,6 @@ describe("unified-export", () => {
     });
 
     it("G8: updated is Unix seconds", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket);
       const res = await callUnifiedExport(bucket);
       const data = new Uint8Array(await res.arrayBuffer());
@@ -1340,7 +1006,6 @@ describe("unified-export", () => {
     });
 
     it("G9: URL uses /config path, not /provider", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket, { slug: "my-slug" });
       const res = await callUnifiedExport(bucket);
       const data = new Uint8Array(await res.arrayBuffer());
@@ -1358,7 +1023,6 @@ describe("unified-export", () => {
   // ----------------------------------------------------------
   describe("H. manifest", () => {
     it("H1: format is mihomo-unified-backup", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket);
       const res = await callUnifiedExport(bucket);
       const data = new Uint8Array(await res.arrayBuffer());
@@ -1372,7 +1036,6 @@ describe("unified-export", () => {
     });
 
     it("H2: only files field for integrity, no integrity.fileHashes", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket);
       const res = await callUnifiedExport(bucket);
       const data = new Uint8Array(await res.arrayBuffer());
@@ -1386,7 +1049,6 @@ describe("unified-export", () => {
     });
 
     it("H3: manifest.json not listed in files", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket);
       const res = await callUnifiedExport(bucket);
       const data = new Uint8Array(await res.arrayBuffer());
@@ -1398,7 +1060,6 @@ describe("unified-export", () => {
     });
 
     it("H4: all ZIP files listed in manifest", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket);
       const res = await callUnifiedExport(bucket);
       const data = new Uint8Array(await res.arrayBuffer());
@@ -1414,7 +1075,6 @@ describe("unified-export", () => {
     });
 
     it("H5: SHA-256 matches actual content", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket);
       const res = await callUnifiedExport(bucket);
       const data = new Uint8Array(await res.arrayBuffer());
@@ -1432,7 +1092,6 @@ describe("unified-export", () => {
     });
 
     it("H6: contentLength matches actual size", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket);
       const res = await callUnifiedExport(bucket);
       const data = new Uint8Array(await res.arrayBuffer());
@@ -1448,7 +1107,6 @@ describe("unified-export", () => {
     });
 
     it("H7: airports array matches providers", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket, { slug: "alpha", subscriptionId: "sub-a" });
       await seedV1Provider(bucket, { slug: "beta", subscriptionId: "sub-b" });
       const res = await callUnifiedExport(bucket);
@@ -1464,7 +1122,6 @@ describe("unified-export", () => {
     });
 
     it("H8: manifest contains publicBaseUrl", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket);
       const res = await callUnifiedExport(bucket);
       const data = new Uint8Array(await res.arrayBuffer());
@@ -1489,7 +1146,6 @@ describe("unified-export", () => {
     });
 
     it("H10: manifest does not contain tokens or full URLs", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket);
       const res = await callUnifiedExport(bucket);
       const data = new Uint8Array(await res.arrayBuffer());
@@ -1503,7 +1159,6 @@ describe("unified-export", () => {
     });
 
     it("H11: required=true for files, false for directories", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket);
       const res = await callUnifiedExport(bucket);
       const data = new Uint8Array(await res.arrayBuffer());
@@ -1522,7 +1177,6 @@ describe("unified-export", () => {
   // ----------------------------------------------------------
   describe("I. ZIP format", () => {
     it("I1: no wrapper directory", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket);
       const res = await callUnifiedExport(bucket);
       const data = new Uint8Array(await res.arrayBuffer());
@@ -1535,7 +1189,6 @@ describe("unified-export", () => {
     });
 
     it("I2: profiles/ directory entry exists", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket);
       const res = await callUnifiedExport(bucket);
       const data = new Uint8Array(await res.arrayBuffer());
@@ -1544,7 +1197,6 @@ describe("unified-export", () => {
     });
 
     it("I3: required root files exist and are non-empty", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket);
       const res = await callUnifiedExport(bucket);
       const data = new Uint8Array(await res.arrayBuffer());
@@ -1562,7 +1214,6 @@ describe("unified-export", () => {
     });
 
     it("I4: verge.yaml is {}", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket);
       const res = await callUnifiedExport(bucket);
       const data = new Uint8Array(await res.arrayBuffer());
@@ -1572,7 +1223,6 @@ describe("unified-export", () => {
     });
 
     it("I5: stored compression (method=0)", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket);
       const res = await callUnifiedExport(bucket);
       const data = new Uint8Array(await res.arrayBuffer());
@@ -1595,7 +1245,6 @@ describe("unified-export", () => {
     });
 
     it("I6: Content-Length matches ZIP size", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket);
       const res = await callUnifiedExport(bucket);
       const clHeader = res.headers.get("Content-Length");
@@ -1605,7 +1254,6 @@ describe("unified-export", () => {
     });
 
     it("I7: response headers correct", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket);
       const res = await callUnifiedExport(bucket);
       expect(res.headers.get("Content-Type")).toBe("application/zip");
@@ -1619,7 +1267,6 @@ describe("unified-export", () => {
     });
 
     it("I8: ZIP can be parsed (valid structure)", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket);
       const res = await callUnifiedExport(bucket);
       const data = new Uint8Array(await res.arrayBuffer());
@@ -1631,17 +1278,16 @@ describe("unified-export", () => {
     });
 
     it("I9: UTF-8 content preserved", async () => {
-      const yaml =
-        "proxy-providers:\n  airport-a:\n    type: http\n    url: https://x.com/sub\nproxy-groups: []\nrules: []\n";
-      await seedMainConfig(bucket, { yaml });
-      await seedV1Provider(bucket, { slug: "airport-a" });
+      const profileYaml = "# 中文注释\nmode: rule\n";
+      const { uid } = await seedV1Provider(bucket, {
+        slug: "airport-a",
+        profileYaml,
+      });
       const res = await callUnifiedExport(bucket);
-      const data = new Uint8Array(await res.arrayBuffer());
-      const files = parseZip(data);
-      const configYaml = new TextDecoder().decode(files.get("config.yaml")!);
-      expect(configYaml).toBe(
-        "mixed-port: 7890\nallow-lan: false\nmode: rule\nlog-level: info\n",
-      );
+      const files = parseZip(new Uint8Array(await res.arrayBuffer()));
+      expect(
+        new TextDecoder().decode(files.get("profiles/" + uid + ".yaml")!),
+      ).toBe(profileYaml);
     });
   });
 
@@ -1649,35 +1295,18 @@ describe("unified-export", () => {
   // J. Security and side effects
   // ----------------------------------------------------------
   describe("J. security and side effects", () => {
-    it.skip("J1: obsolete main-config error contains no tokens", async () => {
-      await seedMainConfig(bucket, { missingIdentity: true });
-      await seedV1Provider(bucket);
+    it("does not expose credentials, R2 keys or hashes for corrupt providers", async () => {
+      await seedV1Provider(bucket, { corruptMetaSha: true });
       const res = await callUnifiedExport(bucket);
+      expect(res.status).toBe(500);
       const text = await res.text();
       expect(text).not.toContain("admin-test-token");
       expect(text).not.toContain("test-download-token");
-    });
-
-    it.skip("J2: obsolete main-config error contains no R2 keys", async () => {
-      await seedMainConfig(bucket, { missingIdentity: true });
-      await seedV1Provider(bucket);
-      const res = await callUnifiedExport(bucket);
-      const text = await res.text();
-      expect(text).not.toContain("vault/main-config");
       expect(text).not.toContain("providers/");
-    });
-
-    it.skip("J3: obsolete main-config error contains no SHA-256", async () => {
-      await seedMainConfig(bucket, { corruptMetaSha: true });
-      await seedV1Provider(bucket);
-      const res = await callUnifiedExport(bucket);
-      const text = await res.text();
-      // Should not contain any 64-char hex string
       expect(text).not.toMatch(/[a-f0-9]{64}/);
     });
 
     it("J4: no R2 writes during export", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket);
       const storeBefore = new Map(bucket.store);
       await callUnifiedExport(bucket);
@@ -1689,7 +1318,6 @@ describe("unified-export", () => {
     });
 
     it("J5: exports are independent (no shared mutable state)", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket, { slug: "a", subscriptionId: "sub-a" });
       await seedV1Provider(bucket, { slug: "b", subscriptionId: "sub-b" });
       const [res1, res2] = await Promise.all([
@@ -1721,7 +1349,6 @@ describe("unified-export", () => {
   // ----------------------------------------------------------
   describe("L. audit fixes", () => {
     it("L1: profileUpdateInterval='24abc' → default 60", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket, { profileUpdateInterval: "24abc" });
       const res = await callUnifiedExport(bucket);
       const data = new Uint8Array(await res.arrayBuffer());
@@ -1739,7 +1366,6 @@ describe("unified-export", () => {
     });
 
     it("L2: profileUpdateInterval='1.5' → default 60", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket, { profileUpdateInterval: "1.5" });
       const res = await callUnifiedExport(bucket);
       const data = new Uint8Array(await res.arrayBuffer());
@@ -1757,7 +1383,6 @@ describe("unified-export", () => {
     });
 
     it("L3: profileUpdateInterval='12h' → default 60", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket, { profileUpdateInterval: "12h" });
       const res = await callUnifiedExport(bucket);
       const data = new Uint8Array(await res.arrayBuffer());
@@ -1775,7 +1400,6 @@ describe("unified-export", () => {
     });
 
     it("L4: DOWNLOAD_TOKEN='.' → 500 CONFIGURATION_ERROR", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket);
       const res = await callUnifiedExport(bucket, { DOWNLOAD_TOKEN: "." });
       expect(res.status).toBe(500);
@@ -1784,14 +1408,12 @@ describe("unified-export", () => {
     });
 
     it("L5: DOWNLOAD_TOKEN='..' → 500 CONFIGURATION_ERROR", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket);
       const res = await callUnifiedExport(bucket, { DOWNLOAD_TOKEN: ".." });
       expect(res.status).toBe(500);
     });
 
     it("L6: UID collision — two providers with same UID → 409", async () => {
-      await seedMainConfig(bucket);
       // Two providers sharing the same subscriptionId → same computed UID.
       // The collision detection code checks uidMap.has(profileUid),
       // which is the same code path as a real SHA-256 prefix collision.
@@ -1810,7 +1432,6 @@ describe("unified-export", () => {
     });
 
     it("L7: manifest excludes directory entries", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket);
       const res = await callUnifiedExport(bucket);
       const data = new Uint8Array(await res.arrayBuffer());
@@ -1824,7 +1445,6 @@ describe("unified-export", () => {
     });
 
     it("L8: provider extension files are required=false", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket, { slug: "my-provider" });
       const res = await callUnifiedExport(bucket);
       const data = new Uint8Array(await res.arrayBuffer());
@@ -1847,7 +1467,6 @@ describe("unified-export", () => {
     });
 
     it("L9: llm/ credential objects never enter the archive", async () => {
-      await seedMainConfig(bucket);
       await seedV1Provider(bucket);
       // Credentials are stored under their own prefix; the export must stay
       // structurally blind to them so they cannot reach a WebDAV backup.

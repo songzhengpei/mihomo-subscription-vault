@@ -54,6 +54,7 @@ export const heading = `
 <div class="headline">
   <h1 id="page-title">${pages.list}</h1>
   <div class="headline-actions">
+    <button id="update-all" class="btn btn-outline" onclick="updateAll()" title="更新在线订阅，跳过 main、上传型和更新中的订阅" disabled>${svg("refresh-cw", 16)}全部更新</button>
     <button id="add-provider" class="btn btn-primary" onclick="openAdd()">${svg("plus", 17)}添加订阅</button>
     <button id="llm-add-trigger" class="btn btn-primary" onclick="openLlmAdd()" hidden>${svg("plus", 17)}添加密钥</button>
   </div>
@@ -61,6 +62,7 @@ export const heading = `
 
 export const subscriptions = `
 <section aria-label="订阅列表">
+  <div id="update-all-status" role="status" aria-live="polite"></div>
   <div id="providers-list"></div>
 </section>`;
 

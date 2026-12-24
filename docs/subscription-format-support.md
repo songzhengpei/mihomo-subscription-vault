@@ -1,8 +1,8 @@
 # 订阅格式支持矩阵
 
-统一订阅中心按响应内容识别订阅格式，文件后缀和 `Content-Type` 只作参考。将订阅导入小火箭时，请看 [Shadowrocket 节点订阅试用与验证](shadowrocket.md)。
+统一订阅中心按响应内容识别订阅格式，文件后缀和 `Content-Type` 只作参考。将订阅导入小火箭时，请看 [Shadowrocket 节点订阅](shadowrocket.md)。
 
-在线和文件更新都保留原始配置。Flower 和 Imm 的 Provider 可根据上游 hosts 改写入口并保留 TLS 身份。只有符合 [main 联动条件](usage.md#主配置与-imm-dns-同步) 的 Imm 完整配置才生成配套 DNS 快照。节点列表缺少 DNS 时不会用空策略替换原配置。验证缓存不会写入下发的 YAML。
+在线和文件更新都保留原始配置。完整配置中的 `hosts` 可用于展开 Provider 节点入口并保留 TLS 握手域名。小火箭支持[按订阅开启专用 DoH](usage.md#刷新解析-ip)。只有符合 [main 联动条件](usage.md#主配置与-imm-dns-同步) 的 Imm 完整配置才生成 Clash 主配置的配套 DNS 快照。节点列表缺少 DNS 时不会用空策略替换原配置。验证缓存不会写入下发的 YAML。
 
 ## 文件和在线更新
 
@@ -28,10 +28,7 @@
 | SIP008 Shadowsocks JSON        | 支持     | 转成 Mihomo `ss` 节点                           |
 | SSD (`ssd://`)                 | 支持     | 展开默认值和服务器覆盖值，转成 Mihomo `ss` 节点 |
 
-完整 Clash/Mihomo YAML 保留完整配置；当它的原生 `proxy-providers` 指向本实例时，
-`/provider/:slug/:token` 返回的是这些 Provider 解析后的有效节点集（物化），而不是
-配置里手写的 inline `proxies`。详见
-[统一母包方案](unified-subscription-backup-plan.md) 的「Provider 物化」。
+当 Clash/Mihomo 的 `proxy-providers` 指向本实例时，Worker 可将这些 Provider 的有效节点与内联 `proxies` 合并后，通过 `/provider/:slug/:token` 分发。详见 [main 聚合与实时分发](usage.md#main-聚合与实时分发)。
 
 表中的 YAML/JSON、URI、SIP008 和 SSD 还支持以下输入变化：
 
@@ -70,22 +67,6 @@ Shadowrocket 常见的 VMess URL 参数 `remarks`、`obfs=websocket`、
 官方节点字段，不把它重新降级为 URI。因此 WireGuard、SSH 等没有通用机场分享
 URI 的 Mihomo 节点仍可通过原生 Clash/Mihomo 对象保存；最终可用性取决于客户端
 所使用的 Mihomo 内核版本。
-
-## 本次补齐内容
-
-与开始本次工作前的 `main` 分支相比：
-
-| 能力                            | 修复前           | 当前                                      |
-| ------------------------------- | ---------------- | ----------------------------------------- |
-| Base64 URI 列表                 | 支持标准单层输入 | 增加 URL-safe、缺 padding 和有界多层解码  |
-| Base64 YAML/JSON                | 不支持           | 支持                                      |
-| 整体 URL 编码订阅               | 不支持           | 支持                                      |
-| BOM、CR-only、混合大小写 scheme | 不完整           | 支持                                      |
-| 直接 JSON 代理数组              | 不支持           | 支持                                      |
-| SSD                             | 不支持           | 支持默认值、节点覆盖和 plugin options     |
-| VMess URL 风格                  | 仅 Base64 JSON   | 增加 Xray/Shadowrocket URL 风格和常用别名 |
-| Snell URI                       | 不支持           | 支持并转为 Mihomo Snell 节点              |
-| 范围外配置错误                  | 多数返回泛化错误 | 对各客户端专属格式返回明确错误            |
 
 ## 明确不支持
 

@@ -2,7 +2,7 @@
 
 **2026-12-15 稳定版兼容约定**　继续使用 Worker v1 交换包和 SlClash 外层备份格式。下载优化仅用于普通 YAML 响应，带版本化 Accept 的请求仍走 ZIP 生成器。依赖可并行读取，导出顺序和历史版本引用保持不变。DNS 验证记录、探测密钥和路由器恢复状态不进入交换包。回归步骤见[验收记录](subscription-compatibility-validation.md)。
 
-> 以下为历史设计。当前行为以[联动说明](usage.md#历史版本与-slclash-备份)、[备份恢复](vault-recovery.md)和[回归测试](../scripts/test-slclash.ps1)为准。
+> 以下为历史设计。独立主配置接口 `/main-config/:token` 和 `/api/main-config*` 已退役。现有 `main` 订阅继续使用 `/config/main/:token`，托管快照仍保存在 `vault/main-config/managed/`。当前行为以[联动说明](usage.md#历史版本与-slclash-备份)、[备份恢复](vault-recovery.md)和[回归测试](../scripts/test-slclash.ps1)为准。
 
 ## 已实现的联动边界
 

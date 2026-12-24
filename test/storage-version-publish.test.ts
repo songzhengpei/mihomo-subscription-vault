@@ -13,17 +13,13 @@ import {
   getVersionYamlForExport,
   getVersionJsonForExport,
   getLatestJsonForExport,
-  rollbackLatest,
   VersionPublishError,
 } from "../src/services/storage.ts";
 import { validateSlug } from "../src/security/ssrf.ts";
 import type {
   PublishVersionInput,
-  ProviderVersionMeta,
-  LatestVersionPointer,
   LatestJson,
   PublishDependencies,
-  ProviderMeta,
 } from "../src/types.ts";
 import { isLatestVersionPointerV1 } from "../src/types.ts";
 
@@ -618,7 +614,7 @@ describe("publishProviderVersion", () => {
     const input = createTestInput();
     const deps1 = fixedDeps("20260101T000000Z-9e20490d-etago01");
 
-    const result1 = await publishProviderVersion(
+    await publishProviderVersion(
       mockBucket as unknown as R2Bucket,
       input,
       deps1,

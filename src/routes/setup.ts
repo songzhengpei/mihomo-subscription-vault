@@ -1,6 +1,6 @@
 import { readLimitedBody } from "../security/request-body.ts";
 import { isValidInstanceSecret } from "../security/credential-crypto.ts";
-import { appName, brand, favicon } from "../ui/identity.ts";
+import { appName, brand, favicon, themeInit } from "../ui/identity.ts";
 import { baseStyles } from "../ui/styles.ts";
 import type { Env } from "../types.ts";
 import { hasAllowedWriteOrigin } from "../security/auth.ts";
@@ -42,6 +42,7 @@ function setupPageResponse(secretAvailable: boolean): Response {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>初始化 · ${appName}</title>
+  ${themeInit}
   ${favicon}
   <style>
     ${baseStyles}
@@ -56,7 +57,10 @@ function setupPageResponse(secretAvailable: boolean): Response {
     .btn{margin-top:10px;width:100%}
     .message{min-height:24px;margin-top:14px;color:var(--bad);white-space:pre-wrap}
     .result{display:none;margin-top:20px;padding-top:16px;border-top:1px solid var(--line)}
-    .result code{display:block;overflow-wrap:anywhere;margin:6px 0 14px}
+    .result p{margin:4px 0 16px}
+    .token-label{display:flex;align-items:center;justify-content:space-between;gap:12px}
+    .token-label .btn{width:auto;margin:0;font-size:13px;padding:5px 12px}
+    .result code{display:block;overflow-wrap:anywhere;margin:6px 0 18px;user-select:all}
     .result a{color:var(--ink);font-weight:600}
   </style>
 </head>
@@ -75,15 +79,35 @@ function setupPageResponse(secretAvailable: boolean): Response {
     <div id="message" class="message" role="alert"></div>
     <section id="result" class="result">
       <strong>初始化完成</strong>
-      <p>以下 API Token 只显示一次；普通网页使用不需要它。</p>
+      <p>以下 Token 只显示一次，请妥善保存。日常登录只需用户名和密码。</p>
+      <div class="token-label">管理 API Token<button class="btn" type="button" data-copy="admin-token" aria-live="polite">复制管理 Token</button></div>
       <code id="admin-token"></code>
-      <p>Provider 下载 Token：</p>
+      <div class="token-label">下载 Token<button class="btn" type="button" data-copy="download-token" aria-live="polite">复制下载 Token</button></div>
       <code id="download-token"></code>
       <a href="/admin">进入管理后台 →</a>
     </section>
   </main>
   <script>
     const form=document.getElementById('setup-form');
+    for (const button of document.querySelectorAll('[data-copy]')) {
+      const label = button.textContent;
+      let reset;
+      button.addEventListener('click', async () => {
+        const value = document.getElementById(button.dataset.copy).textContent;
+        if (!value || button.disabled) return;
+        clearTimeout(reset);
+        button.disabled = true;
+        try {
+          await navigator.clipboard.writeText(value);
+          button.textContent = '已复制';
+        } catch {
+          button.textContent = '请手动复制';
+        } finally {
+          button.disabled = false;
+          reset = setTimeout(() => { button.textContent = label; }, 2500);
+        }
+      });
+    }
     form.addEventListener('submit',async(event)=>{
       event.preventDefault();
       const message=document.getElementById('message');
@@ -97,6 +121,7 @@ function setupPageResponse(secretAvailable: boolean): Response {
         if(!response.ok||!body.ok)throw new Error(body.error?.message||'初始化失败');
         document.getElementById('admin-token').textContent=body.data.adminToken;
         document.getElementById('download-token').textContent=body.data.downloadToken;
+        form.reset();
         document.getElementById('result').style.display='block';
         form.style.display='none';
       }catch(error){message.textContent=error instanceof Error?error.message:'初始化失败';button.disabled=false}

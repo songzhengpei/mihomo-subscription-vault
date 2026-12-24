@@ -1,4 +1,4 @@
-import { appName, brand, favicon } from "./identity.ts";
+import { appName, brand, favicon, themeInit } from "./identity.ts";
 import { landscape } from "./landscape.ts";
 import { baseStyles } from "./styles.ts";
 
@@ -265,6 +265,7 @@ export function getLoginHtml() {
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
   <title>登录 · ${appName}</title>
+  ${themeInit}
   ${favicon}
   <style>${baseStyles}${loginStyles}</style>
 </head>

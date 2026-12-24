@@ -11,7 +11,6 @@ import { isAlias, isMap, isScalar, isSeq, parseDocument, Scalar } from "yaml";
 import type { YAMLMap, YAMLSeq } from "yaml";
 import type { Env, ProxyNode } from "../types.ts";
 import { verifyDownloadAuth } from "../security/auth.ts";
-import { validateMainConfigYaml } from "./main-config-storage.ts";
 import {
   getLatest,
   managedProfileKey,
@@ -20,9 +19,12 @@ import {
   sha256Hex,
   resolveAndVerifyProfileBytes,
 } from "./storage.ts";
-import { generateProviderYaml, parseAndValidateProvider } from "./validator.ts";
+import {
+  generateProviderYaml,
+  parseAndValidateProvider,
+  validateMainConfigYaml,
+} from "./validator.ts";
 import { rewriteProviderHosts } from "./provider-hosts.ts";
-import { removeImmServerOverrides } from "./main-provider-config.ts";
 
 const dnsAnchor = "airportPrivateDNS";
 const generated = "由 imm 订阅更新生成";
@@ -39,6 +41,28 @@ function record(input: unknown): Record<string, unknown> {
   return input && typeof input === "object" && !Array.isArray(input)
     ? (input as Record<string, unknown>)
     : {};
+}
+
+function removeImmServerOverrides(provider: YAMLMap, hosts: YAMLMap): void {
+  const override = provider.get("override", true);
+  if (!isMap(override)) return;
+  const expressions = override.get("override-expr", true);
+  if (!isSeq(expressions)) return;
+  const rewritten =
+    /^\(select\(\.server == "([^"\r\n]+)"\) \| \.server\) = "([^"\r\n]+)"$/;
+  const removed = new Set<string>();
+  expressions.items = expressions.items.filter((item) => {
+    if (!isScalar(item) || typeof item.value !== "string") return true;
+    const match = rewritten.exec(item.value);
+    if (!match) return true;
+    const [, source, target] = match;
+    if (!source || !target || hosts.get(source) !== target) return true;
+    removed.add(source);
+    return false;
+  });
+  for (const source of removed) hosts.delete(source);
+  if (removed.size && !expressions.items.length)
+    override.delete("override-expr");
 }
 
 function normalizedImm(raw: Record<string, unknown>, proxies: ProxyNode[]) {
@@ -295,7 +319,7 @@ export async function syncImmMainConfig(
         "手搓主配置缺少节点 DNS 策略、普通 DNS 策略或 fake-IP 排除列表",
       );
     }
-    removeImmServerOverrides(provider, hosts, () => true);
+    removeImmServerOverrides(provider, hosts);
     for (const map of [policy, generalPolicy]) {
       const notes = clearGenerated(map, true);
       for (const [host, endpoints] of imm.policy) {

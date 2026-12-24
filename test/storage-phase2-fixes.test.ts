@@ -10,7 +10,6 @@ import {
   getVersionJsonForExport,
   getLatestJsonForExport,
   rollbackLatest,
-  VersionPublishError,
 } from "../src/services/storage.ts";
 import { isLatestVersionPointerV1 } from "../src/types.ts";
 import type {
@@ -18,7 +17,6 @@ import type {
   PublishDependencies,
   LatestJson,
   LatestVersionPointer,
-  StoredLatestPointer,
 } from "../src/types.ts";
 
 // ---------------------------------------------------------------------------
@@ -176,14 +174,6 @@ async function sha256(content: string): Promise<string> {
   return Array.from(new Uint8Array(hash))
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
-}
-
-async function writeLegacyLatest(
-  bucket: MockR2Bucket,
-  slug: string,
-  data: LatestJson,
-): Promise<void> {
-  await bucket.put(`providers/${slug}/latest.json`, JSON.stringify(data));
 }
 
 async function writeLegacyVersionYaml(

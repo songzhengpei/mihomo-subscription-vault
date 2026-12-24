@@ -47,7 +47,160 @@ function fixture() {
   };
 }
 
+describe("bulk updates", () => {
+  function batchPage() {
+    const providers = [
+      "main",
+      "manual",
+      "pending",
+      "alpha",
+      "beta",
+      "gamma",
+      "delta",
+      "epsilon",
+      "zeta",
+    ].map((slug) => ({
+      slug,
+      sourceUrl: slug === "manual" ? "" : "https://example.org/" + slug,
+      fetchMode: "auto",
+    }));
+    const pending = new Set(["pending"]);
+    const button = { disabled: false };
+    const status = { textContent: "" };
+    const publish = vi.fn();
+    const reconcile = vi.fn();
+    const saved = vi.fn();
+    const finish = vi.fn((_id, res) => res.outcome);
+    const code = workspaceScript.slice(
+      workspaceScript.indexOf("async function runUpdate("),
+      workspaceScript.indexOf("function saveEdit("),
+    );
+    const page: { updateAll(): Promise<void>; logout(): void } = new Function(
+      "byId",
+      "cachedProviders",
+      "pending",
+      "publishSubscription",
+      "finishUpdate",
+      "loadProviders",
+      "upsertProviderLocal",
+      "let loggedIn=true,sessionGeneration=0,providersLoaded=true,currentTab='list';" +
+        "const USER_AGENT_OPTIONS=['ua'],setRowBusy=()=>{},startUpdate=slug=>slug,invalidateSecondaryViews=()=>{};" +
+        code +
+        "return {updateAll, logout(){sessionGeneration++; pending.clear(); updatingAll=false;}};",
+    )(
+      (id: string) =>
+        id === "update-all"
+          ? button
+          : id === "update-all-status"
+            ? status
+            : null,
+      providers,
+      pending,
+      publish,
+      finish,
+      reconcile,
+      saved,
+    );
+    return {
+      ...page,
+      providers,
+      pending,
+      button,
+      status,
+      publish,
+      finish,
+      reconcile,
+      saved,
+    };
+  }
+
+  it("runs two at a time, rechecks queued sources, summarizes results and reconciles once", async () => {
+    const page = batchPage();
+    const success = { ok: true, data: {}, outcome: "success" };
+    let resume!: (value: unknown) => void;
+    page.publish
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resume = resolve;
+        }),
+      )
+      .mockResolvedValueOnce({ ok: false, outcome: "failure" })
+      .mockResolvedValueOnce({ ...success, outcome: "partial" })
+      .mockResolvedValue(success);
+    const work = page.updateAll();
+    expect(page.button.disabled).toBe(true);
+    expect(page.status.textContent).toContain("0 / 6");
+    expect(page.publish.mock.calls.map(([, slug]) => slug)).toEqual([
+      "alpha",
+      "beta",
+    ]);
+    page.pending.add("gamma");
+    page.providers.find((p) => p.slug === "delta")!.sourceUrl = "";
+    page.providers.find((p) => p.slug === "epsilon")!.sourceUrl =
+      "https://example.org/changed";
+    await page.updateAll();
+    resume(success);
+    await work;
+    expect(page.publish.mock.calls.map(([, slug]) => slug)).toEqual([
+      "alpha",
+      "beta",
+      "epsilon",
+      "zeta",
+    ]);
+    expect(page.publish.mock.calls[2]![3]).toBe("https://example.org/changed");
+    expect(page.finish).toHaveBeenCalledTimes(4);
+    expect(page.reconcile).toHaveBeenCalledOnce();
+    expect(page.status.textContent).toContain(
+      "成功 2 · 部分成功 1 · 失败 1 · 跳过 5",
+    );
+    expect(page.pending).toEqual(new Set(["pending", "gamma"]));
+    expect(page.button.disabled).toBe(false);
+  });
+
+  it("stops at logout and never writes into a new session", async () => {
+    const page = batchPage();
+    page.publish.mockResolvedValue({ ok: true, data: {}, outcome: "success" });
+    const work = page.updateAll();
+    page.logout();
+    page.status.textContent = "new session";
+    await work;
+    expect(page.status.textContent).toBe("new session");
+    expect(page.publish).toHaveBeenCalledTimes(2);
+    expect(page.finish).not.toHaveBeenCalled();
+    expect(page.reconcile).not.toHaveBeenCalled();
+    expect(page.saved).not.toHaveBeenCalled();
+  });
+
+  it("does not start the queue when no online sources are eligible", async () => {
+    const page = batchPage();
+    page.providers.splice(3);
+    await page.updateAll();
+    expect(page.publish).not.toHaveBeenCalled();
+    expect(page.status.textContent).toContain("没有可更新的在线订阅");
+    expect(page.button.disabled).toBe(false);
+  });
+});
+
 describe("shared modal handling", () => {
+  it("submits edit dialogs on Enter while leaving cancel and close inert", () => {
+    const html = getAdminHtml();
+    for (const [modal, handler] of [
+      ["edit-modal", "saveEdit"],
+      ["llm-modal", "saveLlmEdit"],
+    ]) {
+      const form = html.split('id="' + modal + '"')[1]!.split("</form>")[0]!;
+      expect(form).toContain("<form ");
+      expect(form).toContain(
+        'onsubmit="event.preventDefault();' + handler + '()"',
+      );
+      expect(form.match(/type="submit"/g)).toHaveLength(1);
+      expect(form.match(/type="button"/g)).toHaveLength(2);
+    }
+    expect(html).toContain(
+      'id="llm-api-key" type="password" minlength="8" maxlength="512"',
+    );
+  });
+
   it("clears the local QR sheet on dismiss and ignores a late links response", async () => {
     const data = new Map<
       string,

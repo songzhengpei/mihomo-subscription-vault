@@ -1,7 +1,6 @@
 import type { Env } from "../types.ts";
 import { distributionHeaders } from "./distribution-headers.ts";
 import { readManagedMainProfile } from "../services/imm-main-sync.ts";
-import { prepareMainProviderConfig } from "../services/main-provider-config.ts";
 import { validateSlug } from "../security/ssrf.ts";
 import { verifyDownloadAuth } from "../security/auth.ts";
 import {
@@ -11,11 +10,6 @@ import {
   PublicProviderError,
   VersionPublishError,
 } from "../services/storage.ts";
-import {
-  readAndVerifyCurrentMainConfigBytes,
-  resolveCurrentMainConfigMetadata,
-  MainConfigError,
-} from "../services/main-config-storage.ts";
 import {
   buildUnifiedExport,
   UnifiedExportError,
@@ -61,21 +55,6 @@ const PROVIDER_ERROR_MAP: Record<string, ErrorMapping> = {
     message: "完整配置存储完整性验证失败",
   },
 };
-
-const MAIN_CONFIG_ERROR_MAP: Record<string, ErrorMapping> = {
-  MAIN_CONFIG_NOT_FOUND: {
-    status: 404,
-    code: "MAIN_CONFIG_NOT_FOUND",
-    message: "主配置不存在",
-  },
-  MAIN_CONFIG_CORRUPTED: {
-    status: 500,
-    code: "MAIN_CONFIG_CORRUPTED",
-    message: "主配置存储完整性验证失败",
-  },
-};
-
-const MAIN_NOT_FOUND = MAIN_CONFIG_ERROR_MAP["MAIN_CONFIG_NOT_FOUND"]!;
 
 // --- Response helpers ---
 
@@ -226,18 +205,14 @@ export async function handleConfig(
         });
       }
 
-      // main HEAD also needs the rendered content to compute the correct ETag.
+      // main HEAD must select the same verified managed snapshot as GET.
       const bucket = env.SUBSCRIPTION_BUCKET;
       const core = await resolveProfileCore(bucket, slug);
       const managed =
         slug === "main"
           ? await readManagedMainProfile(bucket, core.pointer.versionId)
           : undefined;
-      const source = managed ?? (await readVerifiedProfileBytes(bucket, core));
-      const profile =
-        slug === "main"
-          ? await prepareMainProviderConfig(source, env, request.url)
-          : source;
+      const profile = managed ?? (await readVerifiedProfileBytes(bucket, core));
       return profileResponse(
         request,
         core.meta.distribution,
@@ -272,117 +247,6 @@ export async function handleConfig(
     // Any storage-layer error indicates corruption
     if (e instanceof VersionPublishError) {
       return errorResponse(PROVIDER_ERROR_MAP["CONFIG_CORRUPTED"]!, isHead);
-    }
-    return internalErrorResponse(isHead);
-  }
-}
-
-// --- /main-config/:token handler ---
-
-export async function handleMainConfig(
-  request: Request,
-  env: Env,
-): Promise<Response> {
-  const isHead = request.method === "HEAD";
-  const isGet = request.method === "GET";
-
-  // 1. Method check
-  if (!isGet && !isHead) {
-    return methodNotAllowedResponse();
-  }
-
-  // 2. Token validation
-  if (!verifyDownloadAuth(new URL(request.url), env)) {
-    return forbiddenResponse(isHead);
-  }
-
-  try {
-    if (isGet) {
-      // 3a. GET: full integrity verification
-      const resolved = await readAndVerifyCurrentMainConfigBytes(
-        env.SUBSCRIPTION_BUCKET,
-      );
-
-      // 4. Not found (never created)
-      if (!resolved) {
-        return errorResponse(MAIN_NOT_FOUND, false);
-      }
-
-      // 5. Disabled check
-      if (resolved.pointer.status === "disabled") {
-        return errorResponse(MAIN_NOT_FOUND, false);
-      }
-
-      const etag = `"${resolved.sha256}"`;
-
-      // 6. Conditional request — AFTER full verification
-      if (matchesStrongETag(request.headers.get("If-None-Match"), etag)) {
-        const headers: Record<string, string> = {
-          "Content-Type": "text/yaml; charset=utf-8",
-          ETag: etag,
-          "Cache-Control": "no-store",
-          "Content-Length": String(resolved.contentLength),
-        };
-        return new Response(null, { status: 304, headers });
-      }
-
-      // 7. Build response
-      const headers: Record<string, string> = {
-        "Content-Type": "text/yaml; charset=utf-8",
-        ETag: etag,
-        "Cache-Control": "no-store",
-        "Content-Length": String(resolved.contentLength),
-      };
-      return new Response(resolved.bytes, { status: 200, headers });
-    } else {
-      // 3b. HEAD: metadata-only verification
-      const resolved = await resolveCurrentMainConfigMetadata(
-        env.SUBSCRIPTION_BUCKET,
-      );
-
-      // 4. Not found
-      if (!resolved) {
-        return errorResponse(MAIN_NOT_FOUND, true);
-      }
-
-      // 5. Disabled check
-      if (resolved.pointer.status === "disabled") {
-        return errorResponse(MAIN_NOT_FOUND, true);
-      }
-
-      const etag = `"${resolved.sha256}"`;
-
-      // 6. Conditional request
-      if (matchesStrongETag(request.headers.get("If-None-Match"), etag)) {
-        const headers: Record<string, string> = {
-          "Content-Type": "text/yaml; charset=utf-8",
-          ETag: etag,
-          "Cache-Control": "no-store",
-          "Content-Length": String(resolved.contentLength),
-        };
-        return new Response(null, { status: 304, headers });
-      }
-
-      // 7. Build response (no body)
-      const headers: Record<string, string> = {
-        "Content-Type": "text/yaml; charset=utf-8",
-        ETag: etag,
-        "Cache-Control": "no-store",
-        "Content-Length": String(resolved.contentLength),
-      };
-      return new Response(null, { status: 200, headers });
-    }
-  } catch (e) {
-    if (e instanceof MainConfigError) {
-      const mapping = MAIN_CONFIG_ERROR_MAP[e.code];
-      if (mapping) {
-        return errorResponse(mapping, isHead);
-      }
-      // Any other MainConfigError from the resolver indicates corruption
-      return errorResponse(
-        MAIN_CONFIG_ERROR_MAP["MAIN_CONFIG_CORRUPTED"]!,
-        isHead,
-      );
     }
     return internalErrorResponse(isHead);
   }

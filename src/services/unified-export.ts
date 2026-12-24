@@ -13,7 +13,6 @@ import { hasNodeStats } from "../types.ts";
 import * as storage from "./storage.ts";
 import { precomputeZip, streamZip } from "./zip.ts";
 import jsYaml from "js-yaml";
-import { validateSlug } from "../security/ssrf.ts";
 
 const MAX_UNIFIED_EXPORT_BYTES = 20 * 1024 * 1024;
 const DOWNLOAD_TOKEN_RE = /^[A-Za-z0-9._~-]+$/;

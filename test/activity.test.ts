@@ -117,6 +117,47 @@ function activityPage(...slugs: string[]) {
 }
 
 describe("subscription update activity", () => {
+  it("labels the effective channel without exposing an unrecognized method", async () => {
+    const page = activityPage("main");
+    const local = page.startUpdate("main", "Main", "auto");
+    page.renderActivity();
+    expect(page.list()).toContain('class="activity-channel">自动<');
+    expect(
+      page.finishUpdate(local, { ok: true, data: { fetchMethod: "relay" } }),
+    ).toBe("success");
+    page.renderActivity();
+    expect(page.list()).toContain('class="activity-channel">中继<');
+    page.logout();
+    page.login();
+    page.api.mockResolvedValue({
+      ok: true,
+      data: [
+        {
+          method: "auto",
+          trace: { attempts: [{ method: "direct" }, { method: "browser" }] },
+        },
+        { method: "direct" },
+        { method: "upload" },
+        { method: "relay" },
+        { method: "<img>" },
+        { method: "constructor" },
+      ].map((item, i) => ({
+        ...item,
+        id: String(i),
+        slug: "test",
+        started: i,
+        state: "failure",
+      })),
+    });
+    await page.loadActivity();
+    for (const channel of ["直连", "浏览器", "中继", "上传"]) {
+      expect(page.list()).toContain(
+        'class="activity-channel">' + channel + "<",
+      );
+    }
+    expect(page.list()).not.toMatch(/constructor|img|自动/);
+  });
+
   it("keeps a completed update until dismissed and retains the concise result in the list", () => {
     const page = activityPage("main");
     const id = page.startUpdate("main", "主订阅");

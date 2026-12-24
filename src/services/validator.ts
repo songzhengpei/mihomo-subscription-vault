@@ -1,23 +1,30 @@
 import * as yaml from "js-yaml";
-import type { ClashConfig, ProxyNode, ProxyProviderEntry } from "../types.ts";
+import type { ProxyNode, ProxyProviderEntry } from "../types.ts";
 import {
   convertSubscriptionContent,
   decodeSubscriptionLayer,
 } from "./subscription-converter.ts";
 
-export function isBase64Content(text: string): boolean {
-  const trimmed = text.replace(/^\uFEFF/, "").trim();
-  if (trimmed.length < 20) return false;
-  const base64Regex = /^[A-Za-z0-9+/_=\s-]+$/;
-  const lines = trimmed
-    .split(/\r\n|\n|\r/)
-    .filter((line) => line.trim().length > 0);
-  if (lines.length <= 1) {
-    return (
-      base64Regex.test(trimmed) && trimmed.replace(/\s+/g, "").length > 100
-    );
+export function validateMainConfigYaml(content: string): void {
+  if (!content || typeof content !== "string") {
+    throw new Error("YAML 内容不能为空");
   }
-  return false;
+
+  let doc: unknown;
+  try {
+    doc = yaml.load(content, { json: true });
+  } catch {
+    // Do not expose js-yaml error details to external callers
+    throw new Error("YAML 语法无效");
+  }
+
+  if (doc === null || doc === undefined) {
+    throw new Error("YAML 内容不能为空文档");
+  }
+
+  if (typeof doc !== "object" || Array.isArray(doc)) {
+    throw new Error("YAML 根节点必须是映射对象");
+  }
 }
 
 export interface ParsedProviderResult {

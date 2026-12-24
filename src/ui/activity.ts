@@ -85,6 +85,15 @@ export const activityScript = String.raw`
       return Number.isFinite(ms) && Math.abs(ms) <= 8640000000000000;
     }
 
+    // Show the actual channel after automatic fallback, never arbitrary trace text.
+    function activityChannel(method, trace) {
+      const channels = { direct: '直连', browser: '浏览器', relay: '中继', upload: '上传' };
+      for (const key of [method, trace?.attempts?.at?.(-1)?.method, trace?.mode]) {
+        if (typeof key === 'string' && Object.hasOwn(channels, key)) return channels[key];
+      }
+      return method === 'auto' || trace?.mode === 'auto' ? '自动' : '';
+    }
+
     function readSavedActivity(records) {
       const next = new Map();
       for (const row of records) {
@@ -99,6 +108,7 @@ export const activityScript = String.raw`
           state === 'partial' ? partialUpdate(row.settingsFailed, row.sync, row.trace?.stagingSaved === false, shadowrocketFailed) : '';
         next.set(row.id, {
           slug: row.slug, state, started: row.started,
+          channel: activityChannel(row.method, row.trace),
           done: activityDateValid(row.done) ? row.done : null,
           elapsed: Number.isFinite(row.elapsed) && row.elapsed >= 0 ? row.elapsed : null,
           nodes: Number.isInteger(row.nodes) && row.nodes >= 0 ? row.nodes : null,
@@ -149,9 +159,10 @@ export const activityScript = String.raw`
       else renderActivityNotice();
     }
 
-    function startUpdate(slug, name) {
+    function startUpdate(slug, name, method) {
       const item = {
         id: ++updateSequence, slug: String(slug || ''), name: activityText(name || slug),
+        channel: activityChannel(method),
         started: Date.now(), state: 'running', reason: '', seen: false, closed: false
       };
       updateEntries.unshift(item);
@@ -166,6 +177,7 @@ export const activityScript = String.raw`
       if (!item || item.state !== 'running') return;
       const data = res?.data;
       const published = res?.ok === true && !!data;
+      item.channel = activityChannel(data?.fetchMethod, res?.trace) || item.channel;
       item.activityId = typeof res?.activityId === 'string' ? res.activityId : '';
       item.unsaved = res?.activitySaved === false;
       item.done = Date.now();
@@ -194,6 +206,7 @@ export const activityScript = String.raw`
       }
       byId('activity-live').textContent = [item.name, activityLabels[item.state].title, item.reason].filter(Boolean).join(' ');
       updateActivityViews();
+      return item.state;
     }
 
     function activityDuration(ms) {
@@ -235,7 +248,8 @@ export const activityScript = String.raw`
       const label = activityLabels[item.state];
       return '<li class="activity-item activity-' + item.state + '">' +
         '<span class="activity-glyph" aria-hidden="true">' + icon(label.icon, 19) + '</span>' +
-        '<span class="activity-copy"><span class="activity-title">' + esc(name) + '</span>' +
+        '<span class="activity-copy"><span class="activity-title">' + esc(name) +
+        (item.channel ? '<small class="activity-channel">' + item.channel + '</small>' : '') + '</span>' +
         (summary ? '<span class="activity-meta">' + summary + '</span>' : '') + '</span>' +
         '<span class="activity-time">' + activityTime(item.started) + '</span>' +
         '<span class="activity-result">' + label.title + '</span></li>';

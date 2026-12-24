@@ -13,9 +13,7 @@ import { isLatestVersionPointerV1 } from "../src/types.ts";
 import type {
   PublishVersionInput,
   PublishDependencies,
-  LatestJson,
   LatestVersionPointer,
-  StoredLatestPointer,
 } from "../src/types.ts";
 
 // ---------------------------------------------------------------------------
@@ -180,13 +178,6 @@ async function countVersionDirs(
   bucket: MockR2Bucket,
   slug: string,
 ): Promise<number> {
-  const keys = bucket.getRaw("providers/" + slug)
-    ? [...bucket["store"].keys()].filter((k) =>
-        k.startsWith(`providers/${slug}/versions/`),
-      )
-    : [...bucket["store"].keys()].filter((k) =>
-        k.startsWith(`providers/${slug}/versions/`),
-      );
   const versionIds = new Set<string>();
   for (const k of [...bucket["store"].keys()]) {
     if (!k.startsWith(`providers/${slug}/versions/`)) continue;
@@ -626,7 +617,6 @@ describe("Legacy rollback integrity checks", () => {
     const slug = "leg-hash";
     const yaml =
       "proxies:\n  - name: test\n    type: ss\n    server: s.com\n    port: 443";
-    const realSha = await sha256(yaml);
 
     // Write YAML
     await mockBucket.put(`providers/${slug}/versions/v1.yaml`, yaml);

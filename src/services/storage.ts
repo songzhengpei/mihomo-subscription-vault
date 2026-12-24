@@ -1,14 +1,12 @@
 import type {
   DnsMode,
-  Env,
   FetchMode,
   LatestJson,
   ProviderMeta,
-  ProviderListItem,
   ProviderListEntry,
   WebDAVConfig,
   HistoryItem,
-  VersionArtifact,
+  StagingItem,
   ProviderVersionMeta,
   LatestVersionPointer,
   PublishVersionInput,
@@ -83,19 +81,6 @@ function stagingRawPath(slug: string, requestId: string): string {
   return `providers/${slug}/staging/${requestId}.raw`;
 }
 
-function generateVersionId(): string {
-  const now = new Date();
-  const ts = now
-    .toISOString()
-    .replace(/[-:]/g, "")
-    .replace(/\.\d{3}Z$/, "Z");
-  const rand = crypto.getRandomValues(new Uint8Array(4));
-  const hex = Array.from(rand)
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-  return `${ts}-${hex}`;
-}
-
 // --- SHA-256 helper ---
 export async function sha256Hex(content: string): Promise<string> {
   const data = new TextEncoder().encode(content);
@@ -126,7 +111,7 @@ const HEX64 = /^[0-9a-f]{64}$/;
 
 /**
  * Safe single path segment. Restricted to the character set actually produced by
- * generateVersionId/generateVersionIdWithHash so that imported archives cannot
+ * generateVersionIdWithHash so that imported archives cannot
  * smuggle quotes or markup into R2 keys, response headers, or the admin UI.
  */
 const VERSION_ID_PATTERN = /^[A-Za-z0-9._-]{1,160}$/;
@@ -592,88 +577,6 @@ export async function getVersionYaml(
   const legacyObj = await bucket.get(legacyVersionYamlPath(slug, versionId));
   if (!legacyObj) return null;
   return legacyObj.text();
-}
-
-export async function writeVersion(
-  bucket: R2Bucket,
-  slug: string,
-  yamlContent: string,
-  meta: Omit<ProviderMeta, "versionId">,
-): Promise<ProviderMeta> {
-  const versionId = generateVersionId();
-  const fullMeta: ProviderMeta = { ...meta, versionId };
-
-  // Write immutable version files with If-None-Match: * (write only if object doesn't exist)
-  const yamlResult = await bucket.put(
-    legacyVersionYamlPath(slug, versionId),
-    yamlContent,
-    {
-      httpMetadata: { contentType: "text/yaml; charset=utf-8" },
-      onlyIf: { etagDoesNotMatch: "*" },
-    },
-  );
-  if (!yamlResult) {
-    throw new Error("版本 YAML 已存在或条件写入失败");
-  }
-
-  const jsonResult = await bucket.put(
-    legacyVersionJsonPath(slug, versionId),
-    JSON.stringify(fullMeta, null, 2),
-    {
-      httpMetadata: { contentType: "application/json" },
-      onlyIf: { etagDoesNotMatch: "*" },
-    },
-  );
-  if (!jsonResult) {
-    throw new Error("版本元数据已存在或条件写入失败");
-  }
-
-  // Update latest.json with CAS (compare old ETag)
-  const oldLatest = await bucket.get(latestPath(slug));
-  const latest: LatestJson = {
-    versionId,
-    sha256: meta.sha256,
-    updatedAt: meta.createdAt,
-  };
-  const latestResult = await bucket.put(
-    latestPath(slug),
-    JSON.stringify(latest, null, 2),
-    {
-      httpMetadata: { contentType: "application/json" },
-      onlyIf: oldLatest
-        ? { etagMatches: oldLatest.etag }
-        : { etagDoesNotMatch: "*" },
-    },
-  );
-  if (!latestResult) {
-    throw new Error("订阅已被另一更新修改，请重新执行");
-  }
-
-  return fullMeta;
-}
-
-export async function updateLatest(
-  bucket: R2Bucket,
-  slug: string,
-  versionId: string,
-  sha256: string,
-  updatedAt: string,
-): Promise<void> {
-  const oldLatest = await bucket.get(latestPath(slug));
-  const latest: LatestJson = { versionId, sha256, updatedAt };
-  const result = await bucket.put(
-    latestPath(slug),
-    JSON.stringify(latest, null, 2),
-    {
-      httpMetadata: { contentType: "application/json" },
-      onlyIf: oldLatest
-        ? { etagMatches: oldLatest.etag }
-        : { etagDoesNotMatch: "*" },
-    },
-  );
-  if (!result) {
-    throw new Error("回滚失败：订阅已被另一操作修改，请重试");
-  }
 }
 
 export async function listSlugs(bucket: R2Bucket): Promise<string[]> {
@@ -1338,20 +1241,6 @@ export async function getAllProviderMeta(
   return orderedSlugs.map((slug) => bySlug.get(slug)!).filter(Boolean);
 }
 
-export async function providerExists(
-  bucket: R2Bucket,
-  slug: string,
-): Promise<boolean> {
-  const latest = await getLatest(bucket, slug);
-  return latest !== null;
-}
-
-export async function listAllProviderSlugs(
-  bucket: R2Bucket,
-): Promise<string[]> {
-  return listSlugs(bucket);
-}
-
 // --- Staging ---
 
 // Successful updates already have an immutable, verified raw artifact.
@@ -1460,15 +1349,8 @@ export async function getStagingRaw(
 export async function listStaging(
   bucket: R2Bucket,
   slug: string,
-): Promise<
-  { requestId: string; status: string; fetchedAt: string; error?: string }[]
-> {
-  const items: {
-    requestId: string;
-    status: string;
-    fetchedAt: string;
-    error?: string;
-  }[] = [];
+): Promise<StagingItem[]> {
+  const items: StagingItem[] = [];
   let cursor: string | undefined;
 
   do {
@@ -1629,8 +1511,6 @@ export async function getLatestJsonForExport(
   const encoder = new TextEncoder();
   return encoder.encode(JSON.stringify(legacyView, null, 2));
 }
-
-export { generateVersionId };
 
 // --- Immutable object writer ---
 

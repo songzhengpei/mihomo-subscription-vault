@@ -1,6 +1,10 @@
 // Keep the first-run page and the authenticated console visually consistent.
 export const appName = "统一订阅中心";
 
+// Apply a valid preference before CSS paints. If storage is blocked or the
+// user has never switched, the palette follows prefers-color-scheme.
+export const themeInit = `<script data-theme-init>try{const t=localStorage.getItem('msv-theme');if(t==='dark'||t==='light')document.documentElement.dataset.theme=t}catch{}</script>`;
+
 // The negative spaces separate the three leaves even at favicon size.
 const leaves = `<path d="M2 11.5a3 3 0 0 1 1.94-2.8L20 2.6a2 2 0 0 1 2.7 1.87v4.18L6.5 14.8A5.5 5.5 0 0 0 3 19.94v10.7a3 3 0 0 1-1-2.24z" fill="#f39a56"/>
 <path d="M5 20a3.5 3.5 0 0 1 2.26-3.28L27 9.22a2.2 2.2 0 0 1 3 2.06v4.85l-17.72 6.75a5.7 5.7 0 0 0-3.68 5.33v6.2l-2.2-1.23A2.75 2.75 0 0 1 5 30.77z" fill="#e96b30"/>

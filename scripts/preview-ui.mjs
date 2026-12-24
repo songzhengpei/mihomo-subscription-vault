@@ -134,7 +134,8 @@ function installPreview(zip, startOnLogin, appName, defaultWebDAVPath) {
     };
   }
   function delivery(p) {
-    const providerNodeCount = p.nodeCount;
+    // Include a main snapshot whose live dependencies have since changed.
+    const providerNodeCount = p.slug === "main" ? p.nodeCount + 8 : p.nodeCount;
     const skippedCount =
       p.slug === "backup" ? 3 : p.slug === "lab" ? p.nodeCount : 0;
     return {
