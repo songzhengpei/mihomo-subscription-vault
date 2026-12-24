@@ -12,8 +12,10 @@ import { isAlias, isMap, isScalar, isSeq, parseDocument, Scalar } from "yaml";
 import type { YAMLMap, YAMLSeq } from "yaml";
 import type { Env, ProxyNode } from "../types.ts";
 import { verifyDownloadAuth } from "../security/auth.ts";
+import { distributionHeaders } from "../routes/distribution-headers.ts";
 import {
   getLatest,
+  getProviderMeta,
   readNetworkSettings,
   managedProfileKey,
   getProviderSourceSettings,
@@ -460,17 +462,31 @@ export async function handleManagedImm(
   if (!verifyDownloadAuth(new URL(request.url), env))
     return new Response(null, { status: 403 });
   if (!digestPattern.test(digest)) return new Response(null, { status: 404 });
-  const object = await env.SUBSCRIPTION_BUCKET.get(artifactKey(digest));
+  const bucket = env.SUBSCRIPTION_BUCKET;
+  const [object, latest] = await Promise.all([
+    bucket.get(artifactKey(digest)),
+    getLatest(bucket, "imm", {
+      includeGeneratorVersion: false,
+      includeMeta: true,
+    }).catch(() => null),
+  ]);
   if (!object) return new Response(null, { status: 404 });
   const bytes = await object.arrayBuffer();
   if ((await sha256(bytes)) !== digest)
     return new Response(null, { status: 500 });
   const etag = `"${digest}"`;
-  const headers = {
+  const headers = new Headers({
     "Content-Type": "text/yaml; charset=utf-8",
     "Cache-Control": "no-store",
     ETag: etag,
-  };
+    "Content-Length": String(bytes.byteLength),
+  });
+  const meta =
+    latest?.meta?.distribution ??
+    (latest
+      ? await getProviderMeta(bucket, "imm", latest.versionId).catch(() => null)
+      : null);
+  if (meta) distributionHeaders(headers, meta);
   if (request.headers.get("If-None-Match") === etag)
     return new Response(null, { status: 304, headers });
   return new Response(request.method === "HEAD" ? null : bytes, { headers });

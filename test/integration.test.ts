@@ -273,13 +273,17 @@ dns:
 ${alias ? `hosts:\n  ${host}: ${alias}\n` : ""}`;
   }
 
-  function stubImm(source: string, usable = true) {
+  function stubImm(
+    source: string,
+    usable = true,
+    responseHeaders?: Record<string, string>,
+  ) {
     const lookedUp: string[] = [];
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: string | URL, options?: RequestInit) => {
         if (new URL(input).hostname === "upstream.example.com")
-          return new Response(source);
+          return new Response(source, { headers: responseHeaders });
         expect(options?.redirect).toBe("manual");
         const query = decode(Buffer.from(options?.body as Uint8Array));
         const host = query.questions![0]!.name;
@@ -428,6 +432,51 @@ ${alias ? `hosts:\n  ${host}: ${alias}\n` : ""}`;
     expect(await (await mainProfile()).text()).toContain(
       "/managed-provider/imm/",
     );
+  });
+
+  it("forwards latest imm Subscription-Userinfo headers on /managed-provider/imm", async () => {
+    await saveMainProfile(main);
+    const firstUserinfo =
+      "upload=100; download=200; total=1000; expire=1900000000";
+    stubImm(immUpstream(oldHost, oldAlias), true, {
+      "Subscription-Userinfo": firstUserinfo,
+      "Profile-Update-Interval": "24",
+      "Profile-Web-Page-Url": "https://portal.example.com",
+    });
+    await updateImm();
+    const profileYaml = await (await mainProfile()).text();
+    const managedUrl = (
+      load(profileYaml) as {
+        "proxy-providers": { ImmTelecom: { url: string } };
+      }
+    )["proxy-providers"].ImmTelecom.url;
+    const digest = new URL(managedUrl).pathname.split("/")[3]!;
+
+    const res = await handleManagedImm(new Request(managedUrl), env, digest);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("subscription-userinfo")).toBe(firstUserinfo);
+    expect(res.headers.get("profile-update-interval")).toBe("24");
+    expect(res.headers.get("profile-web-page-url")).toBe(
+      "https://portal.example.com",
+    );
+
+    // Conditional 304 and updated traffic on identical node YAML both carry latest userinfo.
+    const secondUserinfo =
+      "upload=150; download=350; total=1000; expire=1900000000";
+    stubImm(immUpstream(oldHost, oldAlias), true, {
+      "Subscription-Userinfo": secondUserinfo,
+    });
+    await updateImm();
+    const head304 = await handleManagedImm(
+      new Request(managedUrl, {
+        method: "HEAD",
+        headers: { "If-None-Match": res.headers.get("ETag")! },
+      }),
+      env,
+      digest,
+    );
+    expect(head304.status).toBe(304);
+    expect(head304.headers.get("subscription-userinfo")).toBe(secondUserinfo);
   });
 
   it("publishes explicit aliases with matching DNS and preserves the complete upstream profile", async () => {
