@@ -10,10 +10,12 @@ import {
 } from "../services/derived-storage.ts";
 import {
   isAggregate,
+  isPolicyCurrent,
   renderShadowrocket,
   shadowrocketInput,
 } from "../services/shadowrocket-renderer.ts";
 import {
+  getProviderSourceSettings,
   PublicProviderError,
   resolveProviderBundleMetadata,
   sha256Hex,
@@ -91,14 +93,17 @@ export async function handleShadowrocket(
     const { pointer, meta } = await resolveProviderBundleMetadata(bucket, slug);
     if (slug !== "main" && isAggregate(meta))
       return fail(409, "AGGREGATE_UNAVAILABLE", "暂不支持聚合订阅");
-    const manifest = await readDerivedManifest(
-      bucket,
-      await shadowrocketInput(pointer),
-    );
+    const { dnsMode } = await getProviderSourceSettings(bucket, slug);
+    const input = await shadowrocketInput(pointer, dnsMode);
+    const manifest = await readDerivedManifest(bucket, input);
     const stale = () =>
       fail(503, "AGGREGATE_NOT_READY", "聚合订阅尚未就绪，请刷新派生快照");
     if (slug === "main" && (!manifest || manifest.failed || !manifest.provider))
       return stale();
+    if (manifest?.failed) return unavailable();
+    const current = async () =>
+      (await isPolicyCurrent(bucket, input)) &&
+      (await isBaseCurrent(bucket, pointer));
     let body: Uint8Array | string | null;
     let digest: string;
     let length: number;
@@ -106,7 +111,7 @@ export async function handleShadowrocket(
       const sr = manifest.shadowrocket;
       if (!sr.exportedCount) {
         if (
-          !(await isBaseCurrent(bucket, pointer)) ||
+          !(await current()) ||
           !(await verifyDependenciesCurrent(
             bucket,
             manifest.dependencies,
@@ -126,13 +131,19 @@ export async function handleShadowrocket(
       digest = sr.sha256;
       length = sr.contentLength;
     } else {
-      const rendered = await renderShadowrocket(bucket, meta);
-      if (!rendered.exportedCount) return empty();
+      const rendered = await renderShadowrocket(
+        bucket,
+        meta,
+        undefined,
+        dnsMode,
+      );
+      if (!rendered.exportedCount)
+        return (await current()) ? empty() : unavailable();
       body = head ? null : rendered.base64;
       digest = await sha256Hex(rendered.base64);
       length = rendered.base64.length;
     }
-    if (!(await isBaseCurrent(bucket, pointer)))
+    if (!(await current()))
       return fail(503, "SUBSCRIPTION_CHANGED", "订阅已更新，请重试");
     const etag = '"' + digest + '"';
     headers.set("Content-Type", "text/plain; charset=utf-8");

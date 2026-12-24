@@ -1,5 +1,6 @@
 import { isIP } from "node:net";
 import type {
+  DnsMode,
   LatestVersionPointer,
   ProviderVersionMeta,
   ProxyNode,
@@ -22,11 +23,17 @@ import {
   serializeShadowrocket,
   shadowrocketSkipReason,
 } from "./shadowrocket-serializer.ts";
-import { readVerifiedRaw, sha256Hex } from "./storage.ts";
+import {
+  getProviderSourceSettings,
+  readVerifiedRaw,
+  sha256Hex,
+} from "./storage.ts";
 import {
   PROVIDER_HOSTS_GENERATOR_VERSION,
+  PROVIDER_HOSTS_GENERAL_GENERATOR_VERSION,
   rewritesProviderHosts,
   rewriteProviderHosts,
+  rewriteGeneralProviderHosts,
 } from "./provider-hosts.ts";
 import { parseAndValidateProvider } from "./validator.ts";
 
@@ -34,9 +41,11 @@ import { parseAndValidateProvider } from "./validator.ts";
 // These version numbers are independent of the historical Clash generator.
 export async function shadowrocketInput(
   pointer: LatestVersionPointer,
+  dnsMode?: DnsMode,
 ): Promise<DerivedInput> {
-  const rendererVersion = "sr-2";
-  const policyVersion = "dns-1:" + dnsResolutionMode(pointer.providerSlug);
+  const rendererVersion = "sr-3";
+  const policyVersion =
+    "dns-1:" + dnsResolutionMode(pointer.providerSlug, dnsMode);
   return {
     slug: pointer.providerSlug,
     subscriptionId: pointer.subscriptionId,
@@ -52,11 +61,19 @@ export async function shadowrocketInput(
   };
 }
 
+// Source settings can change independently of the immutable base version.
+export async function isPolicyCurrent(bucket: R2Bucket, input: DerivedInput) {
+  const { dnsMode } = await getProviderSourceSettings(bucket, input.slug);
+  return (
+    input.policyVersion === "dns-1:" + dnsResolutionMode(input.slug, dnsMode)
+  );
+}
+
 export function isAggregate(meta: ProviderVersionMeta) {
   return meta.providerSlug === "main" || !!meta.internalDependencies?.length;
 }
 
-interface DnsTask {
+export interface DnsTask {
   resolver: AirportDnsResolver;
   previous?: ResolvedDnsRecord[];
   force?: boolean;
@@ -80,14 +97,19 @@ export async function loadProjectionSource(
   // 1.1.0 may have selected a private first candidate. Only rewind the
   // mapping if replay reproduces the verified Provider exactly.
   let original = parsed.proxies;
+  const replay =
+    meta.generatorVersion === PROVIDER_HOSTS_GENERAL_GENERATOR_VERSION
+      ? rewriteGeneralProviderHosts
+      : rewritesProviderHosts(meta.providerSlug) &&
+          meta.generatorVersion === PROVIDER_HOSTS_GENERATOR_VERSION
+        ? rewriteProviderHosts
+        : undefined;
   if (
     config?.hosts &&
     source.proxies &&
-    rewritesProviderHosts(meta.providerSlug) &&
-    meta.generatorVersion === PROVIDER_HOSTS_GENERATOR_VERSION &&
-    JSON.stringify(
-      rewriteProviderHosts(source.proxies, config.hosts).proxies,
-    ) === JSON.stringify(original)
+    replay &&
+    JSON.stringify(replay(source.proxies, config.hosts).proxies) ===
+      JSON.stringify(original)
   ) {
     original = source.proxies;
   }
@@ -101,9 +123,10 @@ export async function prepareShadowrocket(
   original: ProxyNode[],
   config?: Record<string, unknown>,
   task?: DnsTask | { snapshot: ResolvedDnsRecord[] },
+  dnsMode?: DnsMode,
 ) {
   const rewritten = rewriteShadowrocketHosts(original, config?.hosts);
-  const mode = dnsResolutionMode(meta.providerSlug);
+  const mode = dnsResolutionMode(meta.providerSlug, dnsMode);
   let nodes = rewritten.proxies;
   let records: ResolvedDnsRecord[] = [];
   if (mode !== "off") {
@@ -111,7 +134,7 @@ export async function prepareShadowrocket(
       .filter((n) => !isIP(String(n.server)) && !shadowrocketSkipReason(n))
       .map((n) => String(n.server));
     if (domains.length) {
-      if (!task) throw new AirportDnsError("专用 DNS 尚未就绪");
+      if (!task) throw new AirportDnsError("missing_endpoint");
       records =
         "snapshot" in task
           ? task.snapshot
@@ -124,17 +147,30 @@ export async function prepareShadowrocket(
               task.force,
             );
       if (records.some((record) => !isValidDnsRecord(record)))
-        throw new AirportDnsError("专用 DNS 结果无效");
+        throw new AirportDnsError("no_public_ipv4");
       const mapping = Object.fromEntries(records.map((r) => [r.domain, r.ip]));
       if (
         mode === "required" &&
         domains.some((domain) => !Object.hasOwn(mapping, domain))
       )
-        throw new AirportDnsError("专用 DNS 解析不完整");
+        throw new AirportDnsError("empty");
       nodes = rewriteShadowrocketHosts(nodes, mapping).proxies;
     }
   }
   return { nodes, records, skipped: rewritten.skippedReasons };
+}
+
+export function dnsMetadata(records: ResolvedDnsRecord[]) {
+  if (!records.length) return {};
+  return {
+    dns: records,
+    lastResolvedAt: new Date(
+      Math.max(...records.map((r) => Date.parse(r.resolvedAt))),
+    ).toISOString(),
+    expiresAt: Math.min(
+      ...records.map((r) => Date.parse(r.resolvedAt) + r.ttl * 1000),
+    ),
+  };
 }
 
 // With no task this is the read-only cold path. It cannot perform network I/O.
@@ -142,6 +178,7 @@ export async function renderShadowrocket(
   bucket: R2Bucket,
   meta: ProviderVersionMeta,
   task?: DnsTask,
+  dnsMode?: DnsMode,
 ): Promise<DerivedBuild> {
   const { original, config } =
     task?.source ?? (await loadProjectionSource(bucket, meta));
@@ -150,6 +187,7 @@ export async function renderShadowrocket(
     original,
     config,
     task,
+    dnsMode,
   );
   const { base64, exportedCount, skippedReasons } =
     serializeShadowrocket(nodes);
@@ -161,13 +199,6 @@ export async function renderShadowrocket(
     exportedCount,
     skippedCount: original.length - exportedCount,
     skippedReasons,
-    ...(records.length
-      ? {
-          dns: records,
-          expiresAt: Math.min(
-            ...records.map((r) => Date.parse(r.resolvedAt) + r.ttl * 1000),
-          ),
-        }
-      : {}),
+    ...dnsMetadata(records),
   };
 }

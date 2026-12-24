@@ -275,8 +275,8 @@ describe("admin unified import UI", () => {
     expect(menu(true, new Set(), "main")).toEqual([
       "copy",
       "shadowrocket",
-      "shadowrocket-qr",
       "provider",
+      "shadowrocket-qr",
       "download",
     ]);
     expect(menu(false, new Set(), "main")).toEqual([
@@ -297,7 +297,9 @@ describe("admin unified import UI", () => {
     expect(menuItems).toContain(
       "key === 'refresh-dns' && pending.has(slug) ? 'disabled '",
     );
-    expect(html).toContain("Shadowrocket 扫码导入");
+    expect(html).toContain("扫码导入");
+    expect(html).toContain("Clash / Mihomo");
+    expect(html).toContain("纯链接二维码");
     expect(html).toContain("刷新解析 IP");
     expect(html).toContain("下载完整配置");
     expect(html).toContain("手动复制链接");
@@ -305,6 +307,41 @@ describe("admin unified import UI", () => {
     expect(html).not.toContain("下移一位");
     expect(html).toContain('id="find-value"');
     expect(html).not.toContain('id="sub-filter"');
+  });
+
+  it("keeps healthy counts bare and renders at most one compact delivery badge", () => {
+    const cell = new Function(
+      "esc",
+      workspaceScript.slice(
+        workspaceScript.indexOf("function nodeCell("),
+        workspaceScript.indexOf("function renderSubscriptionRows("),
+      ) + "return nodeCell;",
+    )(String);
+    const healthy = {
+      status: "ready",
+      skippedCount: 0,
+      providerNodeCount: 194,
+      exportedCount: 194,
+    };
+    const render = (delivery = {}) =>
+      cell({ nodeCount: 194, delivery: { ...healthy, ...delivery } });
+    expect(render()).toContain(
+      'title="版本节点 194 · 就绪 · 实时 194 · SR 194 · 跳过 0"',
+    );
+    expect(render()).toContain(">194<");
+    expect(render()).not.toMatch(/class="delivery"|<br>/);
+    expect(render({ status: "failed" })).toContain(
+      'data-sub="recovery" aria-haspopup="dialog">解析异常</button>',
+    );
+    expect(render({ status: "empty", skippedCount: 194 })).toContain(
+      ">无 SR 节点</span>",
+    );
+    expect(render({ skippedCount: 2, exportedCount: 192 })).toContain(
+      ">SR 192</span>",
+    );
+    expect(render({ providerNodeCount: 201, exportedCount: 201 })).toContain(
+      ">SR 201</span>",
+    );
   });
 
   it("copies the selected feed and downloads the original full configuration", async () => {
@@ -386,14 +423,19 @@ describe("admin unified import UI", () => {
     expect(await body.text()).toBe(link);
   });
 
-  it.each([true, false])(
-    "serializes DNS refresh per row and reconciles even when ok=%s",
-    async (ok) => {
+  it.each(["ok", "partial", "failed"])(
+    "serializes DNS refresh per row and reconciles when outcome=%s",
+    async (outcome) => {
       const block = workspaceScript.slice(
         workspaceScript.indexOf("async function refreshDns"),
         workspaceScript.indexOf("async function exportLink"),
       );
-      const api = vi.fn().mockResolvedValue({ ok });
+      const diagnostics = { kind: "timeout", failedDomains: 2 };
+      const api = vi.fn().mockResolvedValue({
+        ok: outcome !== "failed",
+        data: { outcome, diagnostics },
+      });
+      const recover = vi.fn();
       const busy = vi.fn(),
         toast = vi.fn(),
         load = vi.fn();
@@ -402,10 +444,15 @@ describe("admin unified import UI", () => {
         "setRowBusy",
         "showToast",
         "loadProviders",
+        "openDnsRecovery",
+        "document",
+        "byId",
         "const loggedIn=true,sessionGeneration=0,pending=new Set();" +
           block +
           "return refreshDns;",
-      )(api, busy, toast, load);
+      )(api, busy, toast, load, recover, { querySelector: () => null }, () => ({
+        open: false,
+      }));
       await Promise.all([refresh("imm"), refresh("imm")]);
       expect(api).toHaveBeenCalledExactlyOnceWith(
         "/api/providers/imm/refresh-dns",
@@ -416,7 +463,17 @@ describe("admin unified import UI", () => {
         ["imm", false],
       ]);
       expect(load).toHaveBeenCalledExactlyOnceWith({ silent: true });
-      expect(toast.mock.calls[0]![0]).toContain(ok ? "已刷新" : "失败");
+      if (outcome === "failed") {
+        expect(recover).toHaveBeenCalledExactlyOnceWith("imm", diagnostics);
+        expect(toast).not.toHaveBeenCalled();
+      } else if (outcome === "partial") {
+        expect(toast).toHaveBeenCalledExactlyOnceWith(
+          "子订阅已刷新，main 聚合异常",
+          "warn",
+        );
+      } else {
+        expect(toast).toHaveBeenCalledExactlyOnceWith("解析 IP 已刷新", "ok");
+      }
     },
   );
   it("performs routine updates and logout without a confirmation", () => {
@@ -453,6 +510,7 @@ describe("admin unified import UI", () => {
       ["llm-view-modal", "llm-view-secret"],
       ["manual-copy", "copy-text"],
       ["shadowrocket-qr", "qr-image"],
+      ["dns-recovery", "dns-kind"],
       ["find-modal", "find-value"],
       ["backup-picker-modal", "backup-picker-list"],
       ["meta-modal", "meta-content"],
@@ -545,6 +603,58 @@ describe("admin unified import UI", () => {
     viewport.dispatchEvent(new Event("resize"));
     frame.shift()!();
     expect(sheet.scrollTop).toBe(30);
+  });
+
+  it("honors explicit DNS mode and persists it for either JSON updates or binary uploads", async () => {
+    const html = getAdminHtml();
+    expect(html).toContain('id="edit-dns"');
+    expect(html).toContain('id="update-dns"');
+    const api = vi.fn();
+    const file = { size: 1 };
+    const { usesAirportDns, publishSubscription } = new Function(
+      "api",
+      "document",
+      html.slice(
+        html.indexOf("function usesAirportDns("),
+        html.indexOf("function openEditModal("),
+      ) + "return { usesAirportDns, publishSubscription };",
+    )(api, { getElementById: () => ({ files: [file] }) });
+    expect(usesAirportDns("imm")).toBe(true);
+    expect(usesAirportDns("imm", "off")).toBe(false);
+    expect(usesAirportDns("jp")).toBe(false);
+    expect(usesAirportDns("jp", "required")).toBe(true);
+    await publishSubscription(
+      "edit",
+      "jp",
+      "JP",
+      "https://example.org",
+      "ua",
+      "auto",
+      "required",
+    );
+    expect(JSON.parse(api.mock.calls[0]![1].body).dnsMode).toBe("required");
+    await publishSubscription(
+      "update",
+      "imm",
+      "匿名",
+      "",
+      "ua",
+      "upload",
+      "off",
+    );
+    expect(api.mock.calls[1]![1].headers["X-Vault-Dns-Mode"]).toBe("off");
+    expect(api.mock.calls[1]![1].body).toBe(file);
+    await publishSubscription(
+      "quick",
+      "jp",
+      "JP",
+      "https://example.org",
+      "ua",
+      "auto",
+    );
+    expect(JSON.parse(api.mock.calls[2]![1].body)).not.toHaveProperty(
+      "dnsMode",
+    );
   });
 
   it("uses the shared User-Agent presets without exposing slug in edit", () => {

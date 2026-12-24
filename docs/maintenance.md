@@ -33,13 +33,13 @@ node scripts/preview-ui.mjs --tab login --html-only
 
 改登录页、导航或弹窗时，检查窄屏和横屏下的中文标题、长内容、软键盘、深色模式及焦点恢复。README 的两张主题截图来自同一份离线示例列表，位于 [docs/images](images/)，不要用真实账户截图替换。
 
-用示例数据打开「复制链接 → Shadowrocket 扫码导入」，检查白底 SVG、中文备注、长链接、Esc 关闭和焦点返回。制码使用本地 Byte 模式、M 级纠错，载荷为 `sub://<base64(shadowrocketUrl)>?remarks=<encodeURIComponent(name)>`。编码和验证都不能把订阅 URL 或二维码上传给外部服务。保留 iOS 一键复制路径的 `ClipboardItem` Promise 手势。测试「… → 刷新解析 IP」时，连续点击只应发起一次请求，完成后列表应反映最新状态。
+用示例数据打开「复制链接 → 扫码导入」，检查白底 SVG、中文备注、长链接、Esc 关闭和焦点返回。制码使用本地 Byte 模式、M 级纠错，Clash 页签测试 `clash://install-config` 和 HTTPS 纯链接两种模式。小火箭载荷为 `sub://<base64(shadowrocketUrl)>?remarks=<encodeURIComponent(name)>`。编码和验证都不能把订阅 URL 或二维码上传给外部服务。保留 iOS 一键复制路径的 `ClipboardItem` Promise 手势。测试「… → 刷新解析 IP」时，连续点击只应发起一次请求，完成后列表应反映最新状态。
 
 要运行 Worker，在本地尚无 `.dev.vars` 时复制 [.dev.vars.example](../.dev.vars.example)，填入[单独生成的测试主密钥](deployment.md#准备主密钥)。运行 `npm run dev` 后按终端地址访问 `/setup`。开发、测试和公开示例都使用独立数据。
 
 ## 更新和下载经过哪些步骤
 
-1. 管理员在后台点更新，或上传本地文件。[管理 API](../src/routes/api.ts) 调用更新服务，解析、校验通过后发布新版本。上传接口为 `POST /api/providers/<slug>/upload`，请求体为文件，使用 `Content-Type: application/octet-stream` 和 `X-Vault-Name: <encodeURIComponent(name)>`。
+1. 管理员在后台点更新，或上传本地文件。[管理 API](../src/routes/api.ts) 调用更新服务，解析、校验通过后发布新版本。上传接口为 `POST /api/providers/<slug>/upload`，请求体为文件，使用 `Content-Type: application/octet-stream` 和 `X-Vault-Name: <encodeURIComponent(name)>`。 在线更新用 JSON 字段 `dnsMode`，上传用请求头 `X-Vault-Dns-Mode`。两者只接受 `off` 或 `required`，省略时保留已存设置。
 2. 私有 R2 保存版本及当前指针。回滚切换指针。清理时会保留当前版本、近期版本和被历史版本锁定的依赖。通过版本引用读取的成功暂存原文会随所引用版本的清理失效。
 3. 发布后按当前基础版本构建派生内容。管理员通过 `GET /api/providers/<slug>/links` 取得 `configUrl`、`providerUrl` 和 `shadowrocketUrl`，分别指向 `/config/<slug>/<token>`、`/provider/<slug>/<token>` 和 `/sr/sub/<slug>/<token>`。固定链接下载不触发上游抓取。更改展示名称时保持这些路径、下载凭据、存储键和加密参数兼容。
 4. 需要排障时查看 Worker 日志中的 `provider-update:finished`，按最终状态、耗时和失败阶段排查。若为 `partial`，检查来源设置、记录写入以及更新响应里的 `mainConfigSync` 和 `shadowrocketSync`。对照 `GET /api/providers` 中的实时 `delivery` 与历史 `nodeCount`，其中 `delivery.skippedReasons` 按原因统计跳过数量。
@@ -49,14 +49,15 @@ node scripts/preview-ui.mjs --tab login --html-only
 ## 派生与聚合的维护要点
 
 - **构建边界**。更新、重复更新、回滚、ZIP / WebDAV 导入和管理员 `POST /api/providers/<slug>/refresh-dns` 会触发派生同步。后者使用已保存的源文件。子订阅变化会联动引用它的 `main`，删除子订阅指针后相应聚合失效。派生构建不创建 `main` 基础版本，不改写 `meta.json`，不向 SlClash 交换 ZIP 添加缓存。
-- **投影**。`main` 从已校验的 `raw.yaml` 识别本实例的 `/provider/<slug>/<token>` 和 `/managed-provider/imm/<digest>/<token>`。只允许一层、最多 8 个内部依赖，聚合预算为 2,000 个节点和每份正文 4 MiB。保留来源和过滤条件，Clash 取首个同名节点，小火箭对跨来源重名添加后缀。保持历史 Clash 的 [hosts 处理](../src/services/provider-hosts.ts) 独立。
-- **解析**。托管主配置和小火箭共用一次任务的解析器，最多并发 2 个、24 次请求、总计 15 秒。默认关闭专用解析，`imm` 使用 `required`，展开别名后解析公网 A 记录并保留 TLS 握手域名。跨任务复用按 CNAME 链最小 TTL 扣除 HTTP `Age`。TTL 为 0 时可完成本次构建。不能仅因 TTL 到期拒绝分发完整快照。若 `imm` 解析失败，聚合小火箭订阅应返回 `503`，完整且校验通过的 Provider 仍可分发。
+- **刷新结果**。`data.outcome` 为 `ok`、`partial` 或 `failed`。`partial` 表示当前子订阅已刷新，`main` 未就绪。检查 `data.child`、`data.main` 和 `data.diagnostics`，失败响应也要读取 JSON。诊断只保留类别、计数、时间和上游可能失效的提示。
+- **投影**。`main` 从已校验的 `raw.yaml` 识别本实例的 `/provider/<slug>/<token>` 和 `/managed-provider/imm/<digest>/<token>`。只允许一层、最多 8 个内部依赖，聚合预算为 2,000 个节点和每份正文 4 MiB。保留来源和过滤条件，Clash 取首个同名节点，小火箭对跨来源重名添加后缀。[Provider hosts](../src/services/provider-hosts.ts) 对 `flower` 和 `imm` 保留 `1.1.0`。其余完整配置命中节点映射时使用 `1.2.0`，未命中沿用 `1.0.0`。导入按原生成器版本复算。
+- **解析**。托管主配置和小火箭共用一次任务的解析器，最多并发 2 个、24 次请求、总计 15 秒。小火箭按来源设置的 `dnsMode` 选择 `required` 或 `off`，未指定时仅 `imm` 默认开启，展开别名后解析公网 A 记录并保留 TLS 握手域名。跨任务复用按 CNAME 链最小 TTL 扣除 HTTP `Age`。TTL 为 0 时可完成本次构建。不能仅因 TTL 到期拒绝分发完整快照。若任一必需的专用解析失败，聚合小火箭订阅应返回 `503`，完整且校验通过的 Provider 仍可分发。
 - **存储**。在 `vault/derived/v1/<slug>/<baseVersionId>/` 下，`current.json` 引用 `bodies/<sha256>.txt`、可选的 `bodies/<sha256>.yaml` 和 `dns/<digest>.json`。构建前捕获清单 ETag，发布时重新核对基础及依赖指纹，用条件写入防止旧任务覆盖新清单。基础版本安全删除后再尽力清理对应目录。
-- **下载**。小火箭公开路由只读，`GET` 校验正文长度与 SHA-256，`HEAD` 轻量检查对象元数据。聚合读取须在返回 `304` 前校验依赖与当前基础版本，ETag 取实际分发正文的摘要。协议限制、跳过原因和响应码见[小火箭手册](shadowrocket.md)。
+- **下载**。小火箭公开路由只读，`GET` 校验正文长度与 SHA-256，派生正文的 `GET` 和 `HEAD` 均须验证对象大小及 SHA-256 元数据。校验和缺失时返回 `500`，刷新重建时按 ETag 条件修复。聚合读取须在返回 `304` 前校验依赖、解析策略与当前基础版本，ETag 取实际分发正文的摘要。协议限制、跳过原因和响应码见[小火箭手册](shadowrocket.md)。
 
-### 升级到 sr-2
+### 升级到 sr-3
 
-部署后，旧版小火箭正文不会被当作 `sr-2` 输出。普通单订阅可从已校验的 Provider 和源文件在内存中构建，公开请求不会回写。对需要 DoH 的订阅和 `main`，在后台点「刷新解析 IP」或重新更新。基础和依赖指纹仍匹配且正文通过校验的旧 `aggregate-1` Provider 可继续读取。
+部署后，旧版小火箭正文不会被当作 `sr-3` 输出。普通单订阅可从已校验的 Provider 和源文件在内存中构建，公开请求不会回写。对需要 DoH 的订阅和 `main`，在后台点「刷新解析 IP」或重新更新。基础和依赖指纹仍匹配且正文通过校验的旧 `aggregate-1` / `sr-2` Provider 可继续读取。
 
 验收时检查小火箭的导出数和跳过原因，确认子订阅变化后 `main` 仍指向原基础版本。使用测试数据验证 `GET`、`HEAD`、条件请求及实际客户端导入，避免把服务端序列化测试当作真机连接验证。
 

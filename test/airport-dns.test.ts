@@ -1,6 +1,7 @@
 import { decode, encode, type Answer } from "dns-packet";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  AirportDnsError,
   airportDnsTargets,
   dnsPolicyValue,
   dnsResolutionMode,
@@ -42,6 +43,8 @@ describe("airport DNS policy", () => {
     expect(dnsResolutionMode("flower")).toBe("off");
     expect(dnsResolutionMode("unknown")).toBe("off");
     expect(dnsResolutionMode("imm")).toBe("required");
+    expect(dnsResolutionMode("imm", "off")).toBe("off");
+    expect(dnsResolutionMode("custom", "required")).toBe("required");
     expect(airportDnsTargets(dns, [domain], "off").size).toBe(0);
     expect(airportDnsTargets(dns, [domain], "explicit-policy").size).toBe(0);
     expect(
@@ -169,6 +172,94 @@ describe("airport DNS policy", () => {
     expect(dohServers([endpoint, endpoint + "#DIRECT"])).toEqual([
       endpoint + "#DIRECT",
     ]);
+  });
+});
+
+describe("sanitized DNS diagnostics", () => {
+  it.each([
+    [2, "network"],
+    [3, "empty"],
+  ] as const)("classifies DNS RCODE %d as %s", async (flags, kind) => {
+    vi.stubGlobal(
+      "fetch",
+      async () =>
+        new Response(
+          new Uint8Array(
+            encode({
+              id: 0,
+              type: "response",
+              flags,
+              questions: [{ name: domain, type: "A" }],
+            }),
+          ),
+          { headers: { "content-type": "application/dns-message" } },
+        ),
+    );
+    await expect(new WorkerDnsResolver().resolveA(query)).rejects.toMatchObject(
+      { kind },
+    );
+  });
+  it.each([
+    "timeout",
+    "network",
+    "empty",
+    "no_public_ipv4",
+    "budget_exceeded",
+    "missing_endpoint",
+  ] as const)(
+    "reports %s without disclosing resolver or domain data",
+    async (kind) => {
+      const secret = endpoint + "?token=password";
+      const lookup = vi.fn(async () => {
+        if (kind === "timeout") throw new DOMException(secret, "TimeoutError");
+        if (kind === "network") throw new Error(secret);
+        return reply(kind === "empty" ? [] : [A("192.168.1.1")]);
+      });
+      vi.stubGlobal("fetch", lookup);
+      const result = await resolveAirportDns(
+        new WorkerDnsResolver({
+          maxRequests: kind === "budget_exceeded" ? 0 : 12,
+        }),
+        "required",
+        kind === "missing_endpoint" ? {} : { nameserver: [secret] },
+        [domain, domain.toUpperCase()],
+      ).catch((e) => e);
+      expect(result).toBeInstanceOf(AirportDnsError);
+      expect(result).toMatchObject({ kind, totalDomains: 1, failedDomains: 1 });
+      expect(String(result) + JSON.stringify(result)).not.toMatch(
+        /example|192\.168|https:|token|password/,
+      );
+      if (kind === "budget_exceeded" || kind === "missing_endpoint")
+        expect(lookup).not.toHaveBeenCalled();
+    },
+  );
+
+  it("counts failures across all batches and strips third-party resolver errors", async () => {
+    const resolveA = vi.fn(async ({ domain }: { domain: string }) => {
+      if (domain.startsWith("b."))
+        return {
+          domain,
+          ip: "1.1.1.1",
+          resolvedAt: new Date().toISOString(),
+          ttl: 60,
+          endpointHash: "abc",
+        };
+      throw new Error("password@" + domain);
+    });
+    const result = await resolveAirportDns({ resolveA }, "required", dns, [
+      domain,
+      "b.example.org",
+      "c.example.org",
+    ]).catch((e) => e);
+    expect(result).toMatchObject({
+      kind: "network",
+      totalDomains: 3,
+      failedDomains: 2,
+    });
+    expect(resolveA).toHaveBeenCalledTimes(3);
+    expect(String(result) + JSON.stringify(result)).not.toMatch(
+      /password|example/,
+    );
   });
 });
 

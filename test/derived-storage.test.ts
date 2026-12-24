@@ -18,7 +18,12 @@ import {
   readVerifiedRaw,
   sha256Hex,
 } from "../src/services/storage.ts";
-import { MemoryBucket } from "./shadowrocket-fixture.ts";
+import { fixture, MemoryBucket } from "./shadowrocket-fixture.ts";
+import { updateProvider } from "../src/services/updater.ts";
+import { handleProvider } from "../src/routes/provider.ts";
+import { handleShadowrocket } from "../src/routes/shadowrocket.ts";
+
+vi.mock("@cloudflare/puppeteer", () => ({ default: {} }));
 
 const input: DerivedInput = {
   slug: "imm",
@@ -146,6 +151,94 @@ describe("derived snapshot CAS", () => {
 });
 
 describe("derived integrity", () => {
+  it.each(["provider", "sr/sub"])(
+    "fails closed for %s GET, HEAD and conditional HEAD without checksum, then repairs via CAS",
+    async (kind) => {
+      const { store, env } = fixture();
+      const yaml =
+        "proxies: [{name: HK, type: trojan, server: a.example, password: pw, port: 443}]\n";
+      const rebuild = () =>
+        updateProvider(
+          store.bucket,
+          "main",
+          { body: new Response(yaml).body! },
+          "main",
+          env,
+        );
+      const { meta } = await rebuild();
+      const read = (method: string, etag?: string) =>
+        (kind === "provider" ? handleProvider : handleShadowrocket)(
+          new Request(
+            "https://vault.example/" + kind + "/main/download-token",
+            { method, headers: etag ? { "If-None-Match": etag } : {} },
+          ),
+          env,
+          "main",
+        );
+      const response = await read("GET");
+      expect(response.status).toBe(200);
+      const etag = response.headers.get("ETag")!;
+      const body = await response.text();
+      const key =
+        derivedVersionPrefix("main", meta.versionId) +
+        "bodies/" +
+        (await sha256Hex(body)) +
+        (kind === "provider" ? ".yaml" : ".txt");
+      const damaged = await store.put(key, body);
+      const put = vi.spyOn(store, "put");
+      for (const method of ["HEAD", "GET"]) {
+        expect((await read(method)).status).toBe(500);
+        expect((await read(method, etag)).status).toBe(500);
+      }
+      expect(put).not.toHaveBeenCalled();
+      await rebuild();
+      expect(put).toHaveBeenCalledWith(
+        key,
+        body,
+        expect.objectContaining({
+          onlyIf: { etagMatches: damaged!.etag },
+          sha256: await sha256Hex(body),
+        }),
+      );
+      expect((await read("HEAD", etag)).status).toBe(304);
+      expect(await (await read("GET")).text()).toBe(body);
+    },
+  );
+
+  it("persists only whitelisted failure diagnostics even for single subscriptions", async () => {
+    const { bucket } = new MemoryBucket();
+    const diagnostics = {
+      kind: "empty",
+      totalDomains: 1,
+      failedDomains: 1,
+      lastResolvedAt: new Date().toISOString(),
+    } as const;
+    const build = { ...render(""), failed: true as const, diagnostics };
+    await publishDerived(bucket, input, async () => build, isCurrent);
+    expect(await readDerivedManifest(bucket, input)).toMatchObject({
+      failed: true,
+      diagnostics,
+    });
+    for (const extra of [
+      { url: "secret" },
+      { kind: "secret" },
+      { failedDomains: 2 },
+      { upstreamUpdatedAt: "secret" },
+    ]) {
+      await expect(
+        publishDerived(
+          bucket,
+          input,
+          async () => ({
+            ...build,
+            diagnostics: { ...diagnostics, ...extra } as typeof diagnostics,
+          }),
+          isCurrent,
+        ),
+      ).rejects.toMatchObject({ code: "CORRUPTED" });
+    }
+    expect(await (await bucket.get(current))!.text()).not.toContain("secret");
+  });
   it("keeps content-addressed bodies immutable and reads HEAD without a body GET", async () => {
     const store = new MemoryBucket(),
       { bucket } = store;

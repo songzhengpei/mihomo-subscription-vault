@@ -1,7 +1,14 @@
 import { validateSlug } from "../security/ssrf.ts";
-import type { LatestVersionPointer, ProviderVersionMeta } from "../types.ts";
+import type {
+  DnsDiagnostics,
+  DnsMode,
+  LatestVersionPointer,
+  ProviderVersionMeta,
+} from "../types.ts";
+import { dnsResolutionMode, isDnsFailure } from "./airport-dns.ts";
 import {
   derivedVersionPrefix,
+  getProviderSourceSettings,
   getVersionKeys,
   mapWithConcurrency,
   PublicProviderError,
@@ -32,6 +39,7 @@ export async function isBaseCurrent(
 }
 
 export interface DependencyFingerprint {
+  dnsMode?: DnsMode;
   slug: string;
   subscriptionId: string;
   uid: string;
@@ -67,6 +75,8 @@ interface Stats {
 }
 
 export interface DerivedBuild extends Stats {
+  diagnostics?: DnsDiagnostics;
+  lastResolvedAt?: string;
   base64: string;
   dns?: unknown;
   // Aggregation discovers the child versions after capturing the CAS baseline.
@@ -76,6 +86,8 @@ export interface DerivedBuild extends Stats {
 }
 
 export interface DerivedManifest extends DerivedInput {
+  diagnostics?: DnsDiagnostics;
+  lastResolvedAt?: string;
   schemaVersion: 1;
   generatedAt: string;
   shadowrocket: Digest & Stats;
@@ -100,6 +112,42 @@ function check(ok: unknown): asserts ok {
   if (!ok) throw new DerivedStorageError("CORRUPTED");
 }
 
+const diagnosticKeys = new Set([
+  "kind",
+  "totalDomains",
+  "failedDomains",
+  "upstreamUpdatedAt",
+  "lastResolvedAt",
+  "suspectStaleUpstream",
+]);
+function validTime(value: unknown) {
+  return (
+    typeof value === "string" &&
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(
+      value,
+    ) &&
+    Number.isFinite(Date.parse(value))
+  );
+}
+
+function validDiagnostics(d: DnsDiagnostics) {
+  return (
+    d &&
+    typeof d === "object" &&
+    !Array.isArray(d) &&
+    Object.keys(d).every((key) => diagnosticKeys.has(key)) &&
+    isDnsFailure(d.kind) &&
+    (d.totalDomains === undefined || count(d.totalDomains)) &&
+    (d.failedDomains === undefined ||
+      (count(d.failedDomains) &&
+        (d.totalDomains === undefined || d.failedDomains <= d.totalDomains))) &&
+    (d.upstreamUpdatedAt === undefined || validTime(d.upstreamUpdatedAt)) &&
+    (d.lastResolvedAt === undefined || validTime(d.lastResolvedAt)) &&
+    (d.suspectStaleUpstream === undefined ||
+      typeof d.suspectStaleUpstream === "boolean")
+  );
+}
+
 function validateDependencies(deps: DependencyFingerprint[]) {
   check(Array.isArray(deps) && deps.length <= 8);
   const seen = new Set<string>();
@@ -118,6 +166,9 @@ function validateDependencies(deps: DependencyFingerprint[]) {
         validHash(dep.metaSha256) &&
         validHash(dep.providerSha256) &&
         validHash(dep.profileSha256) &&
+        (dep.dnsMode === undefined ||
+          dep.dnsMode === "required" ||
+          dep.dnsMode === "off") &&
         (dep.resolutionDigest === undefined || validHash(dep.resolutionDigest)),
     );
     seen.add(dep.slug);
@@ -140,6 +191,8 @@ function sameDependencies(
         dep.metaSha256 === other.metaSha256 &&
         dep.providerSha256 === other.providerSha256 &&
         dep.profileSha256 === other.profileSha256 &&
+        dnsResolutionMode(dep.slug, dep.dnsMode) ===
+          dnsResolutionMode(other.slug, other.dnsMode) &&
         dep.resolutionDigest === other.resolutionDigest
       );
     })
@@ -179,10 +232,11 @@ function validateManifest(value: DerivedManifest, input: BaseIdentity) {
       (value.dns === undefined || validDigest(value.dns)) &&
       (value.provider === undefined ||
         (validDigest(value.provider) && count(value.provider.nodeCount))) &&
+      (value.diagnostics === undefined ||
+        validDiagnostics(value.diagnostics)) &&
+      (value.lastResolvedAt === undefined || validTime(value.lastResolvedAt)) &&
       (value.failed === undefined ||
-        (value.slug === "main" &&
-          value.failed === true &&
-          sr.exportedCount === 0)),
+        (value.failed === true && sr.exportedCount === 0)),
   );
   validateDependencies(value.dependencies);
 }
@@ -229,7 +283,7 @@ function matchesInput(manifest: DerivedManifest, input: DerivedInput) {
   );
 }
 
-// sr-2 changes only the SR body. Keep the verified Phase 2 Clash projection
+// sr-2/sr-3 change only the SR body. Keep the verified Clash projection
 // available until the next authenticated rebuild. Never use this reader for SR.
 export async function readMainProviderManifest(
   bucket: R2Bucket,
@@ -241,17 +295,18 @@ export async function readMainProviderManifest(
   const manifest = await checkedManifest(obj, input);
   if (matchesInput(manifest, input)) return manifest;
   if (
-    input.rendererVersion !== "sr-2" ||
-    manifest.rendererVersion !== "aggregate-1"
+    input.rendererVersion !== "sr-3" ||
+    (manifest.rendererVersion !== "aggregate-1" &&
+      manifest.rendererVersion !== "sr-2")
   )
     return null;
   const legacy = {
     ...input,
-    rendererVersion: "aggregate-1",
+    rendererVersion: manifest.rendererVersion,
     inputFingerprint: await sha256Hex(
       JSON.stringify([
         input.baseMetaSha256,
-        "aggregate-1",
+        manifest.rendererVersion,
         input.policyVersion,
       ]),
     ),
@@ -283,11 +338,13 @@ export async function verifyDependenciesCurrent(
   if (!dependencies.length) return true;
   const matches = await mapWithConcurrency(dependencies, 2, async (dep) => {
     try {
-      const { pointer, meta } = await resolveProviderBundleMetadata(
-        bucket,
-        dep.slug,
-      );
+      const [{ pointer, meta }, settings] = await Promise.all([
+        resolveProviderBundleMetadata(bucket, dep.slug),
+        getProviderSourceSettings(bucket, dep.slug),
+      ]);
       if (
+        dnsResolutionMode(dep.slug, dep.dnsMode) !==
+          dnsResolutionMode(dep.slug, settings.dnsMode) ||
         pointer.subscriptionId !== dep.subscriptionId ||
         pointer.uid !== dep.uid ||
         pointer.versionId !== dep.versionId ||
@@ -308,7 +365,7 @@ export async function verifyDependenciesCurrent(
         baseVersionId: dep.versionId,
         baseMetaSha256: dep.metaSha256,
       });
-      return child.dns?.sha256 === dep.resolutionDigest;
+      return !child.failed && child.dns?.sha256 === dep.resolutionDigest;
     } catch (error) {
       if (!(error instanceof PublicProviderError)) throw error;
       if (
@@ -389,13 +446,26 @@ async function readBody(
 ) {
   check(validDigest(ref));
   const key = prefix(manifest) + "bodies/" + ref.sha256 + extension;
-  if (!head) return verifiedBytes(await bucket.get(key), ref);
-  const obj = await bucket.head(key);
+  if (!head) return verifiedArtifact(await bucket.get(key), ref);
+  verifyChecksum(await bucket.head(key), ref);
+  return null;
+}
+
+function verifyChecksum(obj: R2Object | null, ref: Digest) {
   check(obj && obj.size === ref.contentLength);
   const checksum = obj.checksums?.sha256;
-  if (extension === ".yaml") check(checksum);
-  if (checksum) check(asHex(checksum) === ref.sha256);
-  return null;
+  check(checksum && asHex(checksum) === ref.sha256);
+}
+
+async function verifiedArtifact(obj: R2ObjectBody | null, ref: Digest) {
+  try {
+    verifyChecksum(obj, ref);
+  } catch (error) {
+    // Free the R2 stream before attempting a conditional repair.
+    await obj?.body?.cancel?.().catch(() => {});
+    throw error;
+  }
+  return verifiedBytes(obj, ref);
 }
 
 async function put(
@@ -443,12 +513,7 @@ async function storeArtifact(
   const existing = await bucket.get(key);
   if (existing) {
     try {
-      await verifiedBytes(existing, ref);
-      // A body restored without its checksum would fail every Provider HEAD.
-      if (kind === "yaml") {
-        const checksum = existing.checksums?.sha256;
-        check(checksum && asHex(checksum) === sha256);
-      }
+      await verifiedArtifact(existing, ref);
       return ref;
     } catch (error) {
       // Repair damaged data only under its current ETag and exact content hash.
@@ -456,7 +521,7 @@ async function storeArtifact(
     }
   }
   if (!(await put(bucket, key, text, sha256, existing?.etag)))
-    await verifiedBytes(await bucket.get(key), ref);
+    await verifiedArtifact(await bucket.get(key), ref);
   return ref;
 }
 
@@ -485,6 +550,8 @@ export async function publishDerived(
     dependencies = input.dependencies,
     provider,
     failed,
+    diagnostics,
+    lastResolvedAt,
     exportedCount,
     skippedCount,
     skippedReasons,
@@ -520,6 +587,8 @@ export async function publishDerived(
       },
     }),
     ...(failed && { failed }),
+    ...(diagnostics !== undefined && { diagnostics }),
+    ...(lastResolvedAt !== undefined && { lastResolvedAt }),
   };
   validateManifest(manifest, input);
   const stillCurrent = async () =>

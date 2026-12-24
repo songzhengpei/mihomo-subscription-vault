@@ -57,6 +57,27 @@ async function upload(env: Env, slug: string, source: string) {
     env,
   );
 }
+async function uploadWithMode(
+  env: Env,
+  slug: string,
+  source: string,
+  mode: string,
+) {
+  const path = "/api/providers/" + slug + "/upload";
+  return (await handleApi(
+    new Request("https://vault.example" + path, {
+      method: "POST",
+      body: source,
+      headers: {
+        Authorization: "Bearer " + env.ADMIN_TOKEN,
+        "X-Vault-Name": slug,
+        "X-Vault-Dns-Mode": mode,
+      },
+    }),
+    env,
+    path,
+  ))!;
+}
 function get(
   env: Env,
   kind: "provider" | "sr/sub",
@@ -139,6 +160,98 @@ async function setup() {
 }
 
 describe("main live delivery", () => {
+  it("returns partial for a healthy child when another required dependency fails", async () => {
+    const { env, answer } = await setup();
+    answer.ip = "";
+    expect((await admin(env, "/api/providers/imm/refresh-dns")).status).toBe(
+      503,
+    );
+    const response = await admin(env, "/api/providers/flower/refresh-dns");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      ok: true,
+      data: {
+        outcome: "partial",
+        child: { status: "ready" },
+        main: { status: "failed", code: "DNS_NOT_READY" },
+        diagnostics: { kind: "network", totalDomains: 1, failedDomains: 1 },
+      },
+    });
+    expect((await status(env)).delivery).toMatchObject({
+      status: "failed",
+      diagnostics: { kind: "network", lastResolvedAt: expect.any(String) },
+    });
+    expect((await get(env, "sr/sub")).status).toBe(503);
+    expect((await get(env, "provider")).status).toBe(200);
+    answer.ip = "1.0.0.1";
+    expect(
+      await (await admin(env, "/api/providers/main/refresh-dns")).json(),
+    ).toMatchObject({
+      data: {
+        outcome: "ok",
+        child: null,
+        main: { status: "ready" },
+        diagnostics: null,
+      },
+    });
+  });
+
+  it("pins each custom child policy, cascades mode-only changes and refreshes every required child", async () => {
+    const { env, store, answer, fetch } = await setup();
+    const yaml = imm("custompw").replaceAll("b.example", "other.example");
+    await upload(env, "custom", yaml);
+    const parent = await upload(
+      env,
+      "main",
+      main.replace("/provider/flower/", "/provider/custom/"),
+    );
+    expect((await urls(env))[0]?.hostname).toBe("other.example");
+    expect((await uploadWithMode(env, "custom", yaml, "invalid")).status).toBe(
+      400,
+    );
+    const response = await uploadWithMode(env, "custom", yaml, "required");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      data: { isNew: false, shadowrocketSync: { status: "ready" } },
+    });
+    expect((await urls(env))[0]?.hostname).toBe("8.8.8.8");
+    expect((await urls(env))[0]?.searchParams.get("sni")).toBe("other.example");
+    answer.ip = "1.1.1.1";
+    fetch.mockClear();
+    expect((await admin(env, "/api/providers/main/refresh-dns")).status).toBe(
+      200,
+    );
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect((await urls(env)).map((u) => u.hostname)).toEqual(
+      Array(4).fill("1.1.1.1"),
+    );
+    expect((await uploadWithMode(env, "custom", yaml, "off")).status).toBe(200);
+    expect((await urls(env))[0]?.hostname).toBe("other.example");
+    expect(
+      (await readStoredLatestPointer(store.bucket, "main"))!.pointer.versionId,
+    ).toBe(parent.meta.versionId);
+  });
+
+  it("expands inline main hosts for Clash without overriding other sources and resolves inline DNS for SR", async () => {
+    const { env } = await setup();
+    const yaml =
+      flower("inline")
+        .replace("name: HK", "name: Inline")
+        .replace("a.example", "inline.example") +
+      "hosts: {inline.example: edge.example, a.example: do-not-override.example}\ndns: {nameserver: [https://dns.example/dns-query]}\n" +
+      main;
+    expect((await uploadWithMode(env, "main", yaml, "required")).status).toBe(
+      200,
+    );
+    const provider = await (await get(env, "provider")).text();
+    expect(provider).toContain("edge.example");
+    expect(provider).toContain("a.example");
+    expect(provider).not.toContain("do-not-override.example");
+    const links = await urls(env);
+    expect(links[0]?.hostname).toBe("8.8.8.8");
+    expect(links[0]?.searchParams.get("sni")).toBe("inline.example");
+  });
+
   it("keeps the verified Phase 2 Provider available while a DNS refresh upgrades both SR manifests", async () => {
     const { env, store, prefix, pinned, fetch } = await setup();
     const immPointer = await readStoredLatestPointer(store.bucket, "imm");
@@ -153,7 +266,7 @@ describe("main live delivery", () => {
     ] as const) {
       const key = path + "current.json";
       const manifest = await (await store.get(key))!.json();
-      expect(manifest.rendererVersion).toBe("sr-2");
+      expect(manifest.rendererVersion).toBe("sr-3");
       const inputFingerprint = await sha256Hex(
         JSON.stringify([
           manifest.baseMetaSha256,
@@ -179,7 +292,7 @@ describe("main live delivery", () => {
       expect(
         (await (await store.get(path + "current.json"))!.json())
           .rendererVersion,
-      ).toBe("sr-2");
+      ).toBe("sr-3");
     expect(await urls(env)).toHaveLength(3);
     expect(await readStoredLatestPointer(store.bucket, "main")).toEqual(pinned);
     expect(await readStoredLatestPointer(store.bucket, "imm")).toEqual(

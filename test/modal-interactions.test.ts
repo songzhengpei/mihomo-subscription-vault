@@ -54,6 +54,9 @@ describe("shared modal handling", () => {
       {
         textContent: string;
         innerHTML: string;
+        checked: boolean;
+        hidden: boolean;
+        setAttribute: ReturnType<typeof vi.fn>;
         classList: {
           add: ReturnType<typeof vi.fn>;
           remove: ReturnType<typeof vi.fn>;
@@ -68,6 +71,9 @@ describe("shared modal handling", () => {
           id,
           textContent: "",
           innerHTML: "",
+          checked: false,
+          hidden: false,
+          setAttribute: vi.fn(),
           value: "",
           classList: { add: vi.fn(), remove: vi.fn() },
         });
@@ -75,9 +81,16 @@ describe("shared modal handling", () => {
     }
     const qrCode = vi.fn().mockReturnValue("<svg/>");
     const encode = vi.fn().mockReturnValue("sub://encoded");
+    const encodeClash = vi
+      .fn()
+      .mockReturnValue("clash://install-config?url=encoded");
+    const configUrl = "https://vault.example/config/main/demo";
     const api = vi.fn().mockResolvedValue({
       ok: true,
-      data: { shadowrocketUrl: "https://vault.example/sr/sub/main/demo" },
+      data: {
+        configUrl,
+        shadowrocketUrl: "https://vault.example/sr/sub/main/demo",
+      },
     });
     const writeText = vi.fn().mockResolvedValue(undefined);
     const page = new Function(
@@ -96,10 +109,14 @@ describe("shared modal handling", () => {
           workspaceScript.indexOf("let qrSession ="),
           workspaceScript.indexOf("async function refreshDns"),
         ) +
-        "return {openShadowrocketQr,dismissModal,copyQrLink};",
+        "return {openShadowrocketQr,dismissModal,copyQrLink,selectQr,renderQr};",
     )(
       api,
-      { qrSvg: qrCode, shadowrocketImportUrl: encode },
+      {
+        qrSvg: qrCode,
+        shadowrocketImportUrl: encode,
+        clashImportUrl: encodeClash,
+      },
       byId,
       { clipboard: { writeText } },
       [
@@ -109,6 +126,7 @@ describe("shared modal handling", () => {
           delivery: {
             status: "ready",
             exportedCount: 8,
+            providerNodeCount: 9,
             skippedCount: 1,
             skippedReasons: { unsupported_tuic_v4: 1 },
           },
@@ -137,12 +155,116 @@ describe("shared modal handling", () => {
     expect(writeText).toHaveBeenCalledWith(
       "https://vault.example/sr/sub/main/demo",
     );
+    expect(byId("qr-link-option").hidden).toBe(true);
+    page.selectQr("clash");
+    expect(byId("qr-clash").setAttribute).toHaveBeenLastCalledWith(
+      "aria-pressed",
+      "true",
+    );
+    expect(byId("qr-link-option").hidden).toBe(false);
+    expect(byId("qr-summary").textContent).toContain("实时 Provider 9");
+    expect(encodeClash).toHaveBeenCalledWith(configUrl, "<主配置>");
+    expect(qrCode).toHaveBeenLastCalledWith(
+      "clash://install-config?url=encoded",
+    );
+    byId("qr-plain").checked = true;
+    page.renderQr();
+    expect(qrCode).toHaveBeenLastCalledWith(configUrl);
+    await page.copyQrLink();
+    expect(writeText).toHaveBeenLastCalledWith(configUrl);
+    page.selectQr("sr");
+    expect(byId("qr-plain").checked).toBe(false);
+    expect(qrCode).toHaveBeenLastCalledWith("sub://encoded");
+    expect(api).toHaveBeenCalledTimes(2);
     page.dismissModal(byId("shadowrocket-qr"));
     await page.copyQrLink();
-    expect(writeText).toHaveBeenCalledOnce();
+    expect(writeText).toHaveBeenCalledTimes(2);
     expect(byId("qr-name").textContent).toBe("");
     expect(byId("qr-image").textContent).toBe("");
     expect(byId("qr-manual").value).toBe("");
+  });
+  it("restores sanitized DNS diagnostics and dispatches the selected recovery action once", () => {
+    const elements = new Map<
+      string,
+      {
+        id: string;
+        dataset: Record<string, string>;
+        classList: {
+          add: ReturnType<typeof vi.fn>;
+          remove: ReturnType<typeof vi.fn>;
+        };
+        textContent: string;
+      }
+    >();
+    function byId(id: string) {
+      if (!elements.has(id))
+        elements.set(id, {
+          id,
+          dataset: {},
+          classList: { add: vi.fn(), remove: vi.fn() },
+          textContent: "",
+        });
+      return elements.get(id)!;
+    }
+    const update = vi.fn(),
+      retry = vi.fn();
+    const diagnostics = {
+      kind: "no_public_ipv4",
+      failedDomains: 8,
+      totalDomains: 8,
+      suspectStaleUpstream: true,
+      upstreamUpdatedAt: "2026-11-01T12:00:00Z",
+      lastResolvedAt: "2026-11-01T13:00:00Z",
+    };
+    const page = new Function(
+      "byId",
+      "cachedProviders",
+      "quickUpdate",
+      "refreshDns",
+      "const loggedIn = true;" +
+        workspaceScript.slice(
+          workspaceScript.indexOf("function dismissModal("),
+          workspaceScript.indexOf("const focusable ="),
+        ) +
+        workspaceScript.slice(
+          workspaceScript.indexOf("function openDnsRecovery("),
+          workspaceScript.indexOf("async function refreshDns("),
+        ) +
+        "return {openDnsRecovery,recoverDns};",
+    )(
+      byId,
+      [{ slug: "jp", name: "日本节点", delivery: { diagnostics } }],
+      update,
+      retry,
+    );
+    page.openDnsRecovery("jp");
+    expect(byId("dns-name").textContent).toBe("日本节点");
+    expect(byId("dns-kind").textContent).toContain("公网 IPv4");
+    expect(byId("dns-count").textContent).toBe("8 / 8");
+    expect(byId("dns-upstream").textContent).toBe(
+      new Date(diagnostics.upstreamUpdatedAt).toLocaleString(),
+    );
+    expect(byId("dns-last").textContent).toBe(
+      new Date(diagnostics.lastResolvedAt).toLocaleString(),
+    );
+    expect(byId("dns-hint").textContent).toBe(
+      "上游配置可能已失效，请重新更新订阅",
+    );
+    page.recoverDns("retry");
+    page.recoverDns("retry");
+    expect(retry).toHaveBeenCalledExactlyOnceWith("jp");
+    page.openDnsRecovery("jp", {
+      kind: "secret.example",
+      failedDomains: "secret.example",
+      lastResolvedAt: "secret.example",
+    });
+    expect(
+      [...elements.values()].map((el) => el.textContent).join(" "),
+    ).not.toContain("secret");
+    page.recoverDns("update");
+    expect(update).toHaveBeenCalledExactlyOnceWith("jp");
+    page.openDnsRecovery("main", diagnostics);
+    expect(byId("dns-hint").textContent).toContain("请先检查异常的子订阅");
   });
   it("retains a selection dragged onto or off the backdrop, but accepts a deliberate click", () => {
     const { fire, field, dismiss } = fixture();

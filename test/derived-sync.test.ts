@@ -5,12 +5,14 @@ import { handleApi } from "../src/routes/api.ts";
 import { handleShadowrocket } from "../src/routes/shadowrocket.ts";
 import type { Env } from "../src/types.ts";
 import { updateProvider } from "../src/services/updater.ts";
+import { syncShadowrocket } from "../src/services/derived-sync.ts";
 import { buildUnifiedExport } from "../src/services/unified-export.ts";
 import {
   derivedVersionPrefix,
   getVersionKeys,
   getVersionYaml,
   readStoredLatestPointer,
+  saveSourceUrl,
   publishProviderVersion,
 } from "../src/services/storage.ts";
 import { fixture } from "./shadowrocket-fixture.ts";
@@ -99,6 +101,121 @@ function dns() {
 }
 
 describe("single subscription derived lifecycle", () => {
+  it("rejects in-flight DNS results after switching off on the same base", async () => {
+    const { env, store } = fixture();
+    dns();
+    const { meta } = await upload(env);
+    const key = derivedVersionPrefix("imm", meta.versionId) + "current.json";
+    const baseline = await store.head(key);
+    const result = await syncShadowrocket(store.bucket, "imm", {
+      force: true,
+      resolver: {
+        resolveA: async ({ domain }) => {
+          await saveSourceUrl(
+            store.bucket,
+            "imm",
+            undefined,
+            undefined,
+            undefined,
+            "off",
+          );
+          return {
+            domain,
+            ip: "1.1.1.1",
+            resolvedAt: new Date().toISOString(),
+            ttl: 120,
+            endpointHash: "a".repeat(64),
+          };
+        },
+      },
+    });
+    expect(result).toEqual({ status: "failed", code: "CONFLICT" });
+    expect((await store.head(key))?.etag).toBe(baseline!.etag);
+    expect((await uris(env))[0]?.hostname).toBe("edge.example");
+  });
+
+  it("persists only safe diagnostics across failed refreshes and clears them after recovery", async () => {
+    const { env, store } = fixture();
+    const { answer } = dns();
+    const { meta } = await upload(
+      env,
+      source.replace(
+        "server: node.example, password: 0",
+        "server: second.example, password: 0",
+      ),
+    );
+    const key = derivedVersionPrefix("imm", meta.versionId) + "current.json";
+    const { lastResolvedAt } = await (await store.get(key))!.json();
+    expect(lastResolvedAt).toEqual(expect.any(String));
+    answer.ip = "10.1.2.3";
+    const diagnostics = {
+      kind: "no_public_ipv4",
+      totalDomains: 2,
+      failedDomains: 2,
+      suspectStaleUpstream: true,
+      upstreamUpdatedAt: meta.createdAt,
+      lastResolvedAt,
+    };
+    for (let i = 0; i < 2; i++) {
+      const response = await admin(env, "refresh-dns");
+      expect(response.status).toBe(503);
+      const body = await response.json();
+      expect(body).toMatchObject({
+        ok: false,
+        data: {
+          outcome: "failed",
+          child: { status: "failed" },
+          main: null,
+          diagnostics,
+        },
+      });
+      expect(JSON.stringify(body)).not.toMatch(
+        /example|10\.1\.2\.3|https?:|oldpw|token/i,
+      );
+      expect(await (await store.get(key))!.json()).toMatchObject({
+        failed: true,
+        diagnostics,
+      });
+      expect((await download(env)).status).toBe(503);
+    }
+    answer.ip = "1.1.1.1";
+    expect(await (await admin(env, "refresh-dns")).json()).toMatchObject({
+      ok: true,
+      data: {
+        outcome: "ok",
+        child: { status: "ready" },
+        main: null,
+        diagnostics: null,
+      },
+    });
+    expect(await (await store.get(key))!.json()).not.toHaveProperty(
+      "diagnostics",
+    );
+    expect((await uris(env))[0]?.hostname).toBe("1.1.1.1");
+  });
+
+  it("accepts an explicit off on URL update and preserves that override on an ordinary upload", async () => {
+    const { env } = fixture();
+    const fetch = vi.fn(async () => new Response(source));
+    vi.stubGlobal("fetch", fetch);
+    const update = {
+      name: "imm",
+      sourceUrl: "https://source.example/config.yaml",
+    };
+    expect(
+      (await admin(env, "update", { ...update, dnsMode: "automatic" })).status,
+    ).toBe(400);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(
+      (await admin(env, "update", { ...update, dnsMode: "off" })).status,
+    ).toBe(200);
+    expect((await uris(env))[0]?.hostname).toBe("edge.example");
+    await upload(env);
+    expect((await admin(env, "refresh-dns")).status).toBe(200);
+    expect((await uris(env))[0]?.hostname).toBe("edge.example");
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   it("uses one query for managed Imm and SR, preserving both TLS identities", async () => {
     const { env, store } = fixture();
     const main = `airportPrivateDNS: &airportPrivateDNS [https://dns.example/dns-query]

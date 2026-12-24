@@ -102,6 +102,7 @@ export function extractMainProjection(
     inline: parsed.proxies,
     dependencies: dependenciesOf(parsed.fullConfig, env),
     hosts: parsed.fullConfig?.hosts,
+    dns: parsed.fullConfig?.dns,
   };
 }
 

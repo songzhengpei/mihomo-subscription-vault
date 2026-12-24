@@ -2,12 +2,13 @@ import { Buffer } from "node:buffer";
 import { isIP } from "node:net";
 import { decode, encode } from "dns-packet";
 import { isReservedAddress, validateUrl } from "../security/ssrf.ts";
+import type { DnsDiagnostics, DnsMode } from "../types.ts";
 import { sha256Hex } from "./storage.ts";
 
 export type DnsResolutionMode = "off" | "required" | "explicit-policy";
 
-export function dnsResolutionMode(slug: string): DnsResolutionMode {
-  return slug === "imm" ? "required" : "off";
+export function dnsResolutionMode(slug: string, dnsMode?: DnsMode): DnsMode {
+  return dnsMode ?? (slug === "imm" ? "required" : "off");
 }
 
 export interface ResolvedDnsRecord {
@@ -31,12 +32,47 @@ export interface AirportDnsResolver {
   resolveA(query: AirportDnsQuery): Promise<ResolvedDnsRecord>;
 }
 
-export class AirportDnsError extends Error {}
-
 const hardLimit = 24;
-const budgetExceeded = "专用 DNS 查询超过任务预算";
-const missingEndpoint = "上游缺少可用于节点解析的专用 HTTPS DNS";
-const invalidDomain = "上游节点包含无法识别的服务器地址";
+type Failure = DnsDiagnostics["kind"];
+type DomainCounts = Pick<DnsDiagnostics, "totalDomains" | "failedDomains">;
+const unavailable = "专用 DNS 未返回可用的 IPv4 地址";
+const messages: Record<Failure, string> = {
+  budget_exceeded: "专用 DNS 查询超过任务预算",
+  missing_endpoint: "上游缺少可用于节点解析的专用 HTTPS DNS",
+  timeout: "专用 DNS 查询 IPv4 地址超时",
+  network: unavailable,
+  empty: unavailable,
+  no_public_ipv4: unavailable,
+};
+
+export function isDnsFailure(value: unknown): value is Failure {
+  return typeof value === "string" && Object.hasOwn(messages, value);
+}
+
+export class AirportDnsError extends Error {
+  readonly kind: Failure;
+  readonly totalDomains?: number;
+  readonly failedDomains?: number;
+  constructor(reason: string, counts: DomainCounts = {}) {
+    // Never forward an arbitrary message from a transport or DNS server.
+    const kind = isDnsFailure(reason) ? reason : "network";
+    super(messages[kind]);
+    this.kind = kind;
+    const { totalDomains, failedDomains } = counts;
+    if (
+      totalDomains !== undefined &&
+      Number.isSafeInteger(totalDomains) &&
+      totalDomains >= 0
+    )
+      this.totalDomains = totalDomains;
+    if (
+      failedDomains !== undefined &&
+      Number.isSafeInteger(failedDomains) &&
+      failedDomains >= 0
+    )
+      this.failedDomains = failedDomains;
+  }
+}
 
 function record(input: unknown): Record<string, unknown> {
   return input && typeof input === "object" && !Array.isArray(input)
@@ -129,10 +165,11 @@ export function airportDnsTargets(
   const generalDoh = dohServers(dns.nameserver);
   const defaults = useProxy ? proxyDoh : generalDoh;
   const seen = new Set<string>();
+  let missing = 0;
   for (const domain of domains) {
     if (isIP(domain.replace(/^\[|\]$/g, ""))) continue;
     const target = hostname(domain);
-    if (!target) throw new AirportDnsError(invalidDomain);
+    if (!target) throw new AirportDnsError("no_public_ipv4");
     if (seen.has(target)) continue;
     seen.add(target);
     let endpoints: string[];
@@ -167,10 +204,15 @@ export function airportDnsTargets(
       if (override === undefined && mode === "explicit-policy") continue;
       endpoints = override === undefined ? defaults : dohServers(override);
     }
-    if (!endpoints.length) throw new AirportDnsError(missingEndpoint);
-    if (targets.size >= hardLimit) throw new AirportDnsError(budgetExceeded);
+    if (!endpoints.length) missing++;
+    if (targets.size >= hardLimit) throw new AirportDnsError("budget_exceeded");
     targets.set(target, endpoints);
   }
+  if (missing)
+    throw new AirportDnsError("missing_endpoint", {
+      totalDomains: targets.size,
+      failedDomains: missing,
+    });
   return targets;
 }
 
@@ -200,16 +242,19 @@ export function isFreshDnsRecord(
 
 async function readDnsResponse(response: Response) {
   const reader = response.body?.getReader();
-  if (!reader) throw new AirportDnsError("专用 DNS 响应为空");
+  if (!reader) throw new AirportDnsError("empty");
   const bytes = Buffer.alloc(65535);
   let length = 0;
   try {
     while (true) {
       const { done, value } = await reader.read();
-      if (done) return decode(bytes.subarray(0, length));
+      if (done) {
+        if (!length) throw new AirportDnsError("empty");
+        return decode(bytes.subarray(0, length));
+      }
       if (value.length > bytes.length - length) {
         await reader.cancel();
-        throw new AirportDnsError("专用 DNS 响应超过长度上限");
+        throw new AirportDnsError("network");
       }
       bytes.set(value, length);
       length += value.length;
@@ -228,13 +273,17 @@ function publicAnswers(
   if (
     answer.id !== 0 ||
     answer.type !== "response" ||
-    ((answer.flags ?? 0) & 0x7a0f) !== 0 ||
+    ((answer.flags ?? 0) & 0x7a00) !== 0 ||
     answer.questions?.length !== 1 ||
     question?.type !== "A" ||
     question.class !== "IN" ||
     hostname(question.name) !== host
   )
-    return;
+    throw new AirportDnsError("network");
+  // NXDOMAIN is a valid negative answer. SERVFAIL, REFUSED, etc. are
+  // resolver failures and must not be presented as an empty DNS record.
+  const rcode = (answer.flags ?? 0) & 0x0f;
+  if (rcode) throw new AirportDnsError(rcode === 3 ? "empty" : "network");
   const seen = new Set<string>();
   let name: string | undefined = host;
   let ttl = 0x7fffffff;
@@ -285,9 +334,9 @@ export class WorkerDnsResolver implements AirportDnsResolver {
 
   async resolveA(query: AirportDnsQuery): Promise<ResolvedDnsRecord> {
     const domain = hostname(query.domain);
-    if (!domain) throw new AirportDnsError(invalidDomain);
+    if (!domain) throw new AirportDnsError("no_public_ipv4");
     const endpoints = dohServers(query.endpoints);
-    if (!endpoints.length) throw new AirportDnsError(missingEndpoint);
+    if (!endpoints.length) throw new AirportDnsError("missing_endpoint");
     const previous =
       query.previous?.domain === domain ? query.previous : undefined;
     const options = await Promise.all(
@@ -311,7 +360,7 @@ export class WorkerDnsResolver implements AirportDnsResolver {
       )
         return previous;
       if (this.pending.size >= hardLimit)
-        throw new AirportDnsError(budgetExceeded);
+        throw new AirportDnsError("budget_exceeded");
       const preferred = new Set(query.preferred);
       options.sort(
         (a, b) => Number(preferred.has(b.hash)) - Number(preferred.has(a.hash)),
@@ -340,10 +389,12 @@ export class WorkerDnsResolver implements AirportDnsResolver {
         questions: [{ name: domain, type: "A" }],
       });
       this.deadline ??= Date.now() + 15000;
+      let failure: Failure = "network";
       for (const endpoint of options) {
         const left = this.deadline - Date.now();
         if (this.remaining-- <= 0 || left <= 0)
-          throw new AirportDnsError(budgetExceeded);
+          throw new AirportDnsError("budget_exceeded");
+        const signal = AbortSignal.timeout(Math.min(3000, left));
         try {
           const url = new URL(endpoint.url);
           url.hash = "";
@@ -355,7 +406,7 @@ export class WorkerDnsResolver implements AirportDnsResolver {
             },
             body: new Uint8Array(payload),
             redirect: "manual",
-            signal: AbortSignal.timeout(Math.min(3000, left)),
+            signal,
           });
           if (
             !response.ok ||
@@ -366,11 +417,16 @@ export class WorkerDnsResolver implements AirportDnsResolver {
               .toLowerCase() !== "application/dns-message"
           ) {
             await response.body?.cancel();
+            failure =
+              response.status === 408 || response.status === 504
+                ? "timeout"
+                : "network";
             continue;
           }
           const age = response.headers.get("Age") ?? "0";
+          const packet = await readDnsResponse(response);
           const result = publicAnswers(
-            await readDnsResponse(response),
+            packet,
             domain,
             /^\d+$/.test(age) ? Number(age) : Infinity,
           );
@@ -382,11 +438,24 @@ export class WorkerDnsResolver implements AirportDnsResolver {
               resolvedAt: new Date().toISOString(),
             };
           }
-        } catch {
+          failure = result
+            ? "budget_exceeded"
+            : packet.answers?.length
+              ? "no_public_ipv4"
+              : "empty";
+        } catch (error) {
           // Never expose fetch/decode diagnostics, which may include credentials.
+          failure =
+            signal.aborted ||
+            (error instanceof Error &&
+              (error.name === "TimeoutError" || error.name === "AbortError"))
+              ? "timeout"
+              : error instanceof AirportDnsError
+                ? error.kind
+                : "network";
         }
       }
-      throw new AirportDnsError("专用 DNS 未返回可用的 IPv4 地址");
+      throw new AirportDnsError(failure);
     } finally {
       const next = this.waiting.shift();
       if (next) next();
@@ -404,6 +473,7 @@ export async function resolveDnsTargets(
 ): Promise<ResolvedDnsRecord[]> {
   const entries = [...targets];
   const records: ResolvedDnsRecord[] = [];
+  let kind: Failure | undefined;
   for (let i = 0; i < entries.length; i += 2) {
     const pair = await Promise.allSettled(
       entries.slice(i, i + 2).map(([domain, endpoints]) =>
@@ -417,10 +487,28 @@ export async function resolveDnsTargets(
       ),
     );
     for (const result of pair) {
-      if (result.status === "rejected") throw result.reason;
-      records.push(result.value);
+      if (result.status === "fulfilled") records.push(result.value);
+      else {
+        const failure =
+          result.reason instanceof AirportDnsError
+            ? result.reason.kind
+            : "network";
+        // Do not misdiagnose a partial outage or exhausted budget as stale DNS.
+        if (
+          !kind ||
+          kind === "empty" ||
+          kind === "no_public_ipv4" ||
+          failure === "budget_exceeded"
+        )
+          kind = failure;
+      }
     }
   }
+  if (kind)
+    throw new AirportDnsError(kind, {
+      totalDomains: entries.length,
+      failedDomains: entries.length - records.length,
+    });
   return records;
 }
 

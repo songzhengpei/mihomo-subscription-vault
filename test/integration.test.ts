@@ -34,16 +34,20 @@ async function readJson(resp: Response): Promise<ApiResponse> {
 class MockR2Bucket {
   private store = new Map<string, string>();
   private etags = new Map<string, string>();
+  private checksums = new Map<string, ArrayBuffer>();
 
   async get(key: string): Promise<unknown> {
     const data = this.store.get(key);
-    if (!data) return null;
+    if (data === undefined) return null;
     const etag = this.etags.get(key) || `"${data.length}"`;
+    const body = new TextEncoder().encode(data);
     return {
       key,
       etag,
       httpEtag: etag,
-      body: new TextEncoder().encode(data),
+      body,
+      size: body.byteLength,
+      checksums: { sha256: this.checksums.get(key) },
       async json() {
         return JSON.parse(data);
       },
@@ -60,18 +64,27 @@ class MockR2Bucket {
     const content = this.store.get(key);
     return content === undefined
       ? null
-      : { size: new TextEncoder().encode(content).length };
+      : {
+          size: new TextEncoder().encode(content).length,
+          checksums: { sha256: this.checksums.get(key) },
+        };
   }
 
   async put(
     key: string,
     value: string | ReadableStream | ArrayBuffer,
-    opts?: { onlyIf?: { etagMatches?: string; etagDoesNotMatch?: string } },
+    opts?: {
+      onlyIf?: { etagMatches?: string; etagDoesNotMatch?: string };
+      sha256?: R2PutOptions["sha256"];
+    },
   ): Promise<{ key: string } | null> {
     const text =
       typeof value === "string"
         ? value
         : await new Response(value as BodyInit).text();
+    const checksum = opts?.sha256
+      ? await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))
+      : undefined;
 
     // Handle conditional writes — match real R2 semantics
     if (opts?.onlyIf) {
@@ -92,6 +105,8 @@ class MockR2Bucket {
 
     const newEtag = `"${key}-${Date.now()}"`;
     this.store.set(key, text);
+    if (checksum) this.checksums.set(key, checksum);
+    else this.checksums.delete(key);
     this.etags.set(key, newEtag);
     return { key };
   }
@@ -130,11 +145,13 @@ class MockR2Bucket {
   }
 
   async delete(key: string) {
+    this.checksums.delete(key);
     this.store.delete(key);
     this.etags.delete(key);
   }
 
   clear() {
+    this.checksums.clear();
     this.store.clear();
     this.etags.clear();
   }
@@ -292,14 +309,17 @@ ${alias ? `hosts:\n  ${host}: ${alias}\n` : ""}`;
     return lookedUp;
   }
 
-  async function updateImm(sourceUrl = "https://upstream.example.com/sub") {
+  async function updateImm(
+    sourceUrl = "https://upstream.example.com/sub",
+    dnsMode?: "off" | "required",
+  ) {
     const route = "/api/providers/imm/update";
     return readJson(
       (await handleApi(
         makeRequest(route, {
           method: "POST",
           token: env.ADMIN_TOKEN,
-          body: { name: "ImmTelecom", sourceUrl },
+          body: { name: "ImmTelecom", sourceUrl, dnsMode },
         }),
         env,
         route,
@@ -363,6 +383,27 @@ ${alias ? `hosts:\n  ${host}: ${alias}\n` : ""}`;
   beforeEach(() => {
     mockBucket.clear();
     vi.unstubAllGlobals();
+  });
+
+  it("stops pinning an older managed Imm profile after opting out of DNS", async () => {
+    await saveMainProfile(main);
+    stubImm(immUpstream(oldHost, oldAlias));
+    await updateImm();
+    const managed = await mainProfile();
+    expect(await managed.text()).toContain("/managed-provider/imm/");
+    const queries = stubImm(immUpstream(newHost, newAlias));
+    await updateImm(undefined, "off");
+    expect(queries).toEqual([]);
+    const profile = await mainProfile();
+    expect(profile.headers.get("ETag")).not.toEqual(
+      managed.headers.get("ETag"),
+    );
+    expect(await profile.text()).toContain(providerUrl);
+    await updateImm(undefined, "required");
+    expect(queries).toEqual([newAlias]);
+    expect(await (await mainProfile()).text()).toContain(
+      "/managed-provider/imm/",
+    );
   });
 
   it("publishes explicit aliases with matching DNS and preserves the complete upstream profile", async () => {

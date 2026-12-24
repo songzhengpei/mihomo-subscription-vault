@@ -50,7 +50,7 @@ export function getAdminHtml(): string {
                 </div>
                 <div class="form-group">
                   <label for="update-slug">固定标识</label>
-                  <input id="update-slug" autocapitalize="none" spellcheck="false" maxlength="63" placeholder="例如 main" autocomplete="off">
+                  <input id="update-slug" autocapitalize="none" spellcheck="false" maxlength="63" placeholder="例如 main" autocomplete="off" oninput="syncDnsDefault(this.value.trim())">
                 </div>
                 <div class="form-group">
                   <label for="update-mode">获取方式</label>
@@ -80,6 +80,7 @@ export function getAdminHtml(): string {
                   </select>
                   <input id="update-user-agent-custom" maxlength="256" placeholder="输入自定义客户端标识" style="display:none;margin-top:8px">
                 </div>
+                <label class="check-line full"><input type="checkbox" id="update-dns" onchange="this.dataset.edited='true'">使用机场专用 DoH 预解析入口 IP</label>
               </div>
               <div id="update-status" class="status-msg" role="status"></div>
             </div>
@@ -132,6 +133,7 @@ export function getAdminHtml(): string {
           </select>
           <input id="edit-user-agent-custom" maxlength="256" placeholder="输入自定义客户端标识" style="display:none;margin-top:8px">
         </div>
+        <label class="check-line"><input type="checkbox" id="edit-dns">使用机场专用 DoH 预解析入口 IP</label>
         <div id="edit-status" class="status-msg" role="status"></div>
       </div>
       <div class="modal-actions">
@@ -143,16 +145,41 @@ export function getAdminHtml(): string {
 
   <div id="shadowrocket-qr" class="modal-overlay">
     <div class="modal modal-sm">
-      ${sheetHeading("Shadowrocket 扫码导入", "qr")}
+      ${sheetHeading("扫码导入", "qr")}
       <div class="sheet-body">
+        <div class="qr-switch" role="group" aria-label="导入客户端">
+          <button id="qr-sr" aria-pressed="true" onclick="selectQr('sr')">Shadowrocket</button>
+          <button id="qr-clash" aria-pressed="false" onclick="selectQr('clash')">Clash / Mihomo</button>
+        </div>
         <strong id="qr-name"></strong>
         <div id="qr-image" role="status"></div>
+        <label class="check-line" id="qr-link-option" hidden><input type="checkbox" id="qr-plain" onchange="renderQr()">纯链接二维码</label>
         <div id="qr-summary"></div>
-        <div class="qr-note">用小火箭扫描二维码。二维码含订阅凭据，请勿分享。</div>
-        <textarea hidden id="qr-manual" readonly rows="3" aria-label="手动复制小火箭订阅链接"></textarea>
+        <div class="qr-note">二维码含订阅凭据，请勿分享。</div>
+        <textarea hidden id="qr-manual" readonly rows="3" aria-label="手动复制订阅链接"></textarea>
       </div>
       <div class="modal-actions">
         <button class="btn btn-primary" id="qr-copy" disabled onclick="copyQrLink()">${svg("copy", 16)}复制订阅链接</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="dns-recovery" class="modal-overlay">
+    <div class="modal modal-sm">
+      ${sheetHeading("解析异常", "refresh-cw")}
+      <div class="sheet-body">
+        <strong id="dns-name"></strong>
+        <dl class="dns-details">
+          <dt>失败原因</dt><dd id="dns-kind"></dd>
+          <dt>受影响入口</dt><dd id="dns-count"></dd>
+          <dt>上游更新</dt><dd id="dns-upstream"></dd>
+          <dt>上次解析成功</dt><dd id="dns-last"></dd>
+        </dl>
+        <div id="dns-hint"></div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-outline" id="dns-update" onclick="recoverDns('update')">重新更新订阅</button>
+        <button class="btn btn-primary" id="dns-retry" onclick="recoverDns('retry')">重试解析</button>
       </div>
     </div>
   </div>
@@ -432,7 +459,17 @@ export function getAdminHtml(): string {
       if (!upload) document.getElementById(prefix + '-file').value = '';
     }
 
-    async function publishSubscription(prefix, slug, name, url, userAgent, fetchMode) {
+    function usesAirportDns(slug, mode) {
+      return mode === 'required' || (mode == null && slug === 'imm');
+    }
+
+    function syncDnsDefault(slug) {
+      if (byId('update-dns').dataset.edited) return;
+      const existing = cachedProviders.find(p => p.slug === slug);
+      byId('update-dns').checked = usesAirportDns(slug, existing?.dnsMode);
+    }
+
+    async function publishSubscription(prefix, slug, name, url, userAgent, fetchMode, dnsMode) {
       const base = '/api/providers/' + encodeURIComponent(slug);
       try {
         if (fetchMode === 'upload') {
@@ -441,13 +478,13 @@ export function getAdminHtml(): string {
           if (!file || !file.size) return { ok: false, error: { message: '请选择非空的订阅文件' } };
           return await api(base + '/upload', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/octet-stream', 'X-Vault-Name': encodeURIComponent(name) },
+            headers: { 'Content-Type': 'application/octet-stream', 'X-Vault-Name': encodeURIComponent(name), 'X-Vault-Dns-Mode': dnsMode },
             body: file,
           });
         }
         return await api(base + '/update', {
           method: 'POST',
-          body: JSON.stringify({ name, sourceUrl: url, userAgent, fetchMode }),
+          body: JSON.stringify({ name, sourceUrl: url, userAgent, fetchMode, dnsMode }),
         });
       } catch (e) {
         return { ok: false, error: { message: e.message || '未收到响应，请检查历史版本后重试' } };
@@ -458,6 +495,7 @@ export function getAdminHtml(): string {
       const provider = cachedProviders.find(p => p.slug === slug) || {};
       editingSlug = slug;
       document.getElementById('edit-name').value = provider.name || slug;
+      byId('edit-dns').checked = usesAirportDns(slug, provider.dnsMode);
       document.getElementById('edit-url').value = provider.sourceUrl || '';
       setUserAgentValue('edit', provider.userAgent);
       document.getElementById('edit-mode').value = provider.sourceUrl ? (provider.fetchMode || 'auto') : 'upload';

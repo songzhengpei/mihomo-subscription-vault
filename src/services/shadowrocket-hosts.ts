@@ -38,7 +38,7 @@ export function shadowrocketServer(value: unknown): string | undefined {
   if (!isReservedAddress(host)) return host;
 }
 
-function resolveAlias(original: string, entries: Map<string, unknown>) {
+export function resolveAlias(original: string, entries: Map<string, unknown>) {
   // Bound both chain depth and total work, even for nested candidate lists.
   const visiting = new Set<string>();
   let remaining = 64;

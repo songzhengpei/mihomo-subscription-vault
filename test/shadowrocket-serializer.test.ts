@@ -248,6 +248,9 @@ describe("Shadowrocket extended protocols", () => {
     expect(link.searchParams.get("plugin")).toContain(
       ";host=entry.example.org",
     );
+    expect(link.searchParams.has("sni")).toBe(false);
+    const disabled = uri({ ...proxies[0]!, "disable-sni": true });
+    expect(disabled.searchParams.get("plugin")).not.toContain(";host=");
   });
 
   it("rejects plugins and transports that cannot be represented", () => {
@@ -315,8 +318,11 @@ describe("Shadowrocket extended protocols", () => {
       "client-fingerprint": "chrome",
       "reality-opts": { "public-key": "abc" },
     });
-    expect(inherited.searchParams.get("sid")).toBe("");
+    expect(inherited.searchParams.has("sid")).toBe(false);
     expect(inherited.searchParams.get("sni")).toBe(node.server);
+    const plainVless = uri({ type: "vless", uuid, tls: false });
+    expect(plainVless.searchParams.get("security")).toBe("none");
+    expect(plainVless.searchParams.has("allowInsecure")).toBe(false);
   });
 
   it("never downgrades incomplete Reality to ordinary TLS", () => {
@@ -380,17 +386,34 @@ describe("Shadowrocket extended protocols", () => {
     expect(atob(result.base64)).toBe(encoded);
   });
 
-  it("maps VMess gRPC service to path and rejects malformed alterId", () => {
-    const input = { ...node, type: "vmess", uuid, ...grpc };
+  it("maps VMess gRPC service to path, strips TLS fields when plaintext, and rejects malformed alterId", () => {
+    const input = {
+      ...node,
+      type: "vmess",
+      uuid,
+      ...grpc,
+      "client-fingerprint": "chrome",
+      "skip-cert-verify": true,
+    };
     const result = serializeShadowrocket([input, { ...input, alterId: -1 }]);
     expect(
       JSON.parse(Buffer.from(result.uris[0]!.slice(8), "base64").toString()),
-    ).toMatchObject({
+    ).toEqual({
+      v: "2",
+      ps: node.name,
+      add: node.server,
+      port: "443",
+      id: uuid,
       aid: "0",
       scy: "auto",
       net: "grpc",
+      type: "gun",
+      host: "",
       path: "服务/a&b",
       tls: "",
+      sni: "",
+      alpn: "",
+      fp: "",
     });
     expect(result.skippedReasons).toEqual({ invalid_alter_id: 1 });
   });
@@ -443,6 +466,8 @@ describe("Shadowrocket extended protocols", () => {
       udp_relay_mode: "native",
       alpn: "h2,http/1.1",
     });
+    expect(link.searchParams.has("fp")).toBe(false);
+    expect(link.searchParams.has("udp")).toBe(false);
     expect(
       serializeShadowrocket([
         { ...node, type: "tuic", password: undefined, token: "token" },
@@ -455,6 +480,7 @@ describe("Shadowrocket extended protocols", () => {
       const anonymous = uri({ type, password: undefined });
       expect(anonymous.protocol).toBe(type + ":");
       expect(anonymous.href).not.toContain("@");
+      expect(anonymous.search).toBe("");
       const link = uri({ type, ...tls, username: "a:b@c" });
       expect(link.protocol).toBe(type === "http" ? "https:" : "socks5:");
       expect(decodeURIComponent(link.username)).toBe("a:b@c");
@@ -462,6 +488,34 @@ describe("Shadowrocket extended protocols", () => {
       expect(link.searchParams.get("allowInsecure")).toBe("1");
       if (type === "socks5") expect(link.searchParams.get("tls")).toBe("1");
     }
+  });
+
+  it("omits TCP uTLS fingerprints on bare-IP nodes without SNI and on QUIC protocols", () => {
+    const bareIpTrojan = uri({
+      server: "8.8.8.8",
+      "skip-cert-verify": true,
+      "client-fingerprint": "chrome",
+      udp: true,
+    });
+    expect(bareIpTrojan.searchParams.get("allowInsecure")).toBe("1");
+    expect(bareIpTrojan.searchParams.has("fp")).toBe(false);
+    expect(bareIpTrojan.searchParams.get("udp")).toBe("1");
+
+    const sniIpTrojan = uri({
+      server: "8.8.8.8",
+      sni: "tls.example.org",
+      "client-fingerprint": "chrome",
+    });
+    expect(sniIpTrojan.searchParams.get("fp")).toBe("chrome");
+
+    const hy2 = uri({
+      type: "hysteria2",
+      sni: "cert.example.org",
+      "client-fingerprint": "chrome",
+      udp: true,
+    });
+    expect(hy2.searchParams.has("fp")).toBe(false);
+    expect(hy2.searchParams.has("udp")).toBe(false);
   });
 
   it("applies safe host expansion and reserved address checks to all new protocols", () => {

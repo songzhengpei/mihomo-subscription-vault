@@ -1,5 +1,7 @@
 import {
   expectedProviderNodeCount,
+  type DnsDiagnostics,
+  type DnsMode,
   type Env,
   type ProviderVersionMeta,
   type LatestVersionPointer,
@@ -14,7 +16,12 @@ import {
   readDerivedDns,
   verifyDependenciesCurrent,
 } from "./derived-storage.ts";
-import { type ResolvedDnsRecord } from "./airport-dns.ts";
+import {
+  AirportDnsError,
+  dnsResolutionMode,
+  type ResolvedDnsRecord,
+} from "./airport-dns.ts";
+import { rewriteGeneralProviderHosts } from "./provider-hosts.ts";
 import {
   type MainDependency,
   assertLeafProvider,
@@ -27,21 +34,47 @@ import {
 } from "./provider-projection.ts";
 import {
   loadProjectionSource,
+  dnsMetadata,
+  type DnsTask,
   type ProjectionSource,
   prepareShadowrocket,
   shadowrocketInput,
 } from "./shadowrocket-renderer.ts";
 import { serializeShadowrocket } from "./shadowrocket-serializer.ts";
-import { resolveProviderBundleMetadata } from "./storage.ts";
+import {
+  getProviderSourceSettings,
+  resolveProviderBundleMetadata,
+} from "./storage.ts";
 import { generateProviderYaml } from "./validator.ts";
 
 export type PinnedSource = Awaited<
   ReturnType<typeof resolveProviderBundleMetadata>
 >;
 
-export function failedBuild(): DerivedBuild {
+export function dnsDiagnostics(
+  error: AirportDnsError,
+  meta: ProviderVersionMeta,
+  lastResolvedAt?: string,
+): DnsDiagnostics {
+  const { kind, totalDomains, failedDomains } = error;
+  return {
+    kind,
+    totalDomains,
+    failedDomains,
+    upstreamUpdatedAt: meta.createdAt,
+    lastResolvedAt,
+    suspectStaleUpstream:
+      !!totalDomains &&
+      failedDomains === totalDomains &&
+      kind !== "budget_exceeded",
+  };
+}
+
+export function failedBuild(diagnostics?: DnsDiagnostics): DerivedBuild {
   return {
     failed: true,
+    diagnostics,
+    lastResolvedAt: diagnostics?.lastResolvedAt,
     base64: "",
     exportedCount: 0,
     skippedCount: 0,
@@ -56,21 +89,38 @@ export async function renderMain(
   meta: ProviderVersionMeta,
   plan: ReturnType<typeof extractMainProjection>,
   resolve: (ref: MainDependency) => Promise<PinnedSource | undefined>,
-  ensureImm: (
+  ensureRequired: (
     child: PinnedSource,
     source: ProjectionSource,
-  ) => Promise<boolean>,
+  ) => Promise<DnsDiagnostics | undefined>,
+  task: DnsTask & { dnsMode?: DnsMode; lastResolvedAt?: string },
 ): Promise<DerivedBuild> {
   const bucket = env.SUBSCRIPTION_BUCKET;
   const dependencies: DependencyFingerprint[] = [];
-  const clash = sourcedProxies("main", meta.uid, plan.inline);
-  const inline = await prepareShadowrocket(meta, plan.inline, {
-    hosts: plan.hosts,
+  const inlineProvider = rewriteGeneralProviderHosts(
+    plan.inline,
+    plan.hosts,
+  ).proxies;
+  const clash = sourcedProxies("main", meta.uid, inlineProvider);
+  let diagnostics: DnsDiagnostics | undefined;
+  const inline = await prepareShadowrocket(
+    meta,
+    plan.inline,
+    {
+      hosts: plan.hosts,
+      dns: plan.dns,
+    },
+    task,
+    task.dnsMode,
+  ).catch((error) => {
+    if (!(error instanceof AirportDnsError)) throw error;
+    diagnostics = dnsDiagnostics(error, meta, task.lastResolvedAt);
+    return { nodes: [], records: [], skipped: {} as Record<string, number> };
   });
   const sr = sourcedProxies("main", meta.uid, inline.nodes);
   const skipped = inline.skipped;
-  let dnsFailed = false;
-  let expiresAt: number | undefined;
+  const dns = dnsMetadata(inline.records);
+  let { expiresAt, lastResolvedAt } = dns;
 
   for (const ref of plan.dependencies) {
     const child = await resolve(ref);
@@ -85,8 +135,13 @@ export async function renderMain(
           identity.subscriptionId !== pointer.subscriptionId))
     )
       throw new ProjectionError("Invalid dependency identity or depth");
+    const dnsMode = dnsResolutionMode(
+      slug,
+      (await getProviderSourceSettings(bucket, slug)).dnsMode,
+    );
     const dep: DependencyFingerprint = {
       slug,
+      dnsMode,
       uid: pointer.uid,
       subscriptionId: pointer.subscriptionId,
       versionId: pointer.versionId,
@@ -105,23 +160,32 @@ export async function renderMain(
     );
     clash.push(...selected);
     let snapshot: ResolvedDnsRecord[] = [];
-    if (slug === "imm") {
-      if (!(await ensureImm(child, source))) {
-        dnsFailed = true;
+    if (dnsMode === "required") {
+      const failure = await ensureRequired(child, source);
+      if (failure) {
+        diagnostics ??= failure;
         continue;
       }
       const manifest = await readDerivedManifest(
         bucket,
-        await shadowrocketInput(pointer),
+        await shadowrocketInput(pointer, dnsMode),
       );
-      if (!manifest) throw new DerivedStorageError("CONFLICT");
+      if (!manifest || manifest.failed)
+        throw new DerivedStorageError("CONFLICT");
       if (manifest.dns) {
         const records = await readDerivedDns(bucket, manifest);
         if (!Array.isArray(records) || records.length > 24)
           throw new DerivedStorageError("CORRUPTED");
         snapshot = records;
         dep.resolutionDigest = manifest.dns.sha256;
-        expiresAt = manifest.shadowrocket.expiresAt;
+        const expiry = manifest.shadowrocket.expiresAt;
+        if (expiry !== undefined)
+          expiresAt = Math.min(expiresAt ?? expiry, expiry);
+        if (
+          manifest.lastResolvedAt &&
+          (!lastResolvedAt || manifest.lastResolvedAt > lastResolvedAt)
+        )
+          lastResolvedAt = manifest.lastResolvedAt;
       }
     }
     const prepared = await prepareShadowrocket(
@@ -129,6 +193,7 @@ export async function renderMain(
       selected.map((n) => source.original[n.sourceIndex]!),
       source.config,
       { snapshot },
+      dnsMode,
     );
     sr.push(...sourcedProxies(slug, pointer.uid, prepared.nodes));
     for (const [reason, n] of Object.entries(prepared.skipped))
@@ -136,11 +201,12 @@ export async function renderMain(
   }
   const providerNodes = plan.dependencies.length
     ? projectProvider(clash)
-    : plan.inline;
+    : inlineProvider;
   const yaml = generateProviderYaml(providerNodes);
   assertProjectionSize(yaml);
   const provider = { yaml, nodeCount: providerNodes.length };
-  if (dnsFailed) return { ...failedBuild(), provider, dependencies };
+  if (diagnostics)
+    return { ...failedBuild(diagnostics), provider, dependencies };
   const { base64, exportedCount, skippedCount, skippedReasons } =
     serializeShadowrocket(projectShadowrocket(sr));
   assertProjectionSize(base64);
@@ -156,6 +222,8 @@ export async function renderMain(
     exportedCount,
     skippedCount: total,
     skippedReasons,
+    ...dns,
+    lastResolvedAt,
     expiresAt,
   };
 }
@@ -164,12 +232,13 @@ export async function readDeliveryStatus(
   bucket: R2Bucket,
   pointer: LatestVersionPointer,
   meta: ProviderVersionMeta,
+  dnsMode?: DnsMode,
 ): Promise<ProviderDeliveryStatus | undefined> {
   try {
     const main = pointer.providerSlug === "main";
     const current = await readDerivedManifest(
       bucket,
-      await shadowrocketInput(pointer),
+      await shadowrocketInput(pointer, dnsMode),
     );
     if (!current) return main ? { status: "pending" } : undefined;
     if (
@@ -188,6 +257,8 @@ export async function readDeliveryStatus(
       exportedCount,
       skippedCount,
       ...(skippedCount && { skippedReasons }),
+      diagnostics: current.diagnostics,
+      lastResolvedAt: current.lastResolvedAt,
       updatedAt: current.generatedAt,
     };
   } catch {

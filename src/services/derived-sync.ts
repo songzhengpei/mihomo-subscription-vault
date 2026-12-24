@@ -1,4 +1,5 @@
 import type {
+  DnsDiagnostics,
   Env,
   LatestVersionPointer,
   ProviderVersionMeta,
@@ -20,6 +21,7 @@ import {
 import { syncImmMainConfig, type ImmMainSyncResult } from "./imm-main-sync.ts";
 import {
   isAggregate,
+  isPolicyCurrent,
   type ProjectionSource,
   renderShadowrocket,
   shadowrocketInput,
@@ -27,6 +29,7 @@ import {
 import {
   readVerifiedRaw,
   getLatest,
+  getProviderSourceSettings,
   PublicProviderError,
   resolveProviderBundleMetadata,
 } from "./storage.ts";
@@ -35,7 +38,12 @@ import {
   extractMainProjection,
   ProjectionError,
 } from "./provider-projection.ts";
-import { failedBuild, renderMain, type PinnedSource } from "./main-delivery.ts";
+import {
+  dnsDiagnostics,
+  failedBuild,
+  renderMain,
+  type PinnedSource,
+} from "./main-delivery.ts";
 
 type Pinned = { pointer: LatestVersionPointer; meta: ProviderVersionMeta };
 export type ShadowrocketSync =
@@ -50,7 +58,28 @@ export type ShadowrocketSync =
         | "NOT_FOUND"
         | "UNAVAILABLE";
       reason?: string;
+      diagnostics?: DnsDiagnostics;
     };
+
+function summarizeBuild(result: DerivedManifest): ShadowrocketSync {
+  if (result.failed) {
+    const { diagnostics } = result;
+    return diagnostics
+      ? {
+          status: "failed",
+          code: "DNS_NOT_READY",
+          reason: new AirportDnsError(diagnostics.kind).message,
+          diagnostics,
+        }
+      : { status: "failed", code: "BUILD_FAILED" };
+  }
+  const { exportedCount, skippedCount } = result.shadowrocket;
+  return {
+    status: exportedCount ? "ready" : "empty",
+    exportedCount,
+    skippedCount,
+  };
+}
 
 async function cachedDns(bucket: R2Bucket, manifest: DerivedManifest | null) {
   if (!manifest?.dns) return;
@@ -99,43 +128,58 @@ export async function syncShadowrocket(
     )
       throw new DerivedStorageError("CONFLICT");
     if (isAggregate(meta)) return { status: "failed", code: "UNAVAILABLE" };
-    const input = await shadowrocketInput(pointer);
+    const { dnsMode } = await getProviderSourceSettings(bucket, slug);
+    const input = await shadowrocketInput(pointer, dnsMode);
     const result = await publishDerived(
       bucket,
       input,
       async (previous) => {
         // Managed validation may make the first DoH request. Do not run it until
         // publishDerived has captured its pre-query CAS baseline.
-        if (
-          options.syncManaged &&
-          !(await options.syncManaged()) &&
-          !options.force
-        ) {
-          const main = await getLatest(bucket, "main", {
-            includeGeneratorVersion: false,
-            includeMeta: true,
-          });
-          // Preserve the no-lookup contract for a standalone main mirrored as
-          // imm. An explicit admin refresh can still opt in for this mirror.
-          if (main?.meta?.sourceSha256 === meta.sourceSha256 && !previous)
-            return renderShadowrocket(bucket, meta);
+        try {
+          if (
+            options.syncManaged &&
+            dnsMode !== "off" &&
+            !(await options.syncManaged()) &&
+            dnsMode === undefined &&
+            !options.force
+          ) {
+            const main = await getLatest(bucket, "main", {
+              includeGeneratorVersion: false,
+              includeMeta: true,
+            });
+            // Preserve the no-lookup contract for a standalone main mirrored as
+            // imm. An explicit admin refresh can still opt in for this mirror.
+            if (
+              main?.meta?.sourceSha256 === meta.sourceSha256 &&
+              (!previous || previous.failed)
+            )
+              return await renderShadowrocket(bucket, meta, undefined, dnsMode);
+          }
+          return await renderShadowrocket(
+            bucket,
+            meta,
+            {
+              source: options.source,
+              resolver:
+                options.resolver ?? new WorkerDnsResolver({ maxRequests: 24 }),
+              previous: await cachedDns(bucket, previous),
+              force: options.force,
+            },
+            dnsMode,
+          );
+        } catch (error) {
+          if (!(error instanceof AirportDnsError)) throw error;
+          return failedBuild(
+            dnsDiagnostics(error, meta, previous?.lastResolvedAt),
+          );
         }
-        return renderShadowrocket(bucket, meta, {
-          source: options.source,
-          resolver:
-            options.resolver ?? new WorkerDnsResolver({ maxRequests: 24 }),
-          previous: await cachedDns(bucket, previous),
-          force: options.force,
-        });
       },
-      () => isBaseCurrent(bucket, pointer),
+      async () =>
+        (await isPolicyCurrent(bucket, input)) &&
+        isBaseCurrent(bucket, pointer),
     );
-    const { exportedCount, skippedCount } = result.shadowrocket;
-    return {
-      status: exportedCount ? "ready" : "empty",
-      exportedCount,
-      skippedCount,
-    };
+    return summarizeBuild(result);
   } catch (e) {
     return syncError(e);
   }
@@ -174,8 +218,19 @@ async function cascade(
   const changed = new Map(changes.map((c) => [c.slug, c]));
   const main = changed.get("main");
   let managed: ReturnType<typeof syncImmMainConfig> | undefined;
+  // The managed Clash template is specific to ImmTelecom. The SR dependency
+  // policy below is independent of this legacy template.
   const syncManaged = () =>
-    (managed ??= syncImmMainConfig(env, imm, requestId, resolver));
+    (managed ??= getProviderSourceSettings(bucket, "imm")
+      .then(({ dnsMode }) =>
+        dnsMode === "off"
+          ? undefined
+          : syncImmMainConfig(env, imm, requestId, resolver),
+      )
+      .catch(() => ({
+        status: "failed" as const,
+        message: "无法读取托管订阅设置，请重试",
+      })));
   const results = new Map<string, ShadowrocketSync>();
   const syncChild = async (change: Change, source?: ProjectionSource) => {
     const { slug, base, versionId, force } = change;
@@ -211,7 +266,8 @@ async function cascade(
       )
     )
       throw new ProjectionError("Missing internal dependency");
-    const input = await shadowrocketInput(pointer);
+    const { dnsMode } = await getProviderSourceSettings(bucket, "main");
+    const input = await shadowrocketInput(pointer, dnsMode);
     const missing = new Set<string>();
     let failure: ShadowrocketSync | undefined;
     const result = await publishDerived(
@@ -251,7 +307,8 @@ async function cascade(
               }
             },
             async (child: PinnedSource, source) => {
-              const trigger = changed.get("imm");
+              const slug = child.pointer.providerSlug;
+              const trigger = changed.get(slug);
               if (
                 trigger?.deleted ||
                 (trigger?.versionId &&
@@ -260,17 +317,17 @@ async function cascade(
                 throw new DerivedStorageError("CONFLICT");
               // A repair must use the committed child's DNS, never repeat a
               // lookup or replay an earlier task's failed or stale result.
-              if (retry) return true;
+              if (retry) return;
               const synced = await syncChild(
                 {
-                  slug: "imm",
+                  slug,
                   base: child,
                   force: trigger?.force || main?.force,
                 },
                 source,
               );
               if (synced.status === "failed") {
-                if (synced.code !== "DNS_NOT_READY")
+                if (synced.code !== "DNS_NOT_READY" || !synced.diagnostics)
                   throw new DerivedStorageError(
                     synced.code === "RATE_LIMITED"
                       ? "RATE_LIMITED"
@@ -278,10 +335,15 @@ async function cascade(
                         ? "CONFLICT"
                         : "CORRUPTED",
                   );
-                failure = synced;
-                return false;
+                return synced.diagnostics;
               }
-              return true;
+            },
+            {
+              resolver,
+              dnsMode,
+              previous: await cachedDns(bucket, winner),
+              force: main?.force,
+              lastResolvedAt: winner?.lastResolvedAt,
             },
           );
         } catch (e) {
@@ -293,17 +355,13 @@ async function cascade(
       async () => {
         for (const slug of missing)
           if (await getLatest(bucket, slug)) return false;
-        return isBaseCurrent(bucket, pointer);
+        return (
+          (await isPolicyCurrent(bucket, input)) &&
+          isBaseCurrent(bucket, pointer)
+        );
       },
     );
-    if (result.failed)
-      return failure ?? { status: "failed", code: "BUILD_FAILED" };
-    const { exportedCount, skippedCount } = result.shadowrocket;
-    return {
-      status: exportedCount ? "ready" : "empty",
-      exportedCount,
-      skippedCount,
-    };
+    return result.failed && failure ? failure : summarizeBuild(result);
   }
 
   try {
@@ -311,14 +369,16 @@ async function cascade(
       if (
         error instanceof DerivedStorageError &&
         error.code === "CONFLICT" &&
-        results.get("imm")?.status !== "failed"
+        ![...results.values()].some((result) => result.status === "failed")
       )
         return rebuildMain(true);
       throw error;
     });
     if (summary) results.set("main", summary);
   } catch (e) {
-    results.set("main", syncError(e));
+    const error = syncError(e);
+    if (main || error.status !== "failed" || error.code !== "NOT_FOUND")
+      results.set("main", error);
   }
   // A broken or absent parent must never suppress the child's own publication.
   for (const change of changed.values()) {
@@ -326,6 +386,26 @@ async function cascade(
   }
   if (!main?.deleted && (main || changed.has("imm"))) await syncManaged();
   return { results, mainConfigSync: await managed };
+}
+
+function cascadeSummary(results: Map<string, ShadowrocketSync>, slug: string) {
+  const child = slug === "main" ? null : (results.get(slug) ?? null);
+  const main = results.get("main") ?? null;
+  const current = slug === "main" ? main : child;
+  const outcome =
+    current?.status !== "ready"
+      ? "failed"
+      : main && main.status !== "ready"
+        ? "partial"
+        : "ok";
+  const failure = current?.status === "failed" ? current : main;
+  return {
+    outcome,
+    child,
+    main,
+    diagnostics:
+      failure?.status === "failed" ? (failure.diagnostics ?? null) : null,
+  } as const;
 }
 
 export async function syncAfterPublish(
@@ -341,15 +421,20 @@ export async function syncAfterPublish(
     requestId,
     imm,
   );
-  return { shadowrocketSync: results.get(slug), mainConfigSync };
+  return {
+    shadowrocketSync: results.get(slug),
+    mainConfigSync,
+    ...cascadeSummary(results, slug),
+  };
 }
 
-export async function syncAfterChange(
-  env: Env,
-  change: Change,
-): Promise<ShadowrocketSync> {
+export async function syncAfterChange(env: Env, change: Change) {
   const { results } = await cascade(env, [change]);
-  return results.get(change.slug) ?? { status: "failed", code: "UNAVAILABLE" };
+  const current: ShadowrocketSync = results.get(change.slug) ?? {
+    status: "failed",
+    code: "UNAVAILABLE",
+  };
+  return { ...current, ...cascadeSummary(results, change.slug) };
 }
 
 type Imported = readonly { slug: string; versionId: string }[];

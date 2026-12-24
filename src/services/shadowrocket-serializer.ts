@@ -217,7 +217,8 @@ function vmess(
     return { reason: "invalid_alter_id" };
   const cipher = node.cipher ?? "auto";
   if (!nonblank(cipher)) return { reason: "invalid_cipher" };
-  const doc = {
+  const net = query.type ?? "tcp";
+  const doc: Record<string, string> = {
     v: "2",
     ps: name,
     add: server,
@@ -225,16 +226,18 @@ function vmess(
     id: uuid,
     aid: String(aid),
     scy: cipher,
-    net: query.type ?? "tcp",
-    type: "none",
+    net,
+    type: net === "grpc" ? "gun" : "none",
     host: query.host ?? "",
     path: query.path ?? "",
     tls: node.tls ? "tls" : "",
-    sni: query.sni ?? "",
-    alpn: query.alpn ?? "",
-    fp: query.fp ?? "",
-    insecure: query.allowInsecure,
+    sni: node.tls ? (query.sni ?? "") : "",
+    alpn: node.tls ? (query.alpn ?? "") : "",
+    fp: node.tls ? (query.fp ?? "") : "",
   };
+  if (node.tls && query.allowInsecure !== undefined) {
+    doc.insecure = query.allowInsecure;
+  }
   return { uri: "vmess://" + encodeBase64(JSON.stringify(doc)) };
 }
 
@@ -268,7 +271,7 @@ function vless(
     query.security = "reality";
     query.sni = query.peer = sni;
     query.pbk = reality["public-key"];
-    query.sid = sid;
+    if (sid) query.sid = sid;
   } else {
     if (
       node.security !== undefined &&
@@ -277,6 +280,14 @@ function vless(
     )
       return "unsupported_feature";
     query.security = node.tls || node.security === "tls" ? "tls" : "none";
+    if (query.security === "none") {
+      delete query.sni;
+      delete query.peer;
+      delete query.allowInsecure;
+      delete query.alpn;
+      delete query.fp;
+      delete query["disable-sni"];
+    }
   }
 }
 
@@ -337,13 +348,29 @@ function serialize(node: ProxyNode): Serialized {
     ].some((value) => value !== undefined && typeof value !== "boolean")
   )
     return { reason: "invalid_option" };
+  const quic = type === "hysteria2" || type === "tuic";
+  const hasTls =
+    type === "trojan" ||
+    type === "anytls" ||
+    quic ||
+    (type === "vless" &&
+      (node.tls === true ||
+        node.security === "tls" ||
+        node.security === "reality" ||
+        node["reality-opts"] !== undefined)) ||
+    ((type === "vmess" || type === "socks5" || type === "http") &&
+      node.tls === true);
+  let validatedSni: string | undefined;
   if (disableSni) {
-    query["disable-sni"] = "1";
+    if (hasTls) query["disable-sni"] = "1";
   } else if (sni) {
     if (!text(sni) || !sni.trim()) return { reason: "invalid_sni" };
-    query.sni = sni.trim();
-    if (type === "trojan" || type === "anytls" || type === "vless")
-      query.peer = query.sni;
+    validatedSni = sni.trim();
+    if (hasTls) {
+      query.sni = validatedSni;
+      if (type === "trojan" || type === "anytls" || type === "vless")
+        query.peer = query.sni;
+    }
   }
   const insecureKey =
     type === "tuic"
@@ -351,25 +378,28 @@ function serialize(node: ProxyNode): Serialized {
       : type === "hysteria2" || type === "anytls"
         ? "insecure"
         : "allowInsecure";
-  query[insecureKey] = skip ? "1" : "0";
+  if (hasTls) query[insecureKey] = skip ? "1" : "0";
   if (node.alpn !== undefined) {
     const values = Array.isArray(node.alpn) ? node.alpn : [node.alpn];
     if (!values.every((value) => text(value) && value.length))
       return { reason: "invalid_alpn" };
-    if (values.length) query.alpn = values.join(",");
+    if (hasTls && values.length) query.alpn = values.join(",");
   }
   const fp = node["client-fingerprint"];
   if (fp !== undefined) {
     if (!text(fp)) return { reason: "invalid_fingerprint" };
-    if (fp) query.fp = fp;
+    // Shadowrocket's uTLS browser fingerprints (e.g. chrome) break handshakes on
+    // raw-IP endpoints without a domain SNI, and QUIC protocols do not use TCP uTLS.
+    if (fp && hasTls && !quic && !(isIP(server) && !query.sni)) query.fp = fp;
   }
-  if (node.udp !== undefined) query.udp = node.udp ? "1" : "0";
+  if (node.udp !== undefined && !quic) query.udp = node.udp ? "1" : "0";
   if (!transport(node, query)) return { reason: "unsupported_transport" };
   const label = encodeURIComponent(name);
   const uri = (scheme: string, auth: string, path = ""): Serialized => {
     const authority = (auth ? auth + "@" : "") + endpoint;
+    const qs = queryString(query);
     return {
-      uri: `${scheme}://${authority}${path}?${queryString(query)}#${label}`,
+      uri: `${scheme}://${authority}${path}${qs ? "?" + qs : ""}#${label}`,
     };
   };
   if (type === "socks5" || type === "http") {
@@ -398,7 +428,7 @@ function serialize(node: ProxyNode): Serialized {
   if (typeof password !== "string" || !password.trim())
     return { reason: "invalid_password" };
   if (type === "ss")
-    return shadowsocks(node, password, endpoint, label, query.sni);
+    return shadowsocks(node, password, endpoint, label, validatedSni);
   if (type === "tuic") {
     if (!nonblank(node.uuid)) return { reason: "invalid_uuid" };
     for (const [field, key] of [

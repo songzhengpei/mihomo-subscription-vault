@@ -1,4 +1,5 @@
 import type {
+  DnsMode,
   Env,
   FetchMode,
   ProviderMeta,
@@ -27,6 +28,8 @@ import { syncAfterPublish, type ShadowrocketSync } from "./derived-sync.ts";
 import { extractMainProjection } from "./provider-projection.ts";
 import {
   PROVIDER_HOSTS_GENERATOR_VERSION,
+  PROVIDER_HOSTS_GENERAL_GENERATOR_VERSION,
+  rewriteGeneralProviderHosts,
   rewritesProviderHosts,
   rewriteProviderHosts,
 } from "./provider-hosts.ts";
@@ -713,6 +716,7 @@ export async function updateProvider(
   requestedMode?: FetchMode,
   requestId = generateRequestId(),
   trace: UpdateTrace = {},
+  dnsMode?: DnsMode,
 ): Promise<{
   meta: ProviderMeta;
   isNew: boolean;
@@ -839,10 +843,20 @@ export async function updateProvider(
 
       // 4. Resolve internal dependencies so provider.yaml can be materialized
       next("dependencies");
+      // Expand only the source's own nodes. A main alias must never override a
+      // child airport's separately resolved server. Keep 1.1.0 post-materialization.
+      const legacyHosts = rewritesProviderHosts(slug);
+      const general = legacyHosts
+        ? undefined
+        : rewriteGeneralProviderHosts(
+            validation.proxies,
+            validation.fullConfig?.hosts,
+          );
+      const inline = general?.proxies ?? validation.proxies;
       const { nodeStats, internalDependencies, materializedProxies } =
         await computeNodeStats(
           bucket,
-          validation.proxies,
+          inline,
           validation.proxyProviders,
           publicBaseUrl,
           downloadToken,
@@ -860,14 +874,14 @@ export async function updateProvider(
       // provider.yaml serves the materialized effective node set (so a full-config
       // subscription exposes its airports' nodes instead of inline placeholders);
       // profile.yaml keeps the full config, native `proxy-providers` included.
-      providerProxies = materializedProxies ?? validation.proxies;
+      providerProxies = materializedProxies ?? inline;
       if (!providerProxies.length) throw new Error("主配置没有可分发节点");
-      const mappedProvider = rewritesProviderHosts(slug);
-      const exportedProxies = mappedProvider
-        ? rewriteProviderHosts(providerProxies, validation.fullConfig?.hosts)
-            .proxies
-        : providerProxies;
-      const providerYaml = generateProviderYaml(exportedProxies);
+      const providerYaml = generateProviderYaml(
+        legacyHosts
+          ? rewriteProviderHosts(providerProxies, validation.fullConfig?.hosts)
+              .proxies
+          : providerProxies,
+      );
       const profileYaml = generateProfileYaml(
         validation.proxies,
         validation.fullConfig,
@@ -901,9 +915,11 @@ export async function updateProvider(
           providerYaml,
           profileYaml,
           nodeCount: providerProxies.length,
-          generatorVersion: mappedProvider
+          generatorVersion: legacyHosts
             ? PROVIDER_HOSTS_GENERATOR_VERSION
-            : "1.0.0",
+            : general?.aliases.size || general?.unresolved.size
+              ? PROVIDER_HOSTS_GENERAL_GENERATOR_VERSION
+              : "1.0.0",
           distribution: {
             providerName,
             sourceHost,
@@ -940,10 +956,17 @@ export async function updateProvider(
     const [settings, staging] = await Promise.allSettled([
       // A file replaces content only. Keep a live online source and its route.
       typeof source === "string"
-        ? storage.saveSourceUrl(bucket, slug, source, userAgent, mode)
-        : stored
+        ? storage.saveSourceUrl(bucket, slug, source, userAgent, mode, dnsMode)
+        : stored && dnsMode === undefined
           ? Promise.resolve()
-          : storage.saveSourceUrl(bucket, slug, ""),
+          : storage.saveSourceUrl(
+              bucket,
+              slug,
+              stored ? undefined : "",
+              undefined,
+              undefined,
+              dnsMode,
+            ),
       storage.recordStaging(bucket, slug, requestId, stagingMeta, {
         status: "completed",
         versionId: published.versionId,
@@ -954,7 +977,7 @@ export async function updateProvider(
     settingsSaved = settings.status === "fulfilled";
     stagingSaved = staging.status === "fulfilled";
     trace.stagingSaved = stagingSaved;
-    if (typeof source === "string" || !stored)
+    if (typeof source === "string" || !stored || dnsMode !== undefined)
       trace.settingsSaved = settingsSaved;
 
     // 10. Determine isNew by comparing versionId

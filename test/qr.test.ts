@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   qrMatrix,
+  clashImportUrl,
   qrSvg,
   shadowrocketImportUrl,
   qrScript,
@@ -93,6 +94,17 @@ describe("local QR Model 2 encoder", () => {
     expect(shadowrocketImportUrl(url, "A & B?")).toContain(
       "?remarks=A%20%26%20B%3F",
     );
+  });
+  it("encodes Clash URLs and UTF-8 names independently in the local install link", () => {
+    const local = new Function(qrScript + "return localQr;")();
+    const url = "https://vault.example/config/imm/test?a=a%20b&b=#";
+    const name = "香港 01 & 🛩";
+    const payload = clashImportUrl(url, name);
+    expect(payload).toBe(
+      "clash://install-config?url=https%3A%2F%2Fvault.example%2Fconfig%2Fimm%2Ftest%3Fa%3Da%2520b%26b%3D%23&name=%E9%A6%99%E6%B8%AF%2001%20%26%20%F0%9F%9B%A9",
+    );
+    expect(local.clashImportUrl(url, name)).toBe(payload);
+    expect(local.qrSvg(payload)).not.toMatch(/clash:|vault\.example/);
   });
   it("embeds offline SVG with four quiet modules, a white background and no payload text", () => {
     const local = new Function(qrScript + "return localQr;")();

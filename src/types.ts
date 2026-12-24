@@ -60,7 +60,23 @@ export interface ClashConfig {
 
 export const FETCH_MODES = ["auto", "direct", "browser", "relay"] as const;
 export type FetchMode = (typeof FETCH_MODES)[number];
+export type DnsMode = "off" | "required";
+export interface DnsDiagnostics {
+  kind:
+    | "timeout"
+    | "network"
+    | "empty"
+    | "no_public_ipv4"
+    | "budget_exceeded"
+    | "missing_endpoint";
+  totalDomains?: number;
+  failedDomains?: number;
+  upstreamUpdatedAt?: string;
+  lastResolvedAt?: string;
+  suspectStaleUpstream?: boolean;
+}
 export interface UpdateRequest {
+  dnsMode?: DnsMode;
   fetchMode?: FetchMode;
   name: string;
   sourceUrl: string;
@@ -93,6 +109,7 @@ export interface ProviderListItem {
  * admin list can be assembled without a second R2 pass per provider.
  */
 export interface ProviderListEntry extends ProviderListItem {
+  dnsMode?: DnsMode;
   delivery?: ProviderDeliveryStatus;
   fetchMode?: FetchMode;
   sourceUrl: string;
@@ -100,6 +117,8 @@ export interface ProviderListEntry extends ProviderListItem {
 }
 
 export interface ProviderDeliveryStatus {
+  diagnostics?: DnsDiagnostics;
+  lastResolvedAt?: string;
   status: "ready" | "empty" | "failed" | "pending";
   providerNodeCount?: number;
   exportedCount?: number;

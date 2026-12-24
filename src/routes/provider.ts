@@ -8,7 +8,10 @@ import {
   readVerifiedProvider,
   verifyDependenciesCurrent,
 } from "../services/derived-storage.ts";
-import { shadowrocketInput } from "../services/shadowrocket-renderer.ts";
+import {
+  isPolicyCurrent,
+  shadowrocketInput,
+} from "../services/shadowrocket-renderer.ts";
 import { extractMainProjection } from "../services/provider-projection.ts";
 import {
   PROVIDER_HOSTS_GENERATOR_VERSION,
@@ -42,10 +45,9 @@ async function liveMain(
       bucket,
       "main",
     );
-    const manifest = await readMainProviderManifest(
-      bucket,
-      await shadowrocketInput(pointer),
-    );
+    const { dnsMode } = await storage.getProviderSourceSettings(bucket, "main");
+    const input = await shadowrocketInput(pointer, dnsMode);
+    const manifest = await readMainProviderManifest(bucket, input);
     const head = request.method === "HEAD";
     let body: Uint8Array | null;
     if (!manifest) {
@@ -65,7 +67,11 @@ async function liveMain(
       )
         return unavailable();
     }
-    if (!(await isBaseCurrent(bucket, pointer))) return unavailable();
+    if (
+      !(await isPolicyCurrent(bucket, input)) ||
+      !(await isBaseCurrent(bucket, pointer))
+    )
+      return unavailable();
     const digest = manifest?.provider ?? meta.artifacts.provider;
     const etag = '"' + digest.sha256 + '"';
     const headers = new Headers({

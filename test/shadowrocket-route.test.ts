@@ -3,6 +3,7 @@ import worker from "../src/index.ts";
 import type { Env, ProviderDistributionMetadata } from "../src/types.ts";
 import {
   publishProviderVersion,
+  saveSourceUrl,
   sha256Hex,
   getVersionKeys,
 } from "../src/services/storage.ts";
@@ -47,6 +48,54 @@ async function seed(
 }
 
 describe("Shadowrocket download", () => {
+  it("revokes a cached domain snapshot immediately when the DNS mode changes on the same base", async () => {
+    const { env, store } = fixture();
+    await seed(env);
+    await syncShadowrocket(store.bucket, "demo");
+    const tag = (await call(env)).headers.get("etag")!;
+    await saveSourceUrl(
+      store.bucket,
+      "demo",
+      "",
+      undefined,
+      undefined,
+      "required",
+    );
+    const network = vi.fn();
+    vi.stubGlobal("fetch", network);
+    const put = vi.spyOn(store, "put");
+    for (const method of ["GET", "HEAD"])
+      expect(
+        (await call(env, undefined, method, { "If-None-Match": tag })).status,
+      ).toBe(503);
+    expect(network).not.toHaveBeenCalled();
+    expect(put).not.toHaveBeenCalled();
+    const auth = { Authorization: "Bearer " + env.ADMIN_TOKEN };
+    const response = await call(
+      env,
+      "/api/providers/demo/refresh-dns",
+      "POST",
+      auth,
+    );
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({
+      data: { outcome: "failed", diagnostics: { kind: "missing_endpoint" } },
+    });
+    const list = await call(env, "/api/providers", "GET", auth);
+    expect(await list.json()).toMatchObject({
+      data: [
+        {
+          slug: "demo",
+          dnsMode: "required",
+          delivery: {
+            status: "failed",
+            diagnostics: { kind: "missing_endpoint" },
+          },
+        },
+      ],
+    });
+  });
+
   it("checks method and token before slug, and returns 404 for a missing subscription", async () => {
     const { store, env } = fixture();
     const read = vi.spyOn(store, "get");

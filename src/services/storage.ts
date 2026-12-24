@@ -1,4 +1,5 @@
 import type {
+  DnsMode,
   Env,
   FetchMode,
   LatestJson,
@@ -760,14 +761,32 @@ export async function orderProviderSlugs(
 export async function saveSourceUrl(
   bucket: R2Bucket,
   slug: string,
-  sourceUrl: string,
+  sourceUrl: string | undefined,
   userAgent?: string,
   fetchMode?: FetchMode,
+  dnsMode?: DnsMode,
 ): Promise<void> {
-  await bucket.put(
-    `providers/${slug}/source-url.json`,
-    JSON.stringify({ url: sourceUrl, userAgent, fetchMode }),
+  const key = `providers/${slug}/source-url.json`;
+  // An upload may change DNS policy without replacing the online source.
+  // An update/import that omits the policy must preserve an explicit "off".
+  const current = await bucket.get(key);
+  const settings = await parseSourceSettings(current);
+  const saved = await bucket.put(
+    key,
+    JSON.stringify({
+      url: sourceUrl ?? settings.sourceUrl,
+      userAgent:
+        sourceUrl === undefined ? settings.userAgent || undefined : userAgent,
+      fetchMode: sourceUrl === undefined ? settings.fetchMode : fetchMode,
+      dnsMode: dnsMode ?? settings.dnsMode,
+    }),
+    {
+      onlyIf: current
+        ? { etagMatches: current.etag }
+        : { etagDoesNotMatch: "*" },
+    },
   );
+  if (!saved) throw new Error("订阅设置已变更，请重试");
 }
 
 export async function getSourceUrl(
@@ -801,16 +820,30 @@ export async function getSourceUserAgent(
 export async function getProviderSourceSettings(
   bucket: R2Bucket,
   slug: string,
-): Promise<{ sourceUrl: string; userAgent: string; fetchMode?: FetchMode }> {
-  const obj = await bucket.get(`providers/${slug}/source-url.json`);
+) {
+  return parseSourceSettings(
+    await bucket.get(`providers/${slug}/source-url.json`),
+  );
+}
+
+async function parseSourceSettings(obj: R2ObjectBody | null): Promise<{
+  sourceUrl: string;
+  userAgent: string;
+  fetchMode?: FetchMode;
+  dnsMode?: DnsMode;
+}> {
   if (!obj) return { sourceUrl: "", userAgent: "" };
   try {
     const data = (await obj.json()) as {
       url?: unknown;
       userAgent?: unknown;
       fetchMode?: FetchMode;
+      dnsMode?: unknown;
     };
     return {
+      ...(data.dnsMode === "required" || data.dnsMode === "off"
+        ? { dnsMode: data.dnsMode }
+        : {}),
       ...(data.fetchMode && FETCH_MODES.includes(data.fetchMode)
         ? { fetchMode: data.fetchMode }
         : {}),
@@ -1166,6 +1199,7 @@ type ReadDelivery = (
   bucket: R2Bucket,
   pointer: LatestVersionPointer,
   meta: ProviderVersionMeta,
+  dnsMode?: DnsMode,
 ) => Promise<ProviderListEntry["delivery"]>;
 
 /**
@@ -1199,6 +1233,7 @@ async function readProviderListEntry(
       sourceUrl: settings.sourceUrl,
       userAgent: settings.userAgent,
       fetchMode: settings.fetchMode,
+      dnsMode: settings.dnsMode,
     };
   }
 
@@ -1213,7 +1248,12 @@ async function readProviderListEntry(
   return {
     slug,
     ...(readDelivery && {
-      delivery: await readDelivery(bucket, pointer, resolved.meta),
+      delivery: await readDelivery(
+        bucket,
+        pointer,
+        resolved.meta,
+        settings.dnsMode,
+      ),
     }),
     name: meta.providerName,
     latestVersion: {
@@ -1226,6 +1266,7 @@ async function readProviderListEntry(
     sourceUrl: settings.sourceUrl,
     userAgent: settings.userAgent,
     fetchMode: settings.fetchMode,
+    dnsMode: settings.dnsMode,
   };
 }
 

@@ -1,12 +1,59 @@
 import { isIP } from "node:net";
 import type { ProxyNode, ProviderVersionMeta } from "../types.ts";
+import { resolveAlias, shadowrocketServer } from "./shadowrocket-hosts.ts";
 import { getVersionProfileForDownload } from "./storage.ts";
 import { parseAndValidateProvider } from "./validator.ts";
 
 export const PROVIDER_HOSTS_GENERATOR_VERSION = "1.1.0";
+export const PROVIDER_HOSTS_GENERAL_GENERATOR_VERSION = "1.2.0";
 
 export function rewritesProviderHosts(slug: string): boolean {
   return slug === "flower" || slug === "imm";
+}
+
+// The strict resolver normalizes IP literals before isReservedAddress, bounds
+// alias chains, and can try another candidate after an unsafe or cyclic route.
+// Clash retains unsupported protocols and unresolved nodes in original order.
+export function rewriteGeneralProviderHosts(
+  proxies: ProxyNode[],
+  hosts: unknown,
+) {
+  const entries = new Map<string, unknown>();
+  const aliases = new Map<string, string>();
+  const unresolved = new Set<string>();
+  if (!hosts || typeof hosts !== "object" || Array.isArray(hosts))
+    return { proxies, aliases, unresolved };
+  for (const [name, value] of Object.entries(hosts)) {
+    const key = shadowrocketServer(name);
+    if (key) entries.set(key, value);
+  }
+  const nodes = proxies.map((proxy) => {
+    const original = shadowrocketServer(proxy.server);
+    if (
+      !original ||
+      isIP(original) ||
+      !entries.has(original) ||
+      unresolved.has(original)
+    )
+      return proxy;
+    const target = aliases.get(original) ?? resolveAlias(original, entries);
+    if (!target) {
+      unresolved.add(original);
+      return proxy;
+    }
+    aliases.set(original, target);
+    const rewritten: ProxyNode = { ...proxy, server: target };
+    if (proxy.sni || proxy.servername || proxy["disable-sni"]) return rewritten;
+    const type = proxy.type.toLowerCase();
+    if (type === "vless" || type === "vmess") rewritten.servername = original;
+    else if (
+      proxy.tls ||
+      ["trojan", "anytls", "tuic", "hysteria", "hysteria2"].includes(type)
+    )
+      rewritten.sni = original;
+    return rewritten;
+  });
+  return { proxies: nodes, aliases, unresolved };
 }
 
 export async function readProviderHosts(

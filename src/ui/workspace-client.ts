@@ -95,6 +95,7 @@ function openAdd() {
 function closeAdd() {
   byId('add-subscription-section').classList.remove('show');
   byId('add-form').reset();
+  delete byId('update-dns').dataset.edited;
   changeSourceMode('update');
   changeUserAgentMode('update');
 }
@@ -154,6 +155,7 @@ function dismissModal(panel = document.querySelector('.modal-overlay.show')) {
   if (panel.id === 'backup-picker-modal') return closeBackupPicker();
   if (panel.id === 'manual-copy') byId('copy-text').value = '';
   if (panel.id === 'shadowrocket-qr') clearShadowrocketQr();
+  if (panel.id === 'dns-recovery') panel.dataset.slug = '';
   if (panel.id === 'find-modal') {
     byId('find-value').value = '';
     byId('find-results').replaceChildren();
@@ -257,8 +259,9 @@ document.addEventListener('keydown', (e) => {
   }
 });
 let toastTimer;
-function showToast(msg) {
+function showToast(msg, tone = '') {
   clearTimeout(toastTimer);
+  byId('toast').dataset.tone = tone;
   byId('toast').textContent = msg;
   toastTimer = setTimeout(() => (byId('toast').textContent = ''), 3400);
 }
@@ -334,14 +337,27 @@ function updateLabel(provider, busy) {
   if (busy) return '更新中';
   return provider?.sourceUrl ? '更新' : '上传更新';
 }
-function deliveryLabel(d) {
-  if (!d) return '';
-  const state = { ready: '就绪', empty: '无可导出节点', failed: '分发失败', pending: '待构建' }[d.status];
-  const stamp = d.updatedAt ? new Date(d.updatedAt).toLocaleString() : '';
-  const detail = d.providerNodeCount == null ? '' : '实时 ' + d.providerNodeCount +
-    ' · SR ' + d.exportedCount + ' · 跳过 ' + d.skippedCount;
-  return '<small class="delivery" title="' + esc(stamp) + '">' + esc(state) +
-    (detail ? '<br>' + esc(detail) : '') + '</small>';
+function nodeCell(p, busy) {
+  const d = p.delivery;
+  const details = ['版本节点 ' + (p.nodeCount ?? '—')];
+  let badge = '';
+  if (d) {
+    const state = { ready: '就绪', empty: '无 SR 节点', failed: '解析异常', pending: '待构建' }[d.status];
+    details.push(state);
+    if (d.providerNodeCount != null) details.push('实时 ' + d.providerNodeCount);
+    if (d.exportedCount != null) details.push('SR ' + d.exportedCount, '跳过 ' + d.skippedCount);
+    if (d.updatedAt) details.push(new Date(d.updatedAt).toLocaleString());
+    if (d.status === 'failed') {
+      badge = '<button class="delivery" data-sub="recovery" aria-haspopup="dialog"' +
+        (busy ? ' disabled' : '') + '>解析异常</button>';
+    } else if (d.status === 'empty' || d.status === 'pending') {
+      badge = '<span class="delivery">' + state + '</span>';
+    } else if (d.skippedCount > 0 || (d.providerNodeCount != null && d.providerNodeCount !== p.nodeCount)) {
+      badge = '<span class="delivery">SR ' + esc(d.exportedCount ?? '—') + '</span>';
+    }
+  }
+  return '<td class="node-cell" title="' + esc(details.join(' · ')) + '"><span>' +
+    esc(p.nodeCount ?? '—') + '<span class="brief"> 节点</span></span>' + badge + '</td>';
 }
 function renderSubscriptionRows() {
   closeMenu();
@@ -376,9 +392,7 @@ function renderSubscriptionRows() {
         '<td class="slug-cell" dir="ltr">' +
         slug +
         '</td>' +
-        '<td class="node-cell">' +
-        esc(p.nodeCount ?? '—') +
-        '<span class="brief"> 节点</span>' + deliveryLabel(p.delivery) + '</td>' +
+        nodeCell(p, busy) +
         '<td class="time-cell"><time title="' +
         esc(updated ? new Date(updated).toLocaleString() : '尚未更新') +
         '">' +
@@ -436,8 +450,8 @@ function openMenu(btn, slug, links) {
     ? [
         ['copy', 'copy', 'Clash'],
         ['shadowrocket', 'copy', 'Shadowrocket · 小火箭'],
-        ['shadowrocket-qr', 'qr', 'Shadowrocket 扫码导入'],
         ['provider', 'copy', 'Provider 节点链接'],
+        ['shadowrocket-qr', 'qr', '扫码导入'],
         ['download', 'download', '下载完整配置'],
       ]
     : [
@@ -523,6 +537,7 @@ byId('providers-list').addEventListener('click', (e) => {
   const slug = btn.closest('tr').dataset.providerSlug;
   if (btn.dataset.sub === 'update') return quickUpdate(slug);
   if (btn.dataset.sub === 'edit') return openEditModal(slug);
+  if (btn.dataset.sub === 'recovery') return openDnsRecovery(slug);
   openMenu(btn, slug, btn.dataset.sub === 'copy');
 });
 subMenu.addEventListener('click', (e) => {
@@ -548,6 +563,7 @@ function clearShadowrocketQr() {
   qrSession = null;
   for (const id of ['qr-name', 'qr-image', 'qr-summary']) byId(id).textContent = '';
   byId('qr-copy').disabled = true;
+  byId('qr-plain').checked = false;
   byId('qr-manual').hidden = true;
   byId('qr-manual').value = '';
 }
@@ -574,26 +590,56 @@ function qrDeliverySummary(delivery) {
 async function openShadowrocketQr(slug) {
   if (!loggedIn) return;
   clearShadowrocketQr();
-  const ticket = qrSession = { url: '' };
   const provider = cachedProviders.find(p => p.slug === slug);
   const name = provider?.name || slug;
+  const ticket = qrSession = { name, delivery: provider?.delivery, links: null };
   byId('qr-name').textContent = name;
-  byId('qr-summary').textContent = qrDeliverySummary(provider?.delivery);
-  const image = byId('qr-image');
-  image.textContent = '正在生成二维码…';
+  selectQr('sr');
   byId('shadowrocket-qr').classList.add('show');
   const res = await api('/api/providers/' + encodeURIComponent(slug) + '/links');
   // The user may have dismissed the sheet or signed out during the request.
   if (!loggedIn || qrSession !== ticket) return;
-  const url = res.data?.shadowrocketUrl;
-  if (!res.ok || !url) {
+  ticket.links = res.ok ? { configUrl: res.data?.configUrl, shadowrocketUrl: res.data?.shadowrocketUrl } : {};
+  renderQr();
+}
+function selectQr(client) {
+  if (!qrSession) return;
+  qrSession.client = client;
+  byId('qr-sr').setAttribute('aria-pressed', String(client === 'sr'));
+  byId('qr-clash').setAttribute('aria-pressed', String(client === 'clash'));
+  byId('qr-link-option').hidden = client !== 'clash';
+  byId('qr-plain').checked = false;
+  renderQr();
+}
+function renderQr() {
+  if (!qrSession) return;
+  const { client, links, name, delivery } = qrSession;
+  const clash = client === 'clash';
+  const url = clash ? links?.configUrl : links?.shadowrocketUrl;
+  const image = byId('qr-image');
+  qrSession.url = url;
+  byId('qr-manual').value = '';
+  byId('qr-manual').hidden = true;
+  byId('qr-copy').disabled = !url;
+  const provider = delivery?.providerNodeCount;
+  const summary = clash
+    ? (provider == null ? 'Clash 完整配置' : '实时 Provider ' + provider + ' 个节点')
+    : qrDeliverySummary(delivery);
+  byId('qr-summary').textContent = summary + (delivery?.updatedAt
+    ? '\n分发更新于 ' + new Date(delivery.updatedAt).toLocaleString() : '');
+  if (!links) {
+    image.textContent = '正在生成二维码…';
+    return;
+  }
+  if (!url) {
     image.textContent = '获取链接失败，请关闭后重试。';
     return;
   }
-  ticket.url = url;
-  byId('qr-copy').disabled = false;
   try {
-    image.innerHTML = localQr.qrSvg(localQr.shadowrocketImportUrl(url, name));
+    const payload = clash
+      ? (byId('qr-plain').checked ? url : localQr.clashImportUrl(url, name))
+      : localQr.shadowrocketImportUrl(url, name);
+    image.innerHTML = localQr.qrSvg(payload);
   } catch {
     image.textContent = '无法生成二维码，请直接复制订阅链接。';
   }
@@ -601,17 +647,51 @@ async function openShadowrocketQr(slug) {
 async function copyQrLink() {
   const ticket = qrSession;
   if (!ticket?.url || !loggedIn) return;
+  const url = ticket.url;
   try {
-    await navigator.clipboard.writeText(ticket.url);
-    if (ticket === qrSession) showToast('小火箭订阅链接已复制');
+    await navigator.clipboard.writeText(url);
+    if (ticket === qrSession && ticket.url === url) showToast('订阅链接已复制');
   } catch {
-    if (ticket !== qrSession) return;
+    if (ticket !== qrSession || ticket.url !== url) return;
     const text = byId('qr-manual');
     text.value = ticket.url;
     text.hidden = false;
     text.focus();
     text.select();
   }
+}
+function openDnsRecovery(slug, diagnostics) {
+  const provider = cachedProviders.find(p => p.slug === slug);
+  const d = diagnostics ?? provider?.delivery?.diagnostics ?? {};
+  const reasons = {
+    timeout: '解析超时', network: '无法连接解析服务', empty: '解析结果为空',
+    no_public_ipv4: '没有可用的公网 IPv4', budget_exceeded: '超出本次解析限额',
+    missing_endpoint: '未配置可用的专用 DoH',
+  };
+  const panel = byId('dns-recovery');
+  panel.dataset.slug = slug;
+  byId('dns-name').textContent = provider?.name || slug;
+  const empty = provider?.delivery?.status === 'empty';
+  byId('dns-kind').textContent = Object.hasOwn(reasons, d.kind)
+    ? reasons[d.kind] : empty ? '无可导出的 SR 节点' : '分发未就绪';
+  const count = n => Number.isSafeInteger(n) && n >= 0 ? String(n) : '—';
+  byId('dns-count').textContent = count(d.failedDomains) + ' / ' + count(d.totalDomains);
+  const date = s => typeof s === 'string' && Number.isFinite(Date.parse(s)) ? new Date(s).toLocaleString() : '暂无记录';
+  byId('dns-upstream').textContent = date(d.upstreamUpdatedAt || provider?.latestVersion?.updatedAt);
+  byId('dns-last').textContent = date(d.lastResolvedAt || provider?.delivery?.lastResolvedAt);
+  const hint = d.suspectStaleUpstream
+    ? '上游配置可能已失效，请重新更新订阅'
+    : d.kind === 'missing_endpoint' ? '请检查上游配置中是否提供专用 DoH。'
+    : empty ? '可在扫码导入中查看节点跳过原因。' : '请稍后重试解析，或重新更新订阅。';
+  byId('dns-hint').textContent = (slug === 'main' ? '聚合订阅请先检查异常的子订阅。' : '') + hint;
+  panel.classList.add('show');
+}
+function recoverDns(action) {
+  const panel = byId('dns-recovery');
+  const slug = panel.dataset.slug;
+  if (!slug || !loggedIn) return;
+  dismissModal(panel);
+  return action === 'update' ? quickUpdate(slug) : refreshDns(slug);
 }
 async function refreshDns(slug) {
   if (!loggedIn || pending.has(slug)) return;
@@ -621,8 +701,14 @@ async function refreshDns(slug) {
   try {
     const res = await api('/api/providers/' + encodeURIComponent(slug) + '/refresh-dns', { method: 'POST' });
     if (!loggedIn || generation !== sessionGeneration) return;
-    showToast(res.ok ? '解析 IP 已刷新' : (res.error?.message || '刷新解析 IP 失败，请稍后重试'));
     await loadProviders({ silent: true });
+    if (!loggedIn || generation !== sessionGeneration) return;
+    const outcome = res.data?.outcome;
+    if (outcome === 'partial') showToast('子订阅已刷新，main 聚合异常', 'warn');
+    else if (outcome === 'ok' || (!outcome && res.ok)) showToast('解析 IP 已刷新', 'ok');
+    else if (outcome === 'failed' && !document.querySelector('.modal-overlay.show') && !byId('confirm-dialog').open)
+      openDnsRecovery(slug, res.data.diagnostics);
+    else showToast('刷新解析 IP 失败，请查看订阅状态', 'error');
   } finally {
     if (generation === sessionGeneration) {
       pending.delete(slug);
@@ -687,7 +773,7 @@ async function exportLink(slug, kind) {
     if (active()) showToast(kind === 'download' ? '下载失败，请稍后重试' : '获取链接失败，请稍后重试');
   }
 }
-// Starting or finishing an operation only changes two controls. Preserve
+// Starting or finishing an operation only changes row controls. Preserve
 // unrelated rows, selection and focus until the provider data actually changes.
 function setRowBusy(slug, busy) {
   if (subMenu.dataset.slug === slug) {
@@ -698,12 +784,14 @@ function setRowBusy(slug, busy) {
   if (!row) return;
   const update = row.querySelector('[data-sub="update"]');
   const edit = row.querySelector('[data-sub="edit"]');
-  if (busy && (document.activeElement === update || document.activeElement === edit))
+  const recovery = row.querySelector('[data-sub="recovery"]');
+  if (busy && [update, edit, recovery].includes(document.activeElement))
     row.querySelector('[data-sub="copy"]').focus({ preventScroll: true });
+  if (recovery) recovery.disabled = busy;
   update.disabled = edit.disabled = busy;
   update.textContent = updateLabel(cachedProviders.find(p => p.slug === slug), busy);
 }
-async function runUpdate(prefix, slug, name, url, userAgent, fetchMode) {
+async function runUpdate(prefix, slug, name, url, userAgent, fetchMode, dnsMode) {
   if (pending.has(slug)) return showToast('此订阅正在更新，请稍候');
   const isAdd = prefix === 'update',
     isQuick = prefix === 'quick';
@@ -728,7 +816,7 @@ async function runUpdate(prefix, slug, name, url, userAgent, fetchMode) {
   if (status) showStatus(status, true, '正在获取并校验订阅，请稍候…');
   setRowBusy(slug, true);
   try {
-    const res = await publishSubscription(prefix, slug, name, url, userAgent, fetchMode);
+    const res = await publishSubscription(prefix, slug, name, url, userAgent, fetchMode, dnsMode);
     if (!loggedIn || generation !== sessionGeneration) return;
     finishUpdate(id, res);
     if (!res.ok || !res.data) {
@@ -750,6 +838,7 @@ async function runUpdate(prefix, slug, name, url, userAgent, fetchMode) {
       latestVersion: { versionId: d.versionId, sha256: d.sha256, updatedAt: d.updatedAt },
       nodeCount: d.nodeCount,
       sourceHost: d.sourceHost,
+      ...(dnsMode && d.settingsSaved !== false ? { dnsMode } : {}),
       ...(fetchMode === 'upload' || d.settingsSaved === false
         ? {}
         : { sourceUrl: url, userAgent, fetchMode }),
@@ -799,7 +888,8 @@ function submitProvider(prefix, slug) {
       false,
       '固定标识只能用小写字母、数字和短横线，首尾不能是短横线。'
     );
-  return runUpdate(prefix, slug, name, url, getUserAgentValue(prefix), mode);
+  const dnsMode = byId(prefix + '-dns').checked ? 'required' : 'off';
+  return runUpdate(prefix, slug, name, url, getUserAgentValue(prefix), mode, dnsMode);
 }
 function swapTheme() {
   const root = document.documentElement;

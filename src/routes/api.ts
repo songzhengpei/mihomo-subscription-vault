@@ -386,7 +386,9 @@ export async function handleApi(
     let name: string;
     let userAgent: string | undefined;
     let fetchMode: UpdateRequest["fetchMode"];
+    let dnsMode: unknown;
     if (updateMatch[2] === "upload") {
+      dnsMode = request.headers.get("X-Vault-Dns-Mode") ?? undefined;
       if (!request.body || !request.headers.has("X-Vault-Name"))
         return errorResponse("INVALID_BODY", "请选择订阅文件并提供名称");
       try {
@@ -413,7 +415,10 @@ export async function handleApi(
       name = body.name;
       userAgent = body.userAgent;
       fetchMode = body.fetchMode;
+      dnsMode = body.dnsMode;
     }
+    if (dnsMode !== undefined && dnsMode !== "off" && dnsMode !== "required")
+      return errorResponse("INVALID_DNS_MODE", "专用 DNS 解析模式无效");
     if (typeof name !== "string" || !name.trim())
       return errorResponse("INVALID_NAME", "请提供订阅名称");
 
@@ -444,6 +449,7 @@ export async function handleApi(
         fetchMode,
         activityId,
         trace,
+        dnsMode,
       );
       const sync = result.mainConfigSync?.status;
       const notes = [];
@@ -714,16 +720,29 @@ export async function handleApi(
         DNS_NOT_READY: 503,
         BUILD_FAILED: 500,
       };
-      return errorResponse(
-        data.code,
-        data.reason
-          ? `无法刷新小火箭订阅：${data.reason}`
-          : "无法刷新小火箭订阅",
+      return json(
+        {
+          ok: false,
+          data,
+          error: {
+            code: data.code,
+            message: data.reason
+              ? `无法刷新小火箭订阅：${data.reason}`
+              : "无法刷新小火箭订阅",
+          },
+        },
         statuses[data.code],
       );
     }
     if (data.status === "empty")
-      return errorResponse("NO_SUPPORTED_NODES", "没有可导出的节点", 409);
+      return json(
+        {
+          ok: false,
+          data,
+          error: { code: "NO_SUPPORTED_NODES", message: "没有可导出的节点" },
+        },
+        409,
+      );
     return json({ ok: true, data });
   }
 

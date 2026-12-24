@@ -18,6 +18,14 @@ function createQr() {
     26, 26,
   ];
   const qr = {
+    clashImportUrl(url: string, name: string): string {
+      return (
+        "clash://install-config?url=" +
+        encodeURIComponent(url) +
+        "&name=" +
+        encodeURIComponent(name)
+      );
+    },
     shadowrocketImportUrl(url: string, name: string): string {
       const bytes = new TextEncoder().encode(url);
       if (bytes.length > 2331) throw new RangeError("订阅链接过长");
@@ -276,7 +284,7 @@ function createQr() {
         size +
         " " +
         size +
-        '" shape-rendering="crispEdges" role="img" aria-label="Shadowrocket 订阅二维码"><rect width="100%" height="100%" fill="#fff"/><path fill="#000" d="' +
+        '" shape-rendering="crispEdges" role="img" aria-label="订阅二维码"><rect width="100%" height="100%" fill="#fff"/><path fill="#000" d="' +
         path +
         '"/></svg>'
       );
@@ -285,5 +293,6 @@ function createQr() {
   return qr;
 }
 
-export const { qrMatrix, qrSvg, shadowrocketImportUrl } = createQr();
+export const { qrMatrix, qrSvg, shadowrocketImportUrl, clashImportUrl } =
+  createQr();
 export const qrScript = "const localQr=(" + createQr.toString() + ")();";

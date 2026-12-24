@@ -352,7 +352,7 @@ kbd {
   column-gap: 18px;
   border-bottom: 1px solid var(--line);
   grid-template-columns:
-    minmax(0, 1.55fr) minmax(92px, 1fr) minmax(66px, 0.78fr) minmax(132px, 1.25fr)
+    minmax(0, 1.55fr) minmax(92px, 1fr) minmax(114px, 0.78fr) minmax(132px, 1.25fr)
     var(--actions-width);
   position: relative;
 }
@@ -497,15 +497,29 @@ tr[draggable='true']:hover .grip {
 }
 .register .node-cell {
   font-size: 15px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
 }
 .register .delivery {
-  display: block;
-  white-space: normal;
-  overflow-wrap: anywhere;
+  padding: 2px 7px;
+  border-radius: 99px;
+  min-height: 0;
   color: var(--sub);
+  background: var(--quiet);
+  font-family: system-ui, sans-serif;
   font-size: 12px;
-  line-height: 1.5;
-  font-weight: 400;
+  line-height: 20px;
+  font-weight: 500;
+}
+.register button.delivery {
+  color: var(--bad);
+  background: color-mix(in srgb, var(--bad) 10%, var(--menu));
+}
+.register button.delivery:hover {
+  color: var(--bad);
+  background: color-mix(in srgb, var(--bad) 18%, var(--menu));
 }
 .time-cell span {
   margin-left: 6px;
@@ -1020,10 +1034,68 @@ dialog {
 }
 .modal:focus { outline: none; }
 .modal-sm { width: min(100%, 440px); }
+.check-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--sub);
+  font-size: 14px;
+  min-height: 32px;
+  cursor: pointer;
+}
+.check-line input {
+  flex: none;
+  margin: 0;
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.check-line input:focus-visible {
+  outline: 2px solid var(--accent-line);
+  outline-offset: 2px;
+}
+.sheet-body > .form-group + .check-line { margin-top: 14px; }
+.dns-details {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 10px;
+  font-size: 14px;
+}
+.dns-details dt { color: var(--muted); }
+.dns-details dd { margin: 0; text-align: right; }
+#dns-kind { color: var(--bad); font-weight: 600; }
+#dns-hint {
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+  color: var(--sub);
+  font-size: 14px;
+}
 #shadowrocket-qr .sheet-body {
   text-align: center;
   overflow-wrap: anywhere;
 }
+.qr-switch {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding: 4px;
+  margin-bottom: 16px;
+  border-radius: 12px;
+  background: var(--quiet);
+}
+.qr-switch button {
+  font-size: 14px;
+  color: var(--sub);
+  border-radius: 9px;
+}
+.qr-switch button[aria-pressed=true] {
+  background: var(--menu);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 4px #2416021a;
+}
+#qr-link-option { justify-content: center; margin: -4px auto 8px; }
 #qr-name {
   display: block;
   font-size: 16px;
@@ -1195,6 +1267,19 @@ textarea {
 #toast:empty {
   display: none;
 }
+#toast[data-tone=ok]::before,
+#toast[data-tone=warn]::before,
+#toast[data-tone=error]::before {
+  content: '';
+  display: inline-block;
+  margin-right: 9px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: light-dark(#92dfa1, #437f52);
+}
+#toast[data-tone=warn]::before { background: light-dark(#ffcc75, #a66512); }
+#toast[data-tone=error]::before { background: light-dark(#ffa997, #a34839); }
 #find-modal .modal {
   width: min(100%, 590px);
 }
@@ -1255,7 +1340,7 @@ textarea {
   }
   .register tr {
     grid-template-columns:
-      minmax(0, 1.25fr) minmax(76px, 0.97fr) minmax(54px, 0.68fr) minmax(125px, 1.19fr)
+      minmax(0, 1.25fr) minmax(76px, 0.97fr) minmax(107px, 0.68fr) minmax(125px, 1.19fr)
       var(--actions-width);
   }
   .name-cell, .lib-name { gap: 8px; }
@@ -1370,6 +1455,8 @@ textarea {
     font-weight: 400;
     color: var(--muted);
   }
+  .register .node-cell:has(.delivery) .brief { display: none !important; }
+  .register .delivery { padding-inline: 6px; }
   .register .time-cell {
     grid-area: date;
     text-align: right;
@@ -1597,6 +1684,7 @@ textarea {
   }
   .modal-actions .btn { flex: 1; }
   .modal-actions .btn + .btn { flex: 1.5; }
+  #dns-recovery .modal-actions .btn { flex: 1; padding-inline: 6px; }
   .sheet-heading .icon-btn { width: 44px; min-height: 44px; }
   .form-grid { grid-template-columns: minmax(0, 1fr); }
   input, textarea, select { font-size: 16px; }

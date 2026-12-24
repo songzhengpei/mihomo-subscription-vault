@@ -14,6 +14,7 @@ import { verifyDownloadAuth } from "../security/auth.ts";
 import { validateMainConfigYaml } from "./main-config-storage.ts";
 import {
   getLatest,
+  getProviderSourceSettings,
   PublicProviderError,
   sha256Hex,
   resolveAndVerifyProfileBytes,
@@ -172,9 +173,13 @@ export async function readManagedMainProfile(
 ) {
   const object = await bucket.get(managedProfileKey(baseVersion));
   if (!object) return;
-  // An old managed URL embeds an immutable Imm snapshot. Once its source
-  // pointer is removed, fall back to the original profile's provider link.
-  if (!(await getLatest(bucket, "imm"))) {
+  // The managed URL pins an immutable snapshot. When the source is removed
+  // or opts out of DNS sync, use the original profile's live Provider link.
+  const [latest, settings] = await Promise.all([
+    getLatest(bucket, "imm"),
+    getProviderSourceSettings(bucket, "imm"),
+  ]);
+  if (!latest || settings.dnsMode === "off") {
     await object.body?.cancel?.();
     return;
   }

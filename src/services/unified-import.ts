@@ -1,5 +1,7 @@
 import {
   PROVIDER_HOSTS_GENERATOR_VERSION,
+  PROVIDER_HOSTS_GENERAL_GENERATOR_VERSION,
+  rewriteGeneralProviderHosts,
   rewritesProviderHosts,
   rewriteProviderHosts,
 } from "./provider-hosts.ts";
@@ -95,18 +97,21 @@ function matchesProfileNodes(
 ): boolean {
   if (!Array.isArray(profile.proxies)) return false;
   let expected = profile.proxies;
+  const general =
+    meta.generatorVersion === PROVIDER_HOSTS_GENERAL_GENERATOR_VERSION;
   if (
-    rewritesProviderHosts(meta.providerSlug) &&
-    meta.generatorVersion === PROVIDER_HOSTS_GENERATOR_VERSION
+    general ||
+    (rewritesProviderHosts(meta.providerSlug) &&
+      meta.generatorVersion === PROVIDER_HOSTS_GENERATOR_VERSION)
   ) {
     if (
       !expected.every((node) => isRecord(node) && typeof node.type === "string")
     )
       return false;
-    expected = rewriteProviderHosts(
-      expected as ProxyNode[],
-      profile.hosts,
-    ).proxies;
+    const rewrite = general
+      ? rewriteGeneralProviderHosts
+      : rewriteProviderHosts;
+    expected = rewrite(expected as ProxyNode[], profile.hosts).proxies;
   }
   return JSON.stringify(nodes) === JSON.stringify(expected);
 }

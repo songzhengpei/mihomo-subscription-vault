@@ -52,7 +52,7 @@ function installPreview(zip, startOnLogin, appName) {
           "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678abcdef001122334455667788",
         updatedAt: "2026-09-11T14:20:00.000Z",
       },
-      nodeCount: 42,
+      nodeCount: 194,
       sourceHost: "airport-a.example.com",
       sourceUrl: "https://example.com/demo",
       userAgent: "clash-verge/v2.4.5",
@@ -118,21 +118,41 @@ function installPreview(zip, startOnLogin, appName) {
   providers[2].fetchMode = "direct";
   providers[3].fetchMode = "browser";
   providers[4].sourceUrl = "";
-  function delivery(p) {
-    const providerNodeCount = p.nodeCount + (p.slug === "main" ? 6 : 0);
-    const skippedCount = p.slug === "main" ? 3 : 0;
+  providers[3].dnsMode = "required";
+  function failedDelivery(p) {
     return {
-      status: "ready",
+      status: "failed",
+      updatedAt: new Date().toISOString(),
+      diagnostics: {
+        kind: "no_public_ipv4",
+        totalDomains: 8,
+        failedDomains: 8,
+        upstreamUpdatedAt: p.latestVersion.updatedAt,
+        lastResolvedAt: "2026-09-08T13:32:00.000Z",
+        suspectStaleUpstream: true,
+      },
+    };
+  }
+  function delivery(p) {
+    const providerNodeCount = p.nodeCount;
+    const skippedCount =
+      p.slug === "backup" ? 3 : p.slug === "lab" ? p.nodeCount : 0;
+    return {
+      status: skippedCount === providerNodeCount ? "empty" : "ready",
       providerNodeCount,
       exportedCount: providerNodeCount - skippedCount,
       skippedCount,
-      skippedReasons: skippedCount
-        ? { unsupported_transport: 2, unsupported_tuic_v4: 1 }
-        : {},
+      skippedReasons:
+        p.slug === "lab"
+          ? { unsupported_type: skippedCount }
+          : skippedCount
+            ? { unsupported_transport: 2, unsupported_tuic_v4: 1 }
+            : {},
       updatedAt: new Date().toISOString(),
     };
   }
   for (const provider of providers) provider.delivery = delivery(provider);
+  providers[3].delivery = failedDelivery(providers[3]);
   let keys = [
     {
       slug: "deepseek",
@@ -451,6 +471,7 @@ function installPreview(zip, startOnLogin, appName) {
         const upload = action === "upload";
         const data = upload
           ? {
+              dnsMode: new Headers(options.headers).get("X-Vault-Dns-Mode"),
               name: decodeURIComponent(
                 new Headers(options.headers).get("X-Vault-Name"),
               ),
@@ -478,6 +499,7 @@ function installPreview(zip, startOnLogin, appName) {
           providers.push(p);
         }
         p.name = data.name;
+        if (data.dnsMode) p.dnsMode = data.dnsMode;
         if (!upload)
           Object.assign(p, {
             sourceUrl: data.sourceUrl,
@@ -521,10 +543,32 @@ function installPreview(zip, startOnLogin, appName) {
       if (action === "refresh-dns" && method === "POST") {
         await new Promise((resolve) => setTimeout(resolve, 700));
         if (!signedIn) return fail("请重新登录", 401);
-        p.delivery = delivery(p);
         const main = providers.find((item) => item.slug === "main");
-        if (main && p !== main) main.delivery = delivery(main);
-        return ok(p.delivery);
+        const failed = p.slug === "jp" && p.delivery.status === "failed";
+        const partial = !!main && p.slug === "backup";
+        p.delivery = failed ? failedDelivery(p) : delivery(p);
+        if (main && p !== main && !failed)
+          main.delivery = partial ? failedDelivery(main) : delivery(main);
+        const data = {
+          outcome: failed ? "failed" : partial ? "partial" : "ok",
+          child: p === main ? null : p.delivery,
+          main: failed ? null : (main?.delivery ?? null),
+          diagnostics: failed
+            ? p.delivery.diagnostics
+            : partial
+              ? main.delivery.diagnostics
+              : null,
+        };
+        return failed
+          ? reply(
+              {
+                ok: false,
+                data,
+                error: { code: "DNS_NOT_READY", message: "解析失败" },
+              },
+              503,
+            )
+          : ok(data);
       }
       if (!action && method === "DELETE") {
         providers = providers.filter((item) => item !== p);
