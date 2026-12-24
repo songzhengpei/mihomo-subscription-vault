@@ -448,7 +448,9 @@ describe("job DNS limits", () => {
       await expect(
         resolver.resolveA({ ...query, endpoints: [endpoint, endpoint + "2"] }),
       ).rejects.toBeInstanceOf(AirportDnsError);
-      expect(direct).toHaveBeenCalledTimes(2);
+      expect(direct).toHaveBeenCalledTimes(
+        status === 401 || status === 429 ? 1 : 2,
+      );
       expect(send).not.toHaveBeenCalled();
     },
   );
@@ -524,4 +526,31 @@ describe("job DNS limits", () => {
     );
     expect(directFetch).not.toHaveBeenCalled();
   });
+  it.each([401, 429])(
+    "stops retrying further DoH endpoints immediately on HTTP %d",
+    async (status) => {
+      const cancel = vi.fn();
+      const send = vi.fn(
+        async () =>
+          new Response(new ReadableStream({ cancel }), {
+            status,
+            headers: { "X-Vault-Relay": "1" },
+          }),
+      );
+      const resolver = new WorkerDnsResolver({
+        routing: {
+          mode: "relay",
+          relay: { fetch: send } as unknown as Fetcher,
+        },
+      });
+      await expect(
+        resolver.resolveA({
+          domain,
+          endpoints: [endpoint + "1", endpoint + "2", endpoint + "3"],
+        }),
+      ).rejects.toMatchObject({ kind: "network" });
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(cancel).toHaveBeenCalledTimes(1);
+    },
+  );
 });

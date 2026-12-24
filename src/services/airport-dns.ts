@@ -546,6 +546,7 @@ export class WorkerDnsResolver implements AirportDnsResolver {
               response.status === 408 || response.status === 504
                 ? "timeout"
                 : "network";
+            if (response.status === 401 || response.status === 429) break;
             continue;
           }
           const age = response.headers.get("Age") ?? "0";

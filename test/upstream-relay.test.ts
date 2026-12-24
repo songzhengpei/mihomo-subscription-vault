@@ -446,3 +446,76 @@ it.each(["fetch", "doh"])(
     expect(resolver).toHaveBeenCalledOnce();
   },
 );
+
+it("maps pinned /fetch AbortError timeouts to TIMEOUT and decodes uppercase GZIP", async () => {
+  const { Readable } = await import("node:stream");
+  const { gzipSync } = await import("node:zlib");
+  const resolver = vi
+    .fn()
+    .mockResolvedValue([{ address: "8.8.8.8", family: 4 }]);
+
+  // 1. Timeout during /fetch via pinnedFetch must surface X-Vault-Relay-Error: TIMEOUT.
+  httpsRequest.mockReset().mockImplementation((_url, options) => {
+    let onError: ((err: unknown) => void) | undefined;
+    return {
+      on(event: string, handler: (err: unknown) => void) {
+        if (event === "error") onError = handler;
+      },
+      end() {
+        const abort = new Error("The operation was aborted");
+        abort.name = "AbortError";
+        (abort as { cause?: unknown }).cause = new DOMException(
+          "The operation was aborted due to timeout",
+          "TimeoutError",
+        );
+        options.signal?.addEventListener("abort", () => onError?.(abort), {
+          once: true,
+        });
+        onError?.(abort);
+      },
+    };
+  });
+  const server = createRelayServer({ resolver });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const address = server.address() as { port: number };
+    const timedOut = await fetch(`http://127.0.0.1:${address.port}/fetch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        url: "https://airport.example/sub",
+        timeoutMs: 1000,
+      }),
+    });
+    expect(timedOut.status).toBe(502);
+    expect(timedOut.headers.get("x-vault-relay-error")).toBe("TIMEOUT");
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+
+  // 2. Uppercase Content-Encoding: GZIP is decoded and header is stripped.
+  const zipped = gzipSync(Buffer.from("proxies: []"));
+  httpsRequest.mockReset().mockImplementation((_url, _options, respond) => ({
+    on: vi.fn(),
+    end() {
+      const stream = Readable.from([zipped], { objectMode: false });
+      respond(
+        Object.assign(stream, {
+          statusCode: 200,
+          headers: {
+            "content-type": "text/yaml",
+            "content-encoding": "GZIP",
+            "content-length": String(zipped.byteLength),
+          },
+        }),
+      );
+    },
+  }));
+  const decoded = await fetchRemoteSubscription(
+    { url: "https://airport.example/sub" },
+    { resolver },
+  );
+  expect(new TextDecoder().decode(decoded.body)).toBe("proxies: []");
+  expect(decoded.headers.has("content-encoding")).toBe(false);
+  expect(decoded.headers.has("content-length")).toBe(false);
+});

@@ -243,7 +243,10 @@ function pinnedFetch(url, { method, headers, body, signal, addresses }) {
           const headers = new Headers();
           for (const [name, value] of Object.entries(res.headers))
             if (typeof value === "string") headers.set(name, value);
-          const encoding = headers.get("content-encoding");
+          const encoding = headers
+            .get("content-encoding")
+            ?.trim()
+            .toLowerCase();
           const decoder =
             encoding === "gzip"
               ? createGunzip()
@@ -254,6 +257,7 @@ function pinnedFetch(url, { method, headers, body, signal, addresses }) {
             throw new Error("RESPONSE_BODY");
           if (decoder) {
             headers.delete("content-length");
+            headers.delete("content-encoding");
             res.on("error", (e) => decoder.destroy(e));
             decoder.on("close", () => res.destroy());
           }
@@ -271,7 +275,7 @@ function pinnedFetch(url, { method, headers, body, signal, addresses }) {
         }
       },
     );
-    req.on("error", reject);
+    req.on("error", (error) => reject(signal?.aborted ? signal.reason : error));
     req.end(body);
   });
 }
@@ -533,7 +537,10 @@ export function createRelayServer(options = {}) {
           error.message,
         )
           ? error.message
-          : error instanceof DOMException && error.name === "TimeoutError"
+          : (error instanceof DOMException && error.name === "TimeoutError") ||
+              (error instanceof Error &&
+                error.cause instanceof DOMException &&
+                error.cause.name === "TimeoutError")
             ? "TIMEOUT"
             : "FETCH_FAILED";
       response.writeHead(502, {
