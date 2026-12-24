@@ -48,6 +48,102 @@ function fixture() {
 }
 
 describe("shared modal handling", () => {
+  it("clears the local QR sheet on dismiss and ignores a late links response", async () => {
+    const data = new Map<
+      string,
+      {
+        textContent: string;
+        innerHTML: string;
+        classList: {
+          add: ReturnType<typeof vi.fn>;
+          remove: ReturnType<typeof vi.fn>;
+        };
+        value: string;
+        id: string;
+      }
+    >();
+    function byId(id: string) {
+      if (!data.has(id))
+        data.set(id, {
+          id,
+          textContent: "",
+          innerHTML: "",
+          value: "",
+          classList: { add: vi.fn(), remove: vi.fn() },
+        });
+      return data.get(id)!;
+    }
+    const qrCode = vi.fn().mockReturnValue("<svg/>");
+    const encode = vi.fn().mockReturnValue("sub://encoded");
+    const api = vi.fn().mockResolvedValue({
+      ok: true,
+      data: { shadowrocketUrl: "https://vault.example/sr/sub/main/demo" },
+    });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const page = new Function(
+      "api",
+      "localQr",
+      "byId",
+      "navigator",
+      "cachedProviders",
+      "showToast",
+      "const loggedIn=true;" +
+        workspaceScript.slice(
+          workspaceScript.indexOf("function dismissModal("),
+          workspaceScript.indexOf("const focusable ="),
+        ) +
+        workspaceScript.slice(
+          workspaceScript.indexOf("let qrSession ="),
+          workspaceScript.indexOf("async function refreshDns"),
+        ) +
+        "return {openShadowrocketQr,dismissModal,copyQrLink};",
+    )(
+      api,
+      { qrSvg: qrCode, shadowrocketImportUrl: encode },
+      byId,
+      { clipboard: { writeText } },
+      [
+        {
+          slug: "main",
+          name: "<主配置>",
+          delivery: {
+            status: "ready",
+            exportedCount: 8,
+            skippedCount: 1,
+            skippedReasons: { unsupported_tuic_v4: 1 },
+          },
+        },
+      ],
+      vi.fn(),
+    );
+    const opening = page.openShadowrocketQr("main");
+    page.dismissModal(byId("shadowrocket-qr"));
+    await opening;
+    expect(qrCode).not.toHaveBeenCalled();
+    await page.openShadowrocketQr("main");
+    expect(api.mock.calls).toEqual([
+      ["/api/providers/main/links"],
+      ["/api/providers/main/links"],
+    ]);
+    expect(encode).toHaveBeenCalledWith(
+      "https://vault.example/sr/sub/main/demo",
+      "<主配置>",
+    );
+    expect(qrCode).toHaveBeenCalledWith("sub://encoded");
+    expect(byId("qr-name").textContent).toBe("<主配置>");
+    expect(byId("qr-summary").textContent).toContain("可导出 8 个 · 跳过 1 个");
+    expect(byId("qr-summary").textContent).toContain("不支持 TUIC v4");
+    await page.copyQrLink();
+    expect(writeText).toHaveBeenCalledWith(
+      "https://vault.example/sr/sub/main/demo",
+    );
+    page.dismissModal(byId("shadowrocket-qr"));
+    await page.copyQrLink();
+    expect(writeText).toHaveBeenCalledOnce();
+    expect(byId("qr-name").textContent).toBe("");
+    expect(byId("qr-image").textContent).toBe("");
+    expect(byId("qr-manual").value).toBe("");
+  });
   it("retains a selection dragged onto or off the backdrop, but accepts a deliberate click", () => {
     const { fire, field, dismiss } = fixture();
     fire("pointerdown", field);

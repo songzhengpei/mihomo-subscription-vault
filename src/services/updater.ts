@@ -22,7 +22,9 @@ import {
 } from "./validator.ts";
 import * as storage from "./storage.ts";
 import puppeteer from "@cloudflare/puppeteer";
-import { syncImmMainConfig, type ImmMainSyncResult } from "./imm-main-sync.ts";
+import type { ImmMainSyncResult } from "./imm-main-sync.ts";
+import { syncAfterPublish, type ShadowrocketSync } from "./derived-sync.ts";
+import { extractMainProjection } from "./provider-projection.ts";
 import {
   PROVIDER_HOSTS_GENERATOR_VERSION,
   rewritesProviderHosts,
@@ -481,6 +483,7 @@ async function computeNodeStats(
   proxyProviders: Record<string, ProxyProviderEntry> | undefined,
   publicBaseUrl: string,
   downloadToken: string,
+  mainRefs?: InternalProviderRef[],
 ): Promise<{
   nodeStats: NodeStats;
   internalDependencies: InternalDependencyInfo[];
@@ -492,13 +495,15 @@ async function computeNodeStats(
   materializedProxies: ProxyNode[] | null;
 }> {
   const inline = inlineProxies.length;
-  const internalRefs = identifyInternalProviders(
-    proxyProviders,
-    publicBaseUrl,
-    downloadToken,
-  );
+  const internalRefs = mainRefs ?? [
+    ...identifyInternalProviders(
+      proxyProviders,
+      publicBaseUrl,
+      downloadToken,
+    ).values(),
+  ];
 
-  if (internalRefs.size === 0) {
+  if (internalRefs.length === 0) {
     // Either a plain provider list, or every `proxy-providers` entry points
     // somewhere other than this instance. Keep the historical behaviour: the
     // Provider URL serves the inline proxies unchanged, `direct` included.
@@ -520,7 +525,7 @@ async function computeNodeStats(
   const dependencies: InternalDependencyInfo[] = [];
   const dependencyProxies: ProxyNode[] = [];
   // Keep first occurrence and output order, with at most two bundles in flight.
-  const refs = [...internalRefs.values()];
+  const refs = internalRefs;
   const seen = new Set<string>();
   const unique = refs.filter((ref) => {
     if (seen.has(ref.slug)) return false;
@@ -712,6 +717,7 @@ export async function updateProvider(
   meta: ProviderMeta;
   isNew: boolean;
   mainConfigSync?: ImmMainSyncResult;
+  shadowrocketSync?: ShadowrocketSync;
   fetchMethod: Exclude<FetchMode, "auto"> | "upload";
   elapsedMs: number;
   settingsSaved: boolean;
@@ -820,7 +826,7 @@ export async function updateProvider(
       contentLength: new TextEncoder().encode(rawText).length,
     };
     trace.bytes = stagingMeta.contentLength;
-    const validation = parseAndValidateProvider(rawText);
+    const validation = parseAndValidateProvider(rawText, slug === "main");
     trace.format = validation.sourceType;
     let providerProxies: ProxyNode[];
     let published: Awaited<ReturnType<typeof storage.publishProviderVersion>>;
@@ -840,6 +846,9 @@ export async function updateProvider(
           validation.proxyProviders,
           publicBaseUrl,
           downloadToken,
+          slug === "main"
+            ? extractMainProjection(validation, env).dependencies
+            : undefined,
         );
 
       trace.inline = nodeStats.inline;
@@ -852,6 +861,7 @@ export async function updateProvider(
       // subscription exposes its airports' nodes instead of inline placeholders);
       // profile.yaml keeps the full config, native `proxy-providers` included.
       providerProxies = materializedProxies ?? validation.proxies;
+      if (!providerProxies.length) throw new Error("主配置没有可分发节点");
       const mappedProvider = rewritesProviderHosts(slug);
       const exportedProxies = mappedProvider
         ? rewriteProviderHosts(providerProxies, validation.fullConfig?.hosts)
@@ -969,29 +979,31 @@ export async function updateProvider(
     };
 
     next("sync");
-    const mainConfigSync =
+    const { mainConfigSync, shadowrocketSync } = await syncAfterPublish(
+      env,
+      { pointer: published.latest, meta: published.meta },
+      requestId,
       slug === "imm"
-        ? await syncImmMainConfig(
-            env,
-            {
-              version: published.versionId,
-              upstream: validation.fullConfig,
-              proxies: providerProxies,
-            },
-            requestId,
-          )
-        : slug === "main"
-          ? await syncImmMainConfig(env, undefined, requestId)
-          : undefined;
+        ? {
+            version: published.versionId,
+            upstream: validation.fullConfig,
+            proxies: providerProxies,
+          }
+        : undefined,
+    );
     syncStatus = mainConfigSync?.status;
     status =
-      syncStatus === "failed" || !settingsSaved || !stagingSaved
+      syncStatus === "failed" ||
+      shadowrocketSync?.status === "failed" ||
+      !settingsSaved ||
+      !stagingSaved
         ? "partial"
         : "completed";
     return {
       meta: legacyMeta,
       isNew,
       mainConfigSync,
+      shadowrocketSync,
       fetchMethod,
       elapsedMs: Date.now() - started,
       settingsSaved,

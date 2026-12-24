@@ -26,6 +26,11 @@ export function getAdminHtml(): string {
 </head>
 <body>
   ${iconSprite}
+  <svg width="0" height="0" aria-hidden="true" style="position:absolute">
+    <symbol id="v-qr" viewBox="0 0 24 24">
+      <path d="M3 3h6v6H3zM15 3h6v6h-6zM3 15h6v6H3zM15 15h2v2h-2zM21 15v3m-6 3h2m4 0h-1"/>
+    </symbol>
+  </svg>
   ${loginForm}
 
   <div id="main-screen" style="display:none">
@@ -132,6 +137,22 @@ export function getAdminHtml(): string {
       <div class="modal-actions">
         <button class="btn btn-outline" onclick="closeEditModal()">取消</button>
         <button class="btn btn-primary" id="edit-save" onclick="saveEdit()">保存并更新</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="shadowrocket-qr" class="modal-overlay">
+    <div class="modal modal-sm">
+      ${sheetHeading("Shadowrocket 扫码导入", "qr")}
+      <div class="sheet-body">
+        <strong id="qr-name"></strong>
+        <div id="qr-image" role="status"></div>
+        <div id="qr-summary"></div>
+        <div class="qr-note">用小火箭扫描二维码。二维码含订阅凭据，请勿分享。</div>
+        <textarea hidden id="qr-manual" readonly rows="3" aria-label="手动复制小火箭订阅链接"></textarea>
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-primary" id="qr-copy" disabled onclick="copyQrLink()">${svg("copy", 16)}复制订阅链接</button>
       </div>
     </div>
   </div>
@@ -461,6 +482,7 @@ export function getAdminHtml(): string {
       if (res.ok) {
         showToast('已从订阅列表移除 ' + slug);
         invalidateSecondaryViews();
+        if (cachedProviders.some(p => p.slug === 'main')) loadProviders({ silent: true });
       } else {
         renderProviders(previous);
         showToast('删除失败: ' + res.error.message);

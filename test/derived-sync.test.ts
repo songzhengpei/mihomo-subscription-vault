@@ -1,0 +1,304 @@
+import { Buffer } from "node:buffer";
+import { decode, encode } from "dns-packet";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { handleApi } from "../src/routes/api.ts";
+import { handleShadowrocket } from "../src/routes/shadowrocket.ts";
+import type { Env } from "../src/types.ts";
+import { updateProvider } from "../src/services/updater.ts";
+import { buildUnifiedExport } from "../src/services/unified-export.ts";
+import {
+  derivedVersionPrefix,
+  getVersionKeys,
+  getVersionYaml,
+  readStoredLatestPointer,
+  publishProviderVersion,
+} from "../src/services/storage.ts";
+import { fixture } from "./shadowrocket-fixture.ts";
+
+vi.mock("@cloudflare/puppeteer", () => ({ default: {} }));
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+const source = `proxies:
+  - {name: HK, type: anytls, server: node.example, password: oldpw, port: 443}
+  - {name: JP, type: trojan, server: node.example, password: 0, port: 443, sni: tls.example}
+  - {name: D, type: ss, server: node.example, port: 443, cipher: aes-128-gcm, password: test}
+  - {name: v4, type: tuic, server: node.example, port: 443, token: obsolete}
+hosts: {node.example: edge.example}
+dns:
+  nameserver: [https://dns.example/dns-query]
+`;
+function upload(env: Env, yaml = source, slug = "imm") {
+  return updateProvider(
+    env.SUBSCRIPTION_BUCKET,
+    slug,
+    { body: new Response(yaml).body! },
+    slug,
+    env,
+  );
+}
+function download(env: Env, slug = "imm") {
+  return handleShadowrocket(
+    new Request(
+      "https://vault.example/sr/sub/" + slug + "/" + env.DOWNLOAD_TOKEN,
+    ),
+    env,
+    slug,
+  );
+}
+async function uris(env: Env, slug = "imm") {
+  const res = await download(env, slug);
+  expect(res.status).toBe(200);
+  return atob(await res.text())
+    .split("\n")
+    .map((s) => new URL(s));
+}
+async function admin(env: Env, action: string, body?: unknown) {
+  const path = "/api/providers/imm/" + action;
+  return (await handleApi(
+    new Request("https://vault.example" + path, {
+      method: "POST",
+      headers: { Authorization: "Bearer " + env.ADMIN_TOKEN },
+      body: JSON.stringify(body),
+    }),
+    env,
+    path,
+  ))!;
+}
+function dns() {
+  const answer = { ip: "8.8.8.8", ttl: 60 };
+  const fetch = vi.fn(async (input: URL, init: RequestInit) => {
+    if (
+      input.href !== "https://dns.example/dns-query" ||
+      init.method !== "POST" ||
+      !answer.ip
+    )
+      return new Response(null, { status: 503 });
+    const { questions } = decode(Buffer.from(init.body as Uint8Array));
+    const payload = encode({
+      id: 0,
+      type: "response",
+      questions,
+      answers: [
+        {
+          type: "A",
+          name: questions![0]!.name,
+          data: answer.ip,
+          ttl: answer.ttl,
+        },
+      ],
+    });
+    return new Response(new Uint8Array(payload), {
+      headers: { "Content-Type": "application/dns-message" },
+    });
+  });
+  vi.stubGlobal("fetch", fetch);
+  return { answer, fetch };
+}
+
+describe("single subscription derived lifecycle", () => {
+  it("uses one query for managed Imm and SR, preserving both TLS identities", async () => {
+    const { env, store } = fixture();
+    const main = `airportPrivateDNS: &airportPrivateDNS [https://dns.example/dns-query]
+proxy-providers:
+  ImmTelecom:
+    url: https://vault.example/provider/imm/download-token
+dns:
+  proxy-server-nameserver-policy: {}
+  nameserver-policy: {}
+  fake-ip-filter: []
+hosts: {}
+rules: [MATCH,DIRECT]
+`;
+    await publishProviderVersion(store.bucket, {
+      providerSlug: "main",
+      subscriptionId: "main",
+      uid: "R11223344",
+      generatorVersion: "1",
+      nodeCount: 0,
+      rawContent: main,
+      providerYaml: "proxies: []",
+      profileYaml: main,
+      distribution: { providerName: "main", sourceHost: "manual" },
+    });
+    const { fetch } = dns();
+    const result = await upload(env);
+    expect(result.mainConfigSync).toEqual({ status: "updated" });
+    expect(result.shadowrocketSync).toEqual({
+      status: "ready",
+      exportedCount: 3,
+      skippedCount: 1,
+    });
+    const links = await uris(env);
+    expect(links.map((l) => [l.hostname, l.searchParams.get("sni")])).toEqual([
+      ["8.8.8.8", "node.example"],
+      ["8.8.8.8", "tls.example"],
+      ["8.8.8.8", null],
+    ]);
+    expect(links[1]?.username).toBe("0");
+    expect(links[2]?.protocol).toBe("ss:");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(
+      await getVersionYaml(store.bucket, "imm", result.meta.versionId),
+    ).toContain("edge.example");
+    expect(
+      [...store.values.keys()].some((k) =>
+        k.startsWith("vault/derived/v1/main/"),
+      ),
+    ).toBe(true);
+    expect((await uris(env, "main")).map((l) => l.href)).toEqual(
+      links.map((l) => l.href),
+    );
+  });
+  it("respects the DNS TTL on repeats and forces a refresh without modifying any source object", async () => {
+    const { env, store } = fixture();
+    const { answer, fetch } = dns();
+    const first = await upload(env);
+    const before = await readStoredLatestPointer(store.bucket, "imm");
+    const etag = (await download(env)).headers.get("ETag");
+    expect((await upload(env)).isNew).toBe(false);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const writes = vi.spyOn(store, "put");
+    answer.ip = "1.1.1.1";
+    expect((await admin(env, "refresh-dns")).status).toBe(200);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect((await uris(env))[0]?.hostname).toBe("1.1.1.1");
+    expect((await download(env)).headers.get("ETag")).not.toBe(etag);
+    expect(await readStoredLatestPointer(store.bucket, "imm")).toEqual(before);
+    const prefix = derivedVersionPrefix("imm", first.meta.versionId);
+    expect(writes.mock.calls.every(([k]) => k.startsWith(prefix))).toBe(true);
+    for (const [key, bytes] of store.values)
+      if (key.startsWith(prefix + "dns/"))
+        expect(new TextDecoder().decode(bytes)).not.toContain("dns.example");
+  });
+  it("serves zero and expired TTL snapshots but re-queries DNS on the next build", async () => {
+    const { env } = fixture();
+    const clock = vi.spyOn(Date, "now");
+    const { answer, fetch } = dns();
+    answer.ttl = 0;
+    expect((await upload(env)).shadowrocketSync).toMatchObject({
+      status: "ready",
+    });
+    expect((await uris(env))[0]?.hostname).toBe("8.8.8.8");
+    answer.ip = "1.1.1.1";
+    answer.ttl = 60;
+    await upload(env);
+    expect((await uris(env))[0]?.hostname).toBe("1.1.1.1");
+    clock.mockReturnValue(Date.now() + 61000);
+    expect((await download(env)).status).toBe(200);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    await upload(env);
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+  it("allows all 24 required queries on publication and admin refresh", async () => {
+    const { env } = fixture();
+    const { fetch } = dns();
+    const yaml = [
+      "proxies:",
+      ...Array.from(
+        { length: 24 },
+        (_, i) =>
+          "  - {name: n" +
+          i +
+          ", type: anytls, server: n" +
+          i +
+          ".example, port: 443, password: pw}",
+      ),
+      "dns:",
+      "  proxy-server-nameserver: [223.5.5.5]",
+      "  nameserver: [https://dns.example/dns-query]",
+    ].join("\n");
+    expect((await upload(env, yaml)).shadowrocketSync).toMatchObject({
+      exportedCount: 24,
+    });
+    expect(fetch).toHaveBeenCalledTimes(24);
+    expect((await admin(env, "refresh-dns")).status).toBe(200);
+    expect(fetch).toHaveBeenCalledTimes(48);
+  });
+  it("never returns a previous password after a failed new version, and heals on repeat", async () => {
+    const { env, store } = fixture();
+    const { answer } = dns();
+    const a = await upload(env);
+    answer.ip = "";
+    const b = await upload(env, source.replace("oldpw", "newpw"));
+    expect(b.meta.versionId).not.toBe(a.meta.versionId);
+    expect(b.shadowrocketSync).toEqual({
+      status: "failed",
+      code: "DNS_NOT_READY",
+    });
+    const res = await download(env);
+    expect(res.status).toBe(503);
+    expect(await res.text()).not.toContain("oldpw");
+    answer.ip = "1.1.1.1";
+    const same = await upload(env, source.replace("oldpw", "newpw"));
+    expect(same.isNew).toBe(false);
+    expect((await uris(env))[0]?.username).toBe("newpw");
+    await store.delete(
+      derivedVersionPrefix("imm", a.meta.versionId) + "current.json",
+    );
+    const rolled = await admin(env, "rollback", {
+      versionId: a.meta.versionId,
+    });
+    expect(rolled.status).toBe(200);
+    expect((await uris(env))[0]?.username).toBe("oldpw");
+    expect(
+      (await readStoredLatestPointer(store.bucket, "imm"))?.pointer.versionId,
+    ).toBe(a.meta.versionId);
+  });
+  it("does not re-resolve ordinary nodes and applies the strict alias list independently of 1.1.0", async () => {
+    const { env, store } = fixture();
+    const { fetch } = dns();
+    const result = await upload(
+      env,
+      source.replace("edge.example", "[10.0.0.1, edge.example]"),
+      "flower",
+    );
+    expect((await uris(env, "flower"))[0]?.hostname).toBe("edge.example");
+    expect(fetch).not.toHaveBeenCalled();
+    expect(
+      await getVersionYaml(store.bucket, "flower", result.meta.versionId),
+    ).toContain("10.0.0.1");
+  });
+  it("refuses to refresh using a corrupt raw policy", async () => {
+    const { env, store } = fixture();
+    const { fetch } = dns();
+    const first = await upload(env);
+    await store.put(
+      getVersionKeys("imm", first.meta.versionId).raw,
+      source.replace("dns.example", "bad.example"),
+    );
+    expect((await admin(env, "refresh-dns")).status).toBe(500);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+  it("rebuilds from the committed ZIP import without embedding derived files", async () => {
+    const { env, store } = fixture();
+    dns();
+    await upload(env);
+    const zip = await buildUnifiedExport(store.bucket, env);
+    const bytes = await new Response(zip.stream).arrayBuffer();
+    expect(new TextDecoder().decode(bytes)).not.toContain("vault/derived");
+    await store.delete(
+      [...store.values.keys()].filter((key) =>
+        key.startsWith("vault/derived/"),
+      ),
+    );
+    expect((await download(env)).status).toBe(503);
+    const path = "/api/unified-import";
+    const response = await handleApi(
+      new Request("https://vault.example" + path, {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer " + env.ADMIN_TOKEN,
+          "Content-Type": "application/zip",
+        },
+        body: bytes,
+      }),
+      env,
+      path,
+    );
+    expect(response?.status).toBe(200);
+    expect((await uris(env))[0]?.hostname).toBe("8.8.8.8");
+  });
+});

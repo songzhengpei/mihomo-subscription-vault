@@ -1,6 +1,7 @@
 import type { Env } from "./types.ts";
 import { handleApi } from "./routes/api.ts";
 import { handleProvider } from "./routes/provider.ts";
+import { handleShadowrocket } from "./routes/shadowrocket.ts";
 import { mark } from "./ui/identity.ts";
 import { handleAdmin } from "./routes/admin.ts";
 import { handleConfig, handleMainConfig } from "./routes/config.ts";
@@ -71,6 +72,9 @@ export default {
       if (path === "/admin" && request.method === "GET") {
         return handleAdmin(await hasValidAdminSession(request, env));
       }
+
+      const srMatch = path.match(/^\/sr\/sub\/([^/]+)\/([^/]+)$/);
+      if (srMatch) return handleShadowrocket(request, env, srMatch[1]!);
 
       // Provider download: GET/HEAD /provider/:slug/:downloadToken
       const providerMatch = path.match(/^\/provider\/([^/]+)\/([^/]+)$/);

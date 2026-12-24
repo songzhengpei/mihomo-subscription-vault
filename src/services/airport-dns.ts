@@ -1,0 +1,418 @@
+import { Buffer } from "node:buffer";
+import { isIP } from "node:net";
+import { decode, encode } from "dns-packet";
+import { isReservedAddress, validateUrl } from "../security/ssrf.ts";
+import { sha256Hex } from "./storage.ts";
+
+export type DnsResolutionMode = "off" | "required" | "explicit-policy";
+
+export function dnsResolutionMode(slug: string): DnsResolutionMode {
+  return slug === "imm" ? "required" : "off";
+}
+
+export interface ResolvedDnsRecord {
+  domain: string;
+  ip: string;
+  ttl: number;
+  resolvedAt: string;
+  endpointHash: string;
+}
+
+export interface AirportDnsQuery {
+  domain: string;
+  endpoints: string[];
+  preferred?: string[];
+  previous?: ResolvedDnsRecord;
+  force?: boolean;
+}
+
+// An alternate resolver (e.g. a private relay) can implement this per-task API.
+export interface AirportDnsResolver {
+  resolveA(query: AirportDnsQuery): Promise<ResolvedDnsRecord>;
+}
+
+export class AirportDnsError extends Error {}
+
+const hardLimit = 24;
+const budgetExceeded = "专用 DNS 查询超过任务预算";
+const missingEndpoint = "上游缺少可用于节点解析的专用 HTTPS DNS";
+const invalidDomain = "上游节点包含无法识别的服务器地址";
+
+function record(input: unknown): Record<string, unknown> {
+  return input && typeof input === "object" && !Array.isArray(input)
+    ? (input as Record<string, unknown>)
+    : {};
+}
+
+export function hostname(input: unknown): string | undefined {
+  if (typeof input !== "string") return;
+  const host = input.toLowerCase().replace(/\.$/, "");
+  if (
+    host.length <= 253 &&
+    /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(
+      host,
+    ) &&
+    !isIP(host)
+  )
+    return host;
+}
+
+export function dohServers(input: unknown): string[] {
+  const values = Array.isArray(input) ? input : [input];
+  const endpoints = new Set<string>();
+  for (const value of values) {
+    if (
+      typeof value !== "string" ||
+      !value.startsWith("https://") ||
+      !validateUrl(value).valid
+    )
+      continue;
+    const url = new URL(value);
+    if (url.username || url.password || (url.port && Number(url.port) < 1024))
+      continue;
+    const host = url.hostname.replace(/\.$/, "");
+    if (isReservedAddress(host) || host.endsWith(".localhost")) continue;
+    if (!hostname(host) && !isIP(host.replace(/^\[|\]$/g, ""))) continue;
+    if (url.hash && url.hash !== "#DIRECT") continue;
+    url.hash = "#DIRECT";
+    endpoints.add(url.href);
+    if (endpoints.size === hardLimit) break;
+  }
+  return [...endpoints];
+}
+
+export function dnsPolicyValue(policy: unknown, host: string): unknown {
+  const name = hostname(host);
+  if (!name) return;
+  let best = -1,
+    value: unknown;
+  for (const [key, candidate] of Object.entries(record(policy))) {
+    if (hostname(key) === name) return candidate;
+    const prefix = key.match(/^[+*]?\./)?.[0];
+    if (!prefix) continue;
+    const suffix = hostname(key.slice(prefix.length));
+    if (!suffix) continue;
+    const subdomain = name.endsWith("." + suffix);
+    if (!subdomain && !(prefix === "+." && name === suffix)) continue;
+    if (prefix === "*." && name.slice(0, -suffix.length - 1).includes("."))
+      continue;
+    // Longest suffix first. On ties prefer a single level, then descendants only.
+    const rank =
+      suffix.length * 3 + (prefix === "*." ? 2 : prefix === "." ? 1 : 0);
+    if (rank > best) {
+      best = rank;
+      value = candidate;
+    }
+  }
+  return value;
+}
+
+export function airportDnsTargets(
+  input: unknown,
+  domains: string[],
+  mode: DnsResolutionMode,
+): Map<string, string[]> {
+  const targets = new Map<string, string[]>();
+  if (mode === "off") return targets;
+  const dns = record(input);
+  const proxy = dns["proxy-server-nameserver"];
+  const useProxy = Array.isArray(proxy) ? proxy.length > 0 : !!proxy;
+  const policy =
+    dns[useProxy ? "proxy-server-nameserver-policy" : "nameserver-policy"];
+  const defaults = dohServers(useProxy ? proxy : dns.nameserver);
+  const fallback =
+    mode === "required" && useProxy && !defaults.length
+      ? dohServers(dns.nameserver)
+      : undefined;
+  const seen = new Set<string>();
+  for (const domain of domains) {
+    if (isIP(domain.replace(/^\[|\]$/g, ""))) continue;
+    const target = hostname(domain);
+    if (!target) throw new AirportDnsError(invalidDomain);
+    if (seen.has(target)) continue;
+    seen.add(target);
+    const override = dnsPolicyValue(policy, target);
+    if (override === undefined && mode === "explicit-policy") continue;
+    let endpoints = override === undefined ? defaults : dohServers(override);
+    if (!endpoints.length && fallback) {
+      // Mixed Mihomo configs may only list plain DNS for proxy servers.
+      // Keep a usable proxy override ahead of the general HTTPS policy.
+      const general = dohServers(
+        dnsPolicyValue(dns["nameserver-policy"], target),
+      );
+      endpoints = general.length ? general : fallback;
+    }
+    if (!endpoints.length) throw new AirportDnsError(missingEndpoint);
+    if (targets.size >= hardLimit) throw new AirportDnsError(budgetExceeded);
+    targets.set(target, endpoints);
+  }
+  return targets;
+}
+
+function publicIPv4(ip: string) {
+  return isIP(ip) === 4 && !isReservedAddress(ip);
+}
+
+export function isValidDnsRecord(entry: ResolvedDnsRecord): boolean {
+  return (
+    Number.isFinite(Date.parse(entry.resolvedAt)) &&
+    Number.isSafeInteger(entry.ttl) &&
+    entry.ttl >= 0 &&
+    entry.ttl <= 0x7fffffff &&
+    publicIPv4(entry.ip)
+  );
+}
+
+// TTL governs reuse between builds. An uncached answer can still be used
+// by every consumer of the current task, even when its TTL is zero.
+export function isFreshDnsRecord(
+  entry: ResolvedDnsRecord,
+  now = Date.now(),
+): boolean {
+  const age = now - Date.parse(entry.resolvedAt);
+  return isValidDnsRecord(entry) && age >= 0 && age < entry.ttl * 1000;
+}
+
+async function readDnsResponse(response: Response) {
+  const reader = response.body?.getReader();
+  if (!reader) throw new AirportDnsError("专用 DNS 响应为空");
+  const bytes = Buffer.alloc(65535);
+  let length = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return decode(bytes.subarray(0, length));
+      if (value.length > bytes.length - length) {
+        await reader.cancel();
+        throw new AirportDnsError("专用 DNS 响应超过长度上限");
+      }
+      bytes.set(value, length);
+      length += value.length;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+function publicAnswers(
+  answer: ReturnType<typeof decode>,
+  host: string,
+  age: number,
+) {
+  const question = answer.questions?.[0];
+  if (
+    answer.id !== 0 ||
+    answer.type !== "response" ||
+    ((answer.flags ?? 0) & 0x7a0f) !== 0 ||
+    answer.questions?.length !== 1 ||
+    question?.type !== "A" ||
+    question.class !== "IN" ||
+    hostname(question.name) !== host
+  )
+    return;
+  const seen = new Set<string>();
+  let name: string | undefined = host;
+  let ttl = 0x7fffffff;
+  for (let hop = 0; name && hop <= 16; hop++) {
+    if (seen.has(name)) return;
+    seen.add(name);
+    const addresses: string[] = [];
+    let alias: string | undefined;
+    for (const rr of answer.answers ?? []) {
+      if (
+        (rr.type !== "A" && rr.type !== "CNAME") ||
+        rr.class !== "IN" ||
+        hostname(rr.name) !== name
+      )
+        continue;
+      const seconds = rr.ttl ?? 0;
+      ttl = Math.min(ttl, seconds > 0x7fffffff ? 0 : seconds);
+      if (rr.type === "CNAME") {
+        const target = hostname(rr.data);
+        if (!target || (alias && alias !== target)) return;
+        alias = target;
+      } else if (publicIPv4(rr.data)) addresses.push(rr.data);
+    }
+    if (addresses.length) {
+      if (alias) return;
+      return { addresses, ttl: Math.max(0, ttl - age) };
+    }
+    name = alias;
+  }
+}
+
+type Lookup = Omit<ResolvedDnsRecord, "ip"> & { addresses: string[] };
+
+// Lifetime: exactly one update/refresh. Both consumers share the network promise,
+// including a failed lookup. Only persisted records obey cross-task TTL reuse.
+export class WorkerDnsResolver implements AirportDnsResolver {
+  private readonly pending = new Map<string, Promise<Lookup>>();
+  private readonly endpointHashes = new Map<string, Promise<string>>();
+  private readonly waiting: Array<() => void> = [];
+  private active = 0;
+  private remaining: number;
+  private deadline?: number;
+
+  constructor({ maxRequests = 12 }: { maxRequests?: number } = {}) {
+    this.remaining = Number.isSafeInteger(maxRequests)
+      ? Math.min(maxRequests, hardLimit)
+      : 12;
+  }
+
+  async resolveA(query: AirportDnsQuery): Promise<ResolvedDnsRecord> {
+    const domain = hostname(query.domain);
+    if (!domain) throw new AirportDnsError(invalidDomain);
+    const endpoints = dohServers(query.endpoints);
+    if (!endpoints.length) throw new AirportDnsError(missingEndpoint);
+    const previous =
+      query.previous?.domain === domain ? query.previous : undefined;
+    const options = await Promise.all(
+      endpoints.map(async (url) => {
+        let digest = this.endpointHashes.get(url);
+        if (!digest) {
+          digest = sha256Hex(url);
+          this.endpointHashes.set(url, digest);
+        }
+        return { url, hash: await digest };
+      }),
+    );
+    const key = [domain, ...options.map((entry) => entry.hash)].join(":");
+    let lookup = this.pending.get(key);
+    if (!lookup) {
+      if (
+        !query.force &&
+        previous &&
+        isFreshDnsRecord(previous) &&
+        options.some((e) => e.hash === previous.endpointHash)
+      )
+        return previous;
+      if (this.pending.size >= hardLimit)
+        throw new AirportDnsError(budgetExceeded);
+      const preferred = new Set(query.preferred);
+      options.sort(
+        (a, b) => Number(preferred.has(b.hash)) - Number(preferred.has(a.hash)),
+      );
+      lookup = this.lookup(domain, options);
+      this.pending.set(key, lookup);
+    }
+    const { addresses, ...record } = await lookup;
+    const ip =
+      previous && addresses.includes(previous.ip) ? previous.ip : addresses[0]!;
+    return { ...record, ip };
+  }
+
+  private async lookup(
+    domain: string,
+    options: { url: string; hash: string }[],
+  ): Promise<Lookup> {
+    if (this.active >= 2)
+      await new Promise<void>((ready) => this.waiting.push(ready));
+    else this.active++;
+    try {
+      const payload = encode({
+        type: "query",
+        id: 0,
+        flags: 256,
+        questions: [{ name: domain, type: "A" }],
+      });
+      this.deadline ??= Date.now() + 15000;
+      for (const endpoint of options) {
+        const left = this.deadline - Date.now();
+        if (this.remaining-- <= 0 || left <= 0)
+          throw new AirportDnsError(budgetExceeded);
+        try {
+          const url = new URL(endpoint.url);
+          url.hash = "";
+          const response = await fetch(url, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/dns-message",
+              Accept: "application/dns-message",
+            },
+            body: new Uint8Array(payload),
+            redirect: "manual",
+            signal: AbortSignal.timeout(Math.min(3000, left)),
+          });
+          if (
+            !response.ok ||
+            response.headers
+              .get("content-type")
+              ?.split(";")[0]
+              ?.trim()
+              .toLowerCase() !== "application/dns-message"
+          ) {
+            await response.body?.cancel();
+            continue;
+          }
+          const age = response.headers.get("Age") ?? "0";
+          const result = publicAnswers(
+            await readDnsResponse(response),
+            domain,
+            /^\d+$/.test(age) ? Number(age) : Infinity,
+          );
+          if (result && Date.now() < this.deadline) {
+            return {
+              ...result,
+              domain,
+              endpointHash: endpoint.hash,
+              resolvedAt: new Date().toISOString(),
+            };
+          }
+        } catch {
+          // Never expose fetch/decode diagnostics, which may include credentials.
+        }
+      }
+      throw new AirportDnsError("专用 DNS 未返回可用的 IPv4 地址");
+    } finally {
+      const next = this.waiting.shift();
+      if (next) next();
+      else this.active--;
+    }
+  }
+}
+
+export async function resolveDnsTargets(
+  resolver: AirportDnsResolver,
+  targets: Map<string, string[]>,
+  preferred: string[] = [],
+  previous: ResolvedDnsRecord[] = [],
+  force = false,
+): Promise<ResolvedDnsRecord[]> {
+  const entries = [...targets];
+  const records: ResolvedDnsRecord[] = [];
+  for (let i = 0; i < entries.length; i += 2) {
+    const pair = await Promise.allSettled(
+      entries.slice(i, i + 2).map(([domain, endpoints]) =>
+        resolver.resolveA({
+          domain,
+          endpoints,
+          preferred,
+          previous: previous.find((e) => e.domain === domain),
+          force,
+        }),
+      ),
+    );
+    for (const result of pair) {
+      if (result.status === "rejected") throw result.reason;
+      records.push(result.value);
+    }
+  }
+  return records;
+}
+
+export async function resolveAirportDns(
+  resolver: AirportDnsResolver,
+  mode: DnsResolutionMode,
+  dns: unknown,
+  domains: string[],
+  previous: ResolvedDnsRecord[] = [],
+  force = false,
+): Promise<ResolvedDnsRecord[]> {
+  return resolveDnsTargets(
+    resolver,
+    airportDnsTargets(dns, domains, mode),
+    [],
+    previous,
+    force,
+  );
+}

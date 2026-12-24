@@ -874,6 +874,28 @@ async function referencedVersions(bucket: R2Bucket, slug: string) {
   return pins;
 }
 
+export function derivedVersionPrefix(slug: string, versionId: string): string {
+  if (!validateSlug(slug) || !validateVersionId(versionId))
+    throw new Error("版本或订阅标识无效");
+  return `vault/derived/v1/${slug}/${versionId}/`;
+}
+
+async function clearDerivedVersion(
+  bucket: R2Bucket,
+  slug: string,
+  versionId: string,
+) {
+  const prefix = derivedVersionPrefix(slug, versionId);
+  let cursor: string | undefined;
+  do {
+    const page = await bucket.list({ prefix, cursor });
+    await mapWithConcurrency(page.objects, 4, async ({ key }) => {
+      if (key.startsWith(prefix)) await bucket.delete(key);
+    });
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+}
+
 async function deleteUnreferencedVersion(
   bucket: R2Bucket,
   slug: string,
@@ -901,6 +923,10 @@ async function deleteUnreferencedVersion(
       deleted++;
     }
   }
+  // Derived files are disposable and do not count towards version artifacts.
+  await clearDerivedVersion(bucket, slug, versionId).catch(() =>
+    console.warn("derived:cleanup-failed", { slug }),
+  );
   return { deleted };
 }
 
@@ -1136,6 +1162,12 @@ async function readLegacyProviderMeta(
   }
 }
 
+type ReadDelivery = (
+  bucket: R2Bucket,
+  pointer: LatestVersionPointer,
+  meta: ProviderVersionMeta,
+) => Promise<ProviderListEntry["delivery"]>;
+
 /**
  * One list entry per provider with the fewest R2 round trips possible.
  *
@@ -1147,6 +1179,7 @@ async function readLegacyProviderMeta(
 async function readProviderListEntry(
   bucket: R2Bucket,
   slug: string,
+  readDelivery?: ReadDelivery,
 ): Promise<ProviderListEntry | null> {
   const [stored, settings] = await Promise.all([
     readStoredLatestPointer(bucket, slug),
@@ -1179,6 +1212,9 @@ async function readProviderListEntry(
   const meta = projectV1MetaToLegacy(resolved.meta);
   return {
     slug,
+    ...(readDelivery && {
+      delivery: await readDelivery(bucket, pointer, resolved.meta),
+    }),
     name: meta.providerName,
     latestVersion: {
       versionId: pointer.versionId,
@@ -1195,6 +1231,7 @@ async function readProviderListEntry(
 
 export async function getAllProviderMeta(
   bucket: R2Bucket,
+  readDelivery?: ReadDelivery,
 ): Promise<ProviderListEntry[]> {
   // The order document does not depend on the slug list, so both start together
   // instead of the order read waiting for every provider to finish.
@@ -1203,7 +1240,7 @@ export async function getAllProviderMeta(
     getProviderOrder(bucket),
   ]);
   const results = await Promise.all(
-    slugs.map((slug) => readProviderListEntry(bucket, slug)),
+    slugs.map((slug) => readProviderListEntry(bucket, slug, readDelivery)),
   );
   // A provider directory may remain because history/staging is intentionally
   // retained after removal. Only a current pointer makes it an active list item.
@@ -2349,6 +2386,22 @@ async function readVerifiedArtifact(
       "Artifact integrity mismatch",
     );
   return new Uint8Array(bytes);
+}
+
+/** Use only with metadata already pinned by the V1 resolver. */
+export async function readVerifiedRaw(
+  bucket: R2Bucket,
+  meta: ProviderVersionMeta,
+) {
+  const { providerSlug, versionId, artifacts } = meta;
+  if (
+    !validateSlug(providerSlug) ||
+    !validateVersionId(versionId) ||
+    artifacts.raw.key !== getVersionKeys(providerSlug, versionId).raw ||
+    artifacts.raw.sha256 !== meta.sourceSha256
+  )
+    throw createError("STORED_VERSION_CORRUPTED", "Raw identity mismatch");
+  return readVerifiedArtifact(bucket, artifacts.raw);
 }
 
 // Verify the exact bytes returned to callers, including the pinned metadata.

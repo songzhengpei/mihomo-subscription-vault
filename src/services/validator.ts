@@ -31,13 +31,15 @@ export interface ParsedProviderResult {
 
 export function parseAndValidateProvider(
   content: string,
+  allowProviderOnly = false,
 ): ParsedProviderResult {
-  return parseProviderCandidate(content, 0);
+  return parseProviderCandidate(content, 0, allowProviderOnly);
 }
 
 function parseProviderCandidate(
   content: string,
   decodeDepth: number,
+  allowProviderOnly = false,
 ): ParsedProviderResult {
   if (!content || content.trim().length === 0) {
     return { valid: false, error: "内容为空" };
@@ -80,7 +82,21 @@ function parseProviderCandidate(
   // Full Clash/Mihomo config detection — must check BEFORE generic proxies.
   // A full config has proxies AND at least one of: proxy-groups, rules, dns, etc.
   const hasProxies = Array.isArray(doc?.proxies);
+  const providerOnly = allowProviderOnly && !!doc?.["proxy-providers"];
+  if (
+    providerOnly &&
+    (doc.proxies === undefined ||
+      (Array.isArray(doc.proxies) && !doc.proxies.length))
+  ) {
+    return {
+      valid: true,
+      proxies: [],
+      fullConfig: doc,
+      sourceType: "full-config",
+    };
+  }
   const hasFullConfigKeys =
+    providerOnly ||
     doc?.["proxy-groups"] !== undefined ||
     doc?.rules !== undefined ||
     doc?.dns !== undefined ||
@@ -142,7 +158,11 @@ function parseProviderCandidate(
   if (decodeDepth < 3) {
     const decoded = decodeSubscriptionLayer(trimmed);
     if (decoded && decoded.trim() !== trimmed) {
-      return parseProviderCandidate(decoded, decodeDepth + 1);
+      return parseProviderCandidate(
+        decoded,
+        decodeDepth + 1,
+        allowProviderOnly,
+      );
     }
   }
 

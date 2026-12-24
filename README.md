@@ -2,7 +2,7 @@
 
 **上游订阅换了地址，手机、电脑和路由器上的链接都不用改。**
 
-统一订阅中心是部署在你自己 Cloudflare 账号里的 Clash / Mihomo 订阅管理工具。导入订阅后，把生成的固定链接填到各台设备。以后只需在后台换一次上游地址，点「保存并更新」，设备下次刷新就能读到新版本。上游暂时不可用时，仍能下载上一次成功发布的配置。
+统一订阅中心部署在你自己的 Cloudflare 账号里。添加一次订阅，就可以给 Clash / Mihomo 和 Shadowrocket 分别生成固定链接。以后只需在后台换一次上游地址，点「保存并更新」，设备下次刷新就能读到新版本。上游抓取失败时，仍能下载上一次成功发布的配置。
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/songzhengpei/mihomo-subscription-vault)
 
@@ -19,14 +19,15 @@
 
 | 你想做的事 | 在统一订阅中心怎么做 |
 | --- | --- |
-| 手机、电脑和路由器共用一份配置 | 导入同一条固定链接，在后台集中更新 |
+| 手机、电脑和路由器共用一份订阅 | 给各设备选择对应的固定链接，在后台集中更新 |
+| 在 iPhone 上用小火箭 | 点「复制链接 → Shadowrocket 扫码导入」，用小火箭扫描本地生成的二维码 |
 | 已经写好了分流规则，只想替换节点 | 复制 Provider 节点链接，接入现有 Mihomo 配置 |
 | 官网需要登录后才能下载 | 上传原始文件，以后用「上传更新」替换内容 |
 | 新配置有问题 | 打开「历史版本」，下载旧配置或回滚 |
 | 在 SlClash 和云端之间迁移订阅 | 使用本地 ZIP 或 WebDAV 交换订阅 |
 | 在多台设备上取用大模型 API 密钥 | 在「API 密钥」页单独保存和复制密钥 |
 
-**更新和刷新是两件事。** 在后台点「更新」会从上游获取新内容。客户端定时刷新只读取已经发布的版本。
+**客户端刷新只读取已发布的内容。** 要获取新节点，在后台点「更新」或「上传更新」。只想重新解析节点的入口 IP 时，点该行的「… → 刷新解析 IP」，无需重新下载上游。完成后在客户端刷新订阅。
 
 ## 先在本地试用
 
@@ -45,16 +46,19 @@ node scripts/preview-ui.mjs --html-only
 2. [点击部署到 Cloudflare](https://deploy.workers.cloudflare.com/?url=https://github.com/songzhengpei/mihomo-subscription-vault)，选择自己的账号，按提示授权代码仓库，配置 R2、浏览器绑定和 `INSTANCE_SECRET`。
 3. 打开部署得到的地址，在 `/setup` 输入同一个主密钥，创建管理员。保存仅显示一次的管理员 API Token 和下载 Token。
 4. 登录 `/admin`，点「添加订阅」。例如名称填「家庭网络」，固定标识填 `home`，粘贴自己的订阅地址，点「测试并添加」。
-5. 看到节点数后，点「复制链接」，按下表选择，粘贴到客户端并刷新。
+5. 看到节点数后，点「复制链接」，按下表选择。示例中的 `home` 是固定标识，`<token>` 是下载 Token 的占位符。
 
-| 「复制链接」菜单 | 什么时候选 |
-| --- | --- |
-| Clash | 希望客户端直接导入完整配置 |
-| Provider 节点链接 | 已有主配置，只需要节点。参见 [Mihomo 示例](docs/usage.md#mihomo-配置示例) |
-| Shadowrocket · 小火箭 | 在 iPhone 上试用节点订阅。[兼容范围与验证方法](docs/shadowrocket.md) |
-| 下载完整配置 | 希望保存一份当前版本的 YAML 文件 |
+| 「复制链接」菜单 | 固定路径 | 用途 |
+| --- | --- | --- |
+| Clash | `/config/home/<token>` | 导入完整的 Clash / Mihomo YAML 配置 |
+| Provider 节点链接 | `/provider/home/<token>` | 在已有配置中引用节点。参见 [Mihomo 示例](docs/usage.md#mihomo-配置示例) |
+| Shadowrocket · 小火箭 | `/sr/sub/home/<token>` | 在小火箭中添加 Subscribe 订阅。参见[扫码步骤与协议支持](docs/shadowrocket.md) |
 
-> **请保管好固定链接和主密钥。** 链接里含下载凭据，拿到链接的人可以读取对应内容。丢失主密钥会导致加密的实例配置无法解密。订阅 ZIP 不含大模型 API 密钥，迁移整个实例请看[整桶备份与恢复](docs/vault-recovery.md)。
+同一台手机上可直接复制小火箭链接。在另一台设备上打开「Shadowrocket 扫码导入」可显示 `sub://` 二维码，浏览器本地生成，无需第三方转码。只想保存 YAML 文件时选「下载完整配置」。
+
+用 `main` 汇总多个机场时，子订阅更新后会自动重建实时分发内容，保留原来的主配置版本。依赖专用 DNS 的 `imm` 节点由 Worker 解析入口 IP，并为 TLS 连接保留握手域名。详见[聚合与解析](docs/usage.md#main-聚合与实时分发)。
+
+> **请保管好固定链接、二维码和主密钥。** 链接和二维码都含下载凭据，请勿公开截图。丢失主密钥会导致加密的实例配置无法解密。订阅 ZIP 不含大模型 API 密钥，迁移整个实例请看[整桶备份与恢复](docs/vault-recovery.md)。
 
 ## 按需深入
 

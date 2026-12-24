@@ -142,13 +142,27 @@ describe("admin unified import UI", () => {
     page.renderProviders([refreshed]);
     expect(render).toHaveBeenCalledOnce();
     expect(page.current()[0]).toBe(refreshed);
+    const delivery = {
+      status: "ready",
+      providerNodeCount: 43,
+      exportedCount: 40,
+      skippedCount: 3,
+      updatedAt: "2026-12-02T00:00:00Z",
+    };
+    page.renderProviders([{ ...refreshed, delivery }]);
+    page.renderProviders([{ ...refreshed, delivery: { ...delivery } }]);
+    expect(render).toHaveBeenCalledTimes(2);
+    page.renderProviders([
+      { ...refreshed, delivery: { ...delivery, status: "failed" } },
+    ]);
+    expect(render).toHaveBeenCalledTimes(3);
 
     page.renderProviders([{ ...refreshed, sourceUrl: "" }]);
     page.renderProviders([{ ...refreshed, sourceUrl: "", nodeCount: 43 }]);
     page.renderProviders([refreshed, { ...provider, slug: "secondary" }]);
     page.renderProviders([...page.current()].reverse());
     page.renderProviders([]);
-    expect(render).toHaveBeenCalledTimes(6);
+    expect(render).toHaveBeenCalledTimes(8);
   });
 
   it("uses username and password with a short server-side session", () => {
@@ -210,10 +224,9 @@ describe("admin unified import UI", () => {
     expect(html).not.toContain("完整配置 · 适用于 Mihomo");
     expect(html).toContain("Shadowrocket · 小火箭");
     expect(html).not.toContain("节点订阅试用 · 不含规则、DNS 和 hosts");
-    expect(html).toContain("kind === 'provider' || kind === 'shadowrocket'");
-    expect(html).toContain(
-      "nodesOnly ? res.data?.providerUrl : res.data?.configUrl",
-    );
+    expect(html).toContain("res.data?.shadowrocketUrl");
+    expect(html).toContain("res.data?.providerUrl");
+    expect(html).toContain("res.data?.configUrl");
     expect(html).toContain("<span>订阅链接</span>");
     expect(html).not.toContain("<span>Clash / 小火箭</span>");
     expect(html).toContain("['provider', 'copy', 'Provider 节点链接']");
@@ -233,7 +246,7 @@ describe("admin unified import UI", () => {
     expect(html).toContain('class="register"');
   });
 
-  it("groups links and downloads together and limits more to history and removal", () => {
+  it("groups QR import with links, and DNS refresh with history and removal", () => {
     const html = getAdminHtml();
     for (const key of ["copy", "update", "edit", "more"])
       expect(html).toContain('data-sub="' + key + '"');
@@ -262,17 +275,30 @@ describe("admin unified import UI", () => {
     expect(menu(true, new Set(), "main")).toEqual([
       "copy",
       "shadowrocket",
+      "shadowrocket-qr",
       "provider",
       "download",
     ]);
-    expect(menu(false, new Set(), "main")).toEqual(["history", "delete"]);
-    expect(menu(false, new Set(["main"]), "main")).toEqual(["history"]);
+    expect(menu(false, new Set(), "main")).toEqual([
+      "history",
+      "refresh-dns",
+      "delete",
+    ]);
+    expect(menu(false, new Set(["main"]), "main")).toEqual([
+      "history",
+      "refresh-dns",
+    ]);
     const menuItems = workspaceScript.slice(
       workspaceScript.indexOf("subMenu.innerHTML = options"),
       workspaceScript.indexOf("subMenu.classList.toggle"),
     );
     expect(menuItems).not.toContain("<small>");
     expect(menuItems).toContain("key === 'delete' ? '<hr>' : ''");
+    expect(menuItems).toContain(
+      "key === 'refresh-dns' && pending.has(slug) ? 'disabled '",
+    );
+    expect(html).toContain("Shadowrocket 扫码导入");
+    expect(html).toContain("刷新解析 IP");
     expect(html).toContain("下载完整配置");
     expect(html).toContain("手动复制链接");
     expect(html).not.toContain("上移一位");
@@ -288,9 +314,11 @@ describe("admin unified import UI", () => {
     );
     const configUrl = "https://example.invalid/config/main/demo";
     const providerUrl = "https://example.invalid/provider/main/demo";
-    const api = vi
-      .fn()
-      .mockResolvedValue({ ok: true, data: { configUrl, providerUrl } });
+    const shadowrocketUrl = "https://example.invalid/sr/sub/main/demo";
+    const api = vi.fn().mockResolvedValue({
+      ok: true,
+      data: { configUrl, providerUrl, shadowrocketUrl },
+    });
     const writeText = vi.fn().mockResolvedValue(undefined);
     const fetch = vi.fn().mockResolvedValue(new Response("proxies: []"));
     const anchor = { click: vi.fn(), download: "", href: "" };
@@ -321,7 +349,7 @@ describe("admin unified import UI", () => {
     expect(writeText.mock.calls).toEqual([
       [configUrl],
       [providerUrl],
-      [providerUrl],
+      [shadowrocketUrl],
     ]);
     expect(fetch).toHaveBeenCalledWith(
       configUrl,
@@ -331,6 +359,66 @@ describe("admin unified import UI", () => {
     expect(anchor.click).toHaveBeenCalledOnce();
   });
 
+  it("starts the Shadowrocket ClipboardItem write while the links request is pending", async () => {
+    const block = workspaceScript.slice(
+      workspaceScript.indexOf("async function exportLink"),
+      workspaceScript.indexOf("function setRowBusy"),
+    );
+    const link = "https://example.invalid/sr/sub/main/demo";
+    const write = vi.fn();
+    class ClipboardItem {
+      constructor(public data: Record<string, Promise<Blob>>) {}
+    }
+    let respond!: (value: unknown) => void;
+    const pending = new Promise((resolve) => (respond = resolve));
+    const send = new Function(
+      "api",
+      "navigator",
+      "ClipboardItem",
+      "showToast",
+      "const loggedIn=true,sessionGeneration=0;" + block + "return exportLink;",
+    )(() => pending, { clipboard: { write } }, ClipboardItem, vi.fn());
+    const result = send("main", "shadowrocket");
+    expect(write).toHaveBeenCalledOnce();
+    respond({ ok: true, data: { shadowrocketUrl: link } });
+    await result;
+    const body = await write.mock.calls[0]![0][0].data["text/plain"];
+    expect(await body.text()).toBe(link);
+  });
+
+  it.each([true, false])(
+    "serializes DNS refresh per row and reconciles even when ok=%s",
+    async (ok) => {
+      const block = workspaceScript.slice(
+        workspaceScript.indexOf("async function refreshDns"),
+        workspaceScript.indexOf("async function exportLink"),
+      );
+      const api = vi.fn().mockResolvedValue({ ok });
+      const busy = vi.fn(),
+        toast = vi.fn(),
+        load = vi.fn();
+      const refresh = new Function(
+        "api",
+        "setRowBusy",
+        "showToast",
+        "loadProviders",
+        "const loggedIn=true,sessionGeneration=0,pending=new Set();" +
+          block +
+          "return refreshDns;",
+      )(api, busy, toast, load);
+      await Promise.all([refresh("imm"), refresh("imm")]);
+      expect(api).toHaveBeenCalledExactlyOnceWith(
+        "/api/providers/imm/refresh-dns",
+        { method: "POST" },
+      );
+      expect(busy.mock.calls).toEqual([
+        ["imm", true],
+        ["imm", false],
+      ]);
+      expect(load).toHaveBeenCalledExactlyOnceWith({ silent: true });
+      expect(toast.mock.calls[0]![0]).toContain(ok ? "已刷新" : "失败");
+    },
+  );
   it("performs routine updates and logout without a confirmation", () => {
     const html = getAdminHtml();
     expect(html).toContain('onclick="doLogout()"');
@@ -364,6 +452,7 @@ describe("admin unified import UI", () => {
       ["llm-modal", "llm-name"],
       ["llm-view-modal", "llm-view-secret"],
       ["manual-copy", "copy-text"],
+      ["shadowrocket-qr", "qr-image"],
       ["find-modal", "find-value"],
       ["backup-picker-modal", "backup-picker-list"],
       ["meta-modal", "meta-content"],

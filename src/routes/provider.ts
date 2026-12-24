@@ -2,6 +2,15 @@ import type { Env } from "../types.ts";
 import { verifyDownloadAuth } from "../security/auth.ts";
 import * as storage from "../services/storage.ts";
 import {
+  isBaseCurrent,
+  readMainProviderManifest,
+  readProviderBody,
+  readVerifiedProvider,
+  verifyDependenciesCurrent,
+} from "../services/derived-storage.ts";
+import { shadowrocketInput } from "../services/shadowrocket-renderer.ts";
+import { extractMainProjection } from "../services/provider-projection.ts";
+import {
   PROVIDER_HOSTS_GENERATOR_VERSION,
   rewriteProviderHosts,
   rewritesProviderHosts,
@@ -22,6 +31,69 @@ function errorJson(message: string, status = 403): Response {
   );
 }
 
+async function liveMain(
+  request: Request,
+  env: Env,
+): Promise<Response | undefined> {
+  const bucket = env.SUBSCRIPTION_BUCKET;
+  const unavailable = () => errorJson("实时分发尚未就绪", 503);
+  try {
+    const { pointer, meta } = await storage.resolveProviderBundleMetadata(
+      bucket,
+      "main",
+    );
+    const manifest = await readMainProviderManifest(
+      bucket,
+      await shadowrocketInput(pointer),
+    );
+    const head = request.method === "HEAD";
+    let body: Uint8Array | null;
+    if (!manifest) {
+      // Pre-migration standalone subscriptions have no mutable dependencies.
+      if (meta.internalDependencies?.length) return unavailable();
+      const raw = new TextDecoder().decode(
+        await storage.readVerifiedRaw(bucket, meta),
+      );
+      if (extractMainProjection(raw, env).dependencies.length)
+        return unavailable();
+      body = await readVerifiedProvider(bucket, meta);
+    } else {
+      if (!manifest.provider) return unavailable();
+      body = await readProviderBody(bucket, manifest, head);
+      if (
+        !(await verifyDependenciesCurrent(bucket, manifest.dependencies, meta))
+      )
+        return unavailable();
+    }
+    if (!(await isBaseCurrent(bucket, pointer))) return unavailable();
+    const digest = manifest?.provider ?? meta.artifacts.provider;
+    const etag = '"' + digest.sha256 + '"';
+    const headers = new Headers({
+      "Content-Type": "text/yaml; charset=utf-8",
+      "Cache-Control": "no-store",
+      ETag: etag,
+      "Content-Length": String(digest.contentLength),
+    });
+    const { subscriptionUserinfo, profileUpdateInterval, profileWebPageUrl } =
+      meta.distribution;
+    if (subscriptionUserinfo)
+      headers.set("subscription-userinfo", subscriptionUserinfo);
+    if (profileUpdateInterval)
+      headers.set("profile-update-interval", profileUpdateInterval);
+    if (profileWebPageUrl)
+      headers.set("profile-web-page-url", profileWebPageUrl);
+    if (request.headers.get("If-None-Match") === etag)
+      return new Response(null, { status: 304, headers });
+    return new Response(head ? null : body, { headers });
+  } catch (e) {
+    if (e instanceof storage.PublicProviderError) {
+      if (e.code === "CONFIG_NOT_FOUND") return errorJson("订阅不存在", 404);
+      if (e.code === "CONFIG_NOT_AVAILABLE") return;
+    }
+    return errorJson("实时分发完整性校验失败", 500);
+  }
+}
+
 export async function handleProvider(
   request: Request,
   env: Env,
@@ -32,6 +104,10 @@ export async function handleProvider(
   }
 
   const bucket = env.SUBSCRIPTION_BUCKET;
+  if (slug === "main") {
+    const response = await liveMain(request, env);
+    if (response) return response;
+  }
   const mappedProvider = rewritesProviderHosts(slug);
   const latest = await storage.getLatest(bucket, slug, {
     includeGeneratorVersion: mappedProvider,

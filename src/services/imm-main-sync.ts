@@ -1,10 +1,15 @@
-import { Buffer } from "node:buffer";
-import { isIP } from "node:net";
-import { decode, encode } from "dns-packet";
+import {
+  AirportDnsError,
+  type AirportDnsResolver,
+  WorkerDnsResolver,
+  airportDnsTargets,
+  dohServers,
+  hostname,
+  resolveDnsTargets,
+} from "./airport-dns.ts";
 import { isAlias, isMap, isScalar, isSeq, parseDocument, Scalar } from "yaml";
 import type { YAMLMap, YAMLSeq } from "yaml";
 import type { Env, ProxyNode } from "../types.ts";
-import { isReservedAddress, validateUrl } from "../security/ssrf.ts";
 import { verifyDownloadAuth } from "../security/auth.ts";
 import { validateMainConfigYaml } from "./main-config-storage.ts";
 import {
@@ -34,60 +39,6 @@ function record(input: unknown): Record<string, unknown> {
     : {};
 }
 
-function hostname(input: unknown): string | undefined {
-  if (typeof input !== "string") return;
-  const host = input.toLowerCase().replace(/\.$/, "");
-  if (
-    host.length <= 253 &&
-    /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(
-      host,
-    ) &&
-    !isIP(host)
-  ) {
-    return host;
-  }
-}
-
-function dohServers(input: unknown): string[] {
-  const values = Array.isArray(input) ? input : [input];
-  const endpoints = new Set<string>();
-  for (const value of values) {
-    if (
-      typeof value !== "string" ||
-      !value.startsWith("https://") ||
-      !validateUrl(value).valid
-    )
-      continue;
-    const url = new URL(value);
-    if (url.username || url.password || (url.port && Number(url.port) < 1024))
-      continue;
-    if (isReservedAddress(url.hostname.replace(/\.$/, ""))) continue;
-    if (!hostname(url.hostname) && !isIP(url.hostname.replace(/^\[|\]$/g, "")))
-      continue;
-    if (url.hash && url.hash !== "#DIRECT") continue;
-    url.hash = "#DIRECT";
-    endpoints.add(url.href);
-  }
-  return [...endpoints];
-}
-
-function dnsPolicyValue(policy: unknown, host: string): unknown {
-  return Object.entries(record(policy))
-    .filter(([selector]) => {
-      if (hostname(selector) === host) return true;
-      const suffix = hostname(selector.replace(/^(?:\+|\*)\./, ""));
-      if (!suffix || !/^(?:\+|\*)\./.test(selector)) return false;
-      return (
-        host.endsWith(`.${suffix}`) ||
-        (selector.startsWith("+.") && host === suffix)
-      );
-    })
-    .sort(
-      ([a], [b]) =>
-        Number(b === host) - Number(a === host) || b.length - a.length,
-    )[0]?.[1];
-}
-
 function normalizedImm(raw: Record<string, unknown>, proxies: ProxyNode[]) {
   const dns = record(raw.dns);
   const defaultDoh = dohServers(dns.nameserver);
@@ -97,28 +48,14 @@ function normalizedImm(raw: Record<string, unknown>, proxies: ProxyNode[]) {
   if (rewritten.unresolved.size || source.unresolved.size) {
     throw new ImmSyncError("上游的节点域名映射无效或存在循环");
   }
-  const targets = new Map<string, string[]>();
-  const policy = new Map<string, string[]>();
-  for (const proxy of rewritten.proxies) {
-    const target = hostname(proxy.server);
-    if (!target) {
-      if (
-        typeof proxy.server === "string" &&
-        isIP(proxy.server.replace(/^\[|\]$/g, ""))
-      )
-        continue;
-      throw new ImmSyncError("上游节点包含无法识别的服务器地址");
-    }
-    const overrides =
-      dnsPolicyValue(dns["proxy-server-nameserver-policy"], target) ??
-      dnsPolicyValue(dns["nameserver-policy"], target);
-    const endpoints =
-      overrides === undefined ? defaultDoh : dohServers(overrides);
-    if (!endpoints.length)
-      throw new ImmSyncError("上游缺少可用于节点解析的专用 HTTPS DNS");
-    policy.set(target, endpoints);
-    targets.set(target, endpoints);
-  }
+  const targets = airportDnsTargets(
+    dns,
+    rewritten.proxies.map((node) =>
+      typeof node.server === "string" ? node.server : "",
+    ),
+    "required",
+  );
+  const policy = new Map(targets);
   for (const [original, target] of [...source.aliases, ...rewritten.aliases]) {
     const endpoints = targets.get(target);
     if (endpoints) policy.set(original, endpoints);
@@ -141,57 +78,6 @@ function normalizedImm(raw: Record<string, unknown>, proxies: ProxyNode[]) {
     }
   }
   return { normalized: rewritten.proxies, targets, policy, filter, defaultDoh };
-}
-
-async function readDnsResponse(response: Response) {
-  const reader = response.body?.getReader();
-  if (!reader) throw new ImmSyncError("专用 DNS 响应为空");
-  const bytes = Buffer.alloc(65535);
-  let length = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) return decode(bytes.subarray(0, length));
-      if (value.length > bytes.length - length) {
-        await reader.cancel();
-        throw new ImmSyncError("专用 DNS 响应超过长度上限");
-      }
-      bytes.set(value, length);
-      length += value.length;
-    }
-  } finally {
-    reader.releaseLock();
-  }
-}
-
-function hasPublicAnswer(answer: ReturnType<typeof decode>, host: string) {
-  const question = answer.questions?.[0];
-  // Check the response code and truncated flag along with the original question.
-  if (
-    answer.id !== 0 ||
-    answer.type !== "response" ||
-    ((answer.flags ?? 0) & 0x20f) !== 0 ||
-    question?.type !== "A" ||
-    hostname(question.name) !== host
-  )
-    return false;
-  const records = answer.answers ?? [];
-  let name: string | undefined = host;
-  for (let hop = 0; name && hop < 16; hop++) {
-    const matches = records.filter((record) => hostname(record.name) === name);
-    if (
-      matches.some(
-        (record) =>
-          record.type === "A" &&
-          isIP(record.data) === 4 &&
-          !isReservedAddress(record.data),
-      )
-    )
-      return true;
-    const cname = matches.find((record) => record.type === "CNAME");
-    name = cname?.type === "CNAME" ? hostname(cname.data) : undefined;
-  }
-  return false;
 }
 
 // One bounded, optional receipt per bucket. No URLs, tokens or node names.
@@ -221,92 +107,6 @@ async function readReceipt(bucket: R2Bucket): Promise<DnsReceipt | undefined> {
   } catch {
     /* Optional optimization. Verify live on a cache miss. */
   }
-}
-
-async function verifyDns(targets: Map<string, string[]>, preferred: string[]) {
-  if (targets.size > 24)
-    throw new ImmSyncError("待验证的 imm DNS 请求过多，主配置未发布");
-  let remaining = 24;
-  const successes = new Set<string>();
-  const entries = [...targets];
-  const names = new Map<string, string>();
-  // Hash only a bounded number of endpoints. Hints only reorder the current allowlist.
-  const candidates = [
-    ...new Set(entries.flatMap(([, list]) => list.slice(0, 24))),
-  ].slice(0, 24);
-  await Promise.all(
-    candidates.map(async (endpoint) => {
-      names.set(endpoint, await sha256Hex(endpoint));
-    }),
-  );
-  async function resolveOne([host, endpoints]: [string, string[]]) {
-    const order = endpoints
-      .slice(0, 24)
-      .sort(
-        (a, b) =>
-          Number(preferred.includes(names.get(b) ?? "")) -
-          Number(preferred.includes(names.get(a) ?? "")),
-      );
-    const payload = encode({
-      type: "query",
-      id: 0,
-      flags: 256,
-      questions: [{ name: host, type: "A" }],
-    });
-    let resolved = false;
-    for (const endpoint of order) {
-      if (remaining-- <= 0)
-        throw new ImmSyncError("待验证的 imm DNS 请求过多，主配置未发布");
-      try {
-        const url = new URL(endpoint);
-        url.hash = "";
-        const response = await fetch(url, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/dns-message",
-            Accept: "application/dns-message",
-          },
-          body: new Uint8Array(payload),
-          // Older Workers compatibility dates reject "error" before sending.
-          // A manual 3xx fails the response.ok check without forwarding the query.
-          redirect: "manual",
-          signal: AbortSignal.timeout(3000),
-        });
-        if (
-          !response.ok ||
-          !response.headers
-            .get("content-type")
-            ?.toLowerCase()
-            .startsWith("application/dns-message")
-        ) {
-          await response.body?.cancel();
-          continue;
-        }
-        resolved = hasPublicAnswer(await readDnsResponse(response), host);
-        if (resolved) {
-          const hint = names.get(endpoint);
-          if (hint) successes.add(hint);
-          break;
-        }
-      } catch {
-        // A different endpoint advertised by the same subscription may still work.
-      }
-    }
-    if (!resolved)
-      throw new ImmSyncError(
-        "imm 专用 DNS 未返回可用的 IPv4 地址，主配置未发布",
-      );
-  }
-
-  // Limit simultaneous lookups and drain both before reporting a failure.
-  for (let i = 0; i < entries.length; i += 2) {
-    const results = await Promise.allSettled(
-      entries.slice(i, i + 2).map(resolveOne),
-    );
-    for (const result of results)
-      if (result.status === "rejected") throw result.reason;
-  }
-  return [...successes];
 }
 
 async function currentProfile(bucket: R2Bucket, slug: string) {
@@ -372,6 +172,12 @@ export async function readManagedMainProfile(
 ) {
   const object = await bucket.get(managedProfileKey(baseVersion));
   if (!object) return;
+  // An old managed URL embeds an immutable Imm snapshot. Once its source
+  // pointer is removed, fall back to the original profile's provider link.
+  if (!(await getLatest(bucket, "imm"))) {
+    await object.body?.cancel?.();
+    return;
+  }
   const bytes = await object.arrayBuffer();
   return {
     bytes,
@@ -404,6 +210,7 @@ export async function syncImmMainConfig(
     proxies: ProxyNode[];
   },
   requestId?: string,
+  resolver: AirportDnsResolver = new WorkerDnsResolver({ maxRequests: 24 }),
 ): Promise<ImmMainSyncResult | undefined> {
   try {
     const bucket = env.SUBSCRIPTION_BUCKET;
@@ -522,7 +329,8 @@ export async function syncImmMainConfig(
     const reuse = receipt?.digest === fingerprint && age >= 0 && age < reuseMs;
     const started = Date.now();
     if (!reuse) {
-      const preferred = await verifyDns(
+      const records = await resolveDnsTargets(
+        resolver,
         imm.targets,
         age >= 0 && age < 86400000 ? (receipt?.preferred ?? []) : [],
       ).catch((error) => {
@@ -539,7 +347,7 @@ export async function syncImmMainConfig(
           JSON.stringify({
             digest: fingerprint,
             checked: Date.now(),
-            preferred,
+            preferred: [...new Set(records.map((r) => r.endpointHash))],
           }),
         )
         .catch(() => console.warn("imm-dns:receipt-write-failed"));
@@ -558,7 +366,6 @@ export async function syncImmMainConfig(
       if (!written && (await (await bucket.get(key))?.text()) !== providerYaml)
         throw new ImmSyncError("imm 节点快照保存失败");
     }
-    if (unchanged) return { status: "unchanged" };
     const [latestImm, latestMain] = await Promise.all([
       getLatest(bucket, "imm"),
       getLatest(bucket, "main"),
@@ -569,6 +376,7 @@ export async function syncImmMainConfig(
     ) {
       throw new ImmSyncError("订阅在同步期间已更新，请重试");
     }
+    if (unchanged) return { status: "unchanged" };
     const published = await bucket.put(profileKey, yaml, {
       onlyIf: previous
         ? { etagMatches: previous.etag }
@@ -579,6 +387,8 @@ export async function syncImmMainConfig(
       throw new ImmSyncError("主配置在同步期间被修改，请再点一次更新");
     return { status: "updated" };
   } catch (error) {
+    if (error instanceof AirportDnsError)
+      return { status: "failed", message: error.message + "，主配置未发布" };
     if (error instanceof ImmSyncError)
       return { status: "failed", message: error.message };
     return { status: "failed", message: "imm 主配置同步失败，请重试" };

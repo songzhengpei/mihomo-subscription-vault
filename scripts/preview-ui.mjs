@@ -118,6 +118,21 @@ function installPreview(zip, startOnLogin, appName) {
   providers[2].fetchMode = "direct";
   providers[3].fetchMode = "browser";
   providers[4].sourceUrl = "";
+  function delivery(p) {
+    const providerNodeCount = p.nodeCount + (p.slug === "main" ? 6 : 0);
+    const skippedCount = p.slug === "main" ? 3 : 0;
+    return {
+      status: "ready",
+      providerNodeCount,
+      exportedCount: providerNodeCount - skippedCount,
+      skippedCount,
+      skippedReasons: skippedCount
+        ? { unsupported_transport: 2, unsupported_tuic_v4: 1 }
+        : {},
+      updatedAt: new Date().toISOString(),
+    };
+  }
+  for (const provider of providers) provider.delivery = delivery(provider);
   let keys = [
     {
       slug: "deepseek",
@@ -471,6 +486,7 @@ function installPreview(zip, startOnLogin, appName) {
             fetchMode: data.fetchMode || "auto",
           });
         const result = publish(p);
+        p.delivery = delivery(p);
         return logUpdate(slug, started, {
           ...result,
           nodeCount: p.nodeCount,
@@ -498,9 +514,18 @@ function installPreview(zip, startOnLogin, appName) {
       if (!p) return fail("找不到订阅", 404);
       if (action === "links")
         return ok({
+          shadowrocketUrl: demoOrigin + "/sr/sub/" + slug + "/demo",
           providerUrl: demoOrigin + "/provider/" + slug + "/demo",
           configUrl: demoOrigin + "/config/" + slug + "/demo",
         });
+      if (action === "refresh-dns" && method === "POST") {
+        await new Promise((resolve) => setTimeout(resolve, 700));
+        if (!signedIn) return fail("请重新登录", 401);
+        p.delivery = delivery(p);
+        const main = providers.find((item) => item.slug === "main");
+        if (main && p !== main) main.delivery = delivery(main);
+        return ok(p.delivery);
+      }
       if (!action && method === "DELETE") {
         providers = providers.filter((item) => item !== p);
         return ok({ slug });

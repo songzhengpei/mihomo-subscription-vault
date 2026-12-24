@@ -498,6 +498,15 @@ tr[draggable='true']:hover .grip {
 .register .node-cell {
   font-size: 15px;
 }
+.register .delivery {
+  display: block;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: var(--sub);
+  font-size: 12px;
+  line-height: 1.5;
+  font-weight: 400;
+}
 .time-cell span {
   margin-left: 6px;
 }
@@ -1011,6 +1020,39 @@ dialog {
 }
 .modal:focus { outline: none; }
 .modal-sm { width: min(100%, 440px); }
+#shadowrocket-qr .sheet-body {
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+#qr-name {
+  display: block;
+  font-size: 16px;
+}
+#qr-image {
+  margin: 14px auto;
+  width: min(100%, 320px);
+}
+#qr-image svg {
+  display: block;
+  margin: auto;
+  max-width: 100%;
+  aspect-ratio: 1;
+  background: white;
+  color-scheme: light;
+  forced-color-adjust: none;
+  border-radius: 8px;
+}
+#qr-summary {
+  white-space: pre-line;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.qr-note {
+  margin-top: 8px;
+  font-size: 13px;
+  color: var(--sub);
+}
+#qr-manual { margin-top: 12px; }
 dialog {
   width: min(440px, calc(100% - 36px));
   overflow: clip;

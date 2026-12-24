@@ -1,5 +1,6 @@
 import { appName } from "./identity.ts";
 import { pages } from "./workspace.ts";
+import { qrScript } from "./qr.ts";
 
 export const workspaceScript =
   "const appName = " +
@@ -7,6 +8,7 @@ export const workspaceScript =
   ";const pages = " +
   JSON.stringify(pages) +
   ";" +
+  qrScript +
   String.raw`
 const byId = (id) => document.getElementById(id);
 const icon = (name, size = 18) =>
@@ -151,6 +153,7 @@ function dismissModal(panel = document.querySelector('.modal-overlay.show')) {
   if (panel.id === 'add-subscription-section') return closeAdd();
   if (panel.id === 'backup-picker-modal') return closeBackupPicker();
   if (panel.id === 'manual-copy') byId('copy-text').value = '';
+  if (panel.id === 'shadowrocket-qr') clearShadowrocketQr();
   if (panel.id === 'find-modal') {
     byId('find-value').value = '';
     byId('find-results').replaceChildren();
@@ -280,6 +283,7 @@ function renderProviders(providers) {
     providers.length === cachedProviders.length && providers.every((p, i) => {
       const old = cachedProviders[i];
       return p.slug === old.slug && p.name === old.name && p.nodeCount === old.nodeCount &&
+        JSON.stringify(p.delivery) === JSON.stringify(old.delivery) &&
         !!p.sourceUrl === !!old.sourceUrl && p.latestVersion?.updatedAt === old.latestVersion?.updatedAt;
     });
   cachedProviders = providers;
@@ -330,6 +334,15 @@ function updateLabel(provider, busy) {
   if (busy) return '更新中';
   return provider?.sourceUrl ? '更新' : '上传更新';
 }
+function deliveryLabel(d) {
+  if (!d) return '';
+  const state = { ready: '就绪', empty: '无可导出节点', failed: '分发失败', pending: '待构建' }[d.status];
+  const stamp = d.updatedAt ? new Date(d.updatedAt).toLocaleString() : '';
+  const detail = d.providerNodeCount == null ? '' : '实时 ' + d.providerNodeCount +
+    ' · SR ' + d.exportedCount + ' · 跳过 ' + d.skippedCount;
+  return '<small class="delivery" title="' + esc(stamp) + '">' + esc(state) +
+    (detail ? '<br>' + esc(detail) : '') + '</small>';
+}
 function renderSubscriptionRows() {
   closeMenu();
   cancelProviderDrag();
@@ -365,7 +378,7 @@ function renderSubscriptionRows() {
         '</td>' +
         '<td class="node-cell">' +
         esc(p.nodeCount ?? '—') +
-        '<span class="brief"> 节点</span></td>' +
+        '<span class="brief"> 节点</span>' + deliveryLabel(p.delivery) + '</td>' +
         '<td class="time-cell"><time title="' +
         esc(updated ? new Date(updated).toLocaleString() : '尚未更新') +
         '">' +
@@ -385,7 +398,7 @@ function renderSubscriptionRows() {
         '<button data-sub="edit" ' +
         (busy ? 'disabled' : '') +
         '>编辑</button>' +
-        '<button class="row-icon" data-sub="more" title="历史版本与移除订阅" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" aria-controls="sub-menu" aria-expanded="false" aria-label="' +
+        '<button class="row-icon" data-sub="more" title="更多操作" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" aria-controls="sub-menu" aria-expanded="false" aria-label="' +
         name +
         ' 更多操作">' +
         icon('ellipsis', 20) +
@@ -423,18 +436,20 @@ function openMenu(btn, slug, links) {
     ? [
         ['copy', 'copy', 'Clash'],
         ['shadowrocket', 'copy', 'Shadowrocket · 小火箭'],
+        ['shadowrocket-qr', 'qr', 'Shadowrocket 扫码导入'],
         ['provider', 'copy', 'Provider 节点链接'],
         ['download', 'download', '下载完整配置'],
       ]
     : [
         ['history', 'history', '历史版本'],
+        ['refresh-dns', 'refresh-cw', '刷新解析 IP'],
         ...(pending.has(slug) ? [] : [['delete', 'trash-2', '移除订阅']]),
       ];
   subMenu.innerHTML = options
     .map(
       ([key, glyph, label]) =>
         (key === 'delete' ? '<hr>' : '') +
-        '<button data-action="' +
+        '<button ' + (key === 'refresh-dns' && pending.has(slug) ? 'disabled ' : '') + 'data-action="' +
         key +
         '" class="' +
         (key === 'delete' ? 'danger' : '') +
@@ -479,7 +494,7 @@ subMenu.addEventListener('focusout', (e) => {
   if (e.relatedTarget && !subMenu.contains(e.relatedTarget) && trigger !== e.relatedTarget) closeMenu();
 });
 subMenu.addEventListener('keydown', (e) => {
-  const buttons = [...subMenu.querySelectorAll('button')];
+  const buttons = [...subMenu.querySelectorAll('button:not(:disabled)')];
   const current = buttons.indexOf(document.activeElement);
   const last = buttons.length - 1;
   if (e.key === 'Tab') {
@@ -516,6 +531,8 @@ subMenu.addEventListener('click', (e) => {
   const slug = subMenu.dataset.slug;
   closeMenu(true);
   if (['copy', 'shadowrocket', 'provider', 'download'].includes(key)) return exportLink(slug, key);
+  if (key === 'shadowrocket-qr') return openShadowrocketQr(slug);
+  if (key === 'refresh-dns') return refreshDns(slug);
   if (key === 'history') {
     backToRow = { slug, y: scrollY };
     byId('history-slug').value = slug;
@@ -526,12 +543,100 @@ subMenu.addEventListener('click', (e) => {
   }
   if (key === 'delete') return deleteProvider(slug);
 });
+let qrSession = null;
+function clearShadowrocketQr() {
+  qrSession = null;
+  for (const id of ['qr-name', 'qr-image', 'qr-summary']) byId(id).textContent = '';
+  byId('qr-copy').disabled = true;
+  byId('qr-manual').hidden = true;
+  byId('qr-manual').value = '';
+}
+function qrDeliverySummary(delivery) {
+  if (!delivery || delivery.status === 'pending') return '暂无导出统计，可在更多操作中刷新解析 IP。';
+  if (delivery.status === 'failed') return '订阅暂不可用，请刷新解析 IP 或检查依赖。';
+  const labels = {
+    unsupported_type: '不支持的协议', unsupported_transport: '不支持的传输',
+    unsupported_plugin: '不支持的插件', unsupported_feature: '不支持的配置',
+    unsupported_port_hopping: '不支持端口跳跃', unsupported_tuic_v4: '不支持 TUIC v4',
+    invalid_server: '服务器地址无效', unresolved_hosts: '主机映射失败',
+    invalid_port: '端口无效', invalid_uuid: 'UUID 无效', invalid_credentials: '凭据无效',
+    invalid_password: '密码无效', invalid_reality: 'Reality 配置无效',
+    invalid_sni: 'SNI 无效', invalid_alpn: 'ALPN 无效', invalid_option: '参数无效',
+    invalid_fingerprint: '指纹无效', invalid_obfs: '混淆配置无效', invalid_cipher: '加密方式无效',
+    invalid_alter_id: 'alterId 无效', invalid_flow: '流控参数无效',
+    invalid_encoding: '编码无效', invalid_name: '节点名称无效',
+  };
+  const reasons = Object.entries(delivery.skippedReasons || {})
+    .map(([reason, count]) => (Object.hasOwn(labels, reason) ? labels[reason] : reason) + ' ' + count);
+  const totals = '可导出 ' + delivery.exportedCount + ' 个 · 跳过 ' + delivery.skippedCount + ' 个';
+  return totals + (reasons.length ? '\n' + reasons.join('、') : '');
+}
+async function openShadowrocketQr(slug) {
+  if (!loggedIn) return;
+  clearShadowrocketQr();
+  const ticket = qrSession = { url: '' };
+  const provider = cachedProviders.find(p => p.slug === slug);
+  const name = provider?.name || slug;
+  byId('qr-name').textContent = name;
+  byId('qr-summary').textContent = qrDeliverySummary(provider?.delivery);
+  const image = byId('qr-image');
+  image.textContent = '正在生成二维码…';
+  byId('shadowrocket-qr').classList.add('show');
+  const res = await api('/api/providers/' + encodeURIComponent(slug) + '/links');
+  // The user may have dismissed the sheet or signed out during the request.
+  if (!loggedIn || qrSession !== ticket) return;
+  const url = res.data?.shadowrocketUrl;
+  if (!res.ok || !url) {
+    image.textContent = '获取链接失败，请关闭后重试。';
+    return;
+  }
+  ticket.url = url;
+  byId('qr-copy').disabled = false;
+  try {
+    image.innerHTML = localQr.qrSvg(localQr.shadowrocketImportUrl(url, name));
+  } catch {
+    image.textContent = '无法生成二维码，请直接复制订阅链接。';
+  }
+}
+async function copyQrLink() {
+  const ticket = qrSession;
+  if (!ticket?.url || !loggedIn) return;
+  try {
+    await navigator.clipboard.writeText(ticket.url);
+    if (ticket === qrSession) showToast('小火箭订阅链接已复制');
+  } catch {
+    if (ticket !== qrSession) return;
+    const text = byId('qr-manual');
+    text.value = ticket.url;
+    text.hidden = false;
+    text.focus();
+    text.select();
+  }
+}
+async function refreshDns(slug) {
+  if (!loggedIn || pending.has(slug)) return;
+  const generation = sessionGeneration;
+  pending.add(slug);
+  setRowBusy(slug, true);
+  try {
+    const res = await api('/api/providers/' + encodeURIComponent(slug) + '/refresh-dns', { method: 'POST' });
+    if (!loggedIn || generation !== sessionGeneration) return;
+    showToast(res.ok ? '解析 IP 已刷新' : '刷新解析 IP 失败，请稍后重试');
+    await loadProviders({ silent: true });
+  } finally {
+    if (generation === sessionGeneration) {
+      pending.delete(slug);
+      setRowBusy(slug, false);
+    }
+  }
+}
 async function exportLink(slug, kind) {
   const generation = sessionGeneration;
   const active = () => loggedIn && generation === sessionGeneration;
-  const nodesOnly = kind === 'provider' || kind === 'shadowrocket';
   const linkPromise = api('/api/providers/' + encodeURIComponent(slug) + '/links').then((res) => {
-    const value = nodesOnly ? res.data?.providerUrl : res.data?.configUrl;
+    const value = kind === 'shadowrocket'
+      ? res.data?.shadowrocketUrl
+      : kind === 'provider' ? res.data?.providerUrl : res.data?.configUrl;
     if (!active() || !res.ok || !value) throw Error('获取链接失败');
     return value;
   });
@@ -539,7 +644,7 @@ async function exportLink(slug, kind) {
     const title =
       kind === 'shadowrocket'
         ? '小火箭节点订阅链接'
-        : nodesOnly
+        : kind === 'provider'
           ? 'Clash 节点链接（Provider）'
           : 'Clash 完整配置链接';
     if (kind === 'download') {
@@ -585,6 +690,10 @@ async function exportLink(slug, kind) {
 // Starting or finishing an operation only changes two controls. Preserve
 // unrelated rows, selection and focus until the provider data actually changes.
 function setRowBusy(slug, busy) {
+  if (subMenu.dataset.slug === slug) {
+    const item = subMenu.querySelector('[data-action="refresh-dns"]');
+    if (item) item.disabled = busy;
+  }
   const row = document.querySelector('[data-provider-slug="' + CSS.escape(slug) + '"]');
   if (!row) return;
   const update = row.querySelector('[data-sub="update"]');

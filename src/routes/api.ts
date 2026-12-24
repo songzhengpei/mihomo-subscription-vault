@@ -9,6 +9,8 @@ import { verifyAdminAuth } from "../security/auth.ts";
 import { validateUrl, validateSlug } from "../security/ssrf.ts";
 import * as storage from "../services/storage.ts";
 import { generateRequestId, updateProvider } from "../services/updater.ts";
+import { syncAfterChange, syncImported } from "../services/derived-sync.ts";
+import { readDeliveryStatus } from "../services/main-delivery.ts";
 import {
   failureSummary,
   type UpdateTrace,
@@ -156,12 +158,18 @@ export async function handleApi(
         env.TRUSTED_PUBLIC_ORIGINS?.split(",").map((origin) => origin.trim()),
       );
       const result = await executeUnifiedImport(env.SUBSCRIPTION_BUCKET, plan);
+      await syncImported(env, result.providers, result.dependencies);
       return new Response(JSON.stringify({ ok: true, data: result }), {
         status: 200,
         headers,
       });
     } catch (error) {
       if (error instanceof UnifiedImportCommitError) {
+        await syncImported(
+          env,
+          error.committedProviders,
+          error.committedDependencies,
+        );
         return new Response(
           JSON.stringify({
             ok: false,
@@ -319,6 +327,11 @@ export async function handleApi(
         env.SUBSCRIPTION_BUCKET,
         plan,
       );
+      await syncImported(
+        env,
+        importResult.providers,
+        importResult.dependencies,
+      );
       return json({ ok: true, data: importResult }, 200);
     } catch (error) {
       if (error instanceof UnifiedImportError) {
@@ -328,6 +341,11 @@ export async function handleApi(
         );
       }
       if (error instanceof UnifiedImportCommitError) {
+        await syncImported(
+          env,
+          error.committedProviders,
+          error.committedDependencies,
+        );
         return json(
           {
             ok: false,
@@ -432,6 +450,8 @@ export async function handleApi(
       // syncImmMainConfig exposes only fixed messages from ImmSyncError.
       if (result.mainConfigSync?.status === "failed")
         notes.push(result.mainConfigSync.message);
+      if (result.shadowrocketSync?.status === "failed")
+        notes.push("小火箭订阅生成失败");
       if (!result.settingsSaved) notes.push("来源设置未保存");
       if (trace.stagingSaved === false) notes.push("发布记录未保存");
       const activitySaved = await record({
@@ -463,6 +483,7 @@ export async function handleApi(
           sourceHost: result.meta.sourceHost,
           updatedAt: result.meta.createdAt,
           mainConfigSync: result.mainConfigSync,
+          shadowrocketSync: result.shadowrocketSync,
           fetchMethod: result.fetchMethod,
           elapsedMs: result.elapsedMs,
           settingsSaved: result.settingsSaved,
@@ -598,11 +619,18 @@ export async function handleApi(
       );
 
       const isV1 = "schemaVersion" in result;
+      const shadowrocketSync = isV1
+        ? await syncAfterChange(env, {
+            slug,
+            versionId: result.versionId,
+          })
+        : undefined;
       return json({
         ok: true,
         data: {
           versionId: body.versionId,
           format: isV1 ? "v1" : "legacy",
+          shadowrocketSync,
         },
       });
     } catch (e) {
@@ -657,8 +685,44 @@ export async function handleApi(
       return errorResponse("UNAUTHORIZED", "管理员身份验证失败", 401);
     }
 
-    const providers = await storage.getAllProviderMeta(env.SUBSCRIPTION_BUCKET);
+    const providers = await storage.getAllProviderMeta(
+      env.SUBSCRIPTION_BUCKET,
+      readDeliveryStatus,
+    );
     return json({ ok: true, data: providers });
+  }
+
+  const refreshMatch = path.match(/^\/api\/providers\/([^/]+)\/refresh-dns$/);
+  if (refreshMatch) {
+    if (!verifyAdminAuth(request, env))
+      return errorResponse("UNAUTHORIZED", "管理员身份验证失败", 401);
+    if (request.method !== "POST") {
+      const response = errorResponse("METHOD_NOT_ALLOWED", "仅支持 POST", 405);
+      response.headers.set("Allow", "POST");
+      return response;
+    }
+    const slug = refreshMatch[1]!;
+    if (!validateSlug(slug))
+      return errorResponse("INVALID_SLUG", "Slug 格式无效");
+    const data = await syncAfterChange(env, { slug, force: true });
+    if (data.status === "failed") {
+      const statuses = {
+        NOT_FOUND: 404,
+        UNAVAILABLE: 409,
+        CONFLICT: 409,
+        RATE_LIMITED: 429,
+        DNS_NOT_READY: 503,
+        BUILD_FAILED: 500,
+      };
+      return errorResponse(
+        data.code,
+        "无法刷新小火箭订阅",
+        statuses[data.code],
+      );
+    }
+    if (data.status === "empty")
+      return errorResponse("NO_SUPPORTED_NODES", "没有可导出的节点", 409);
+    return json({ ok: true, data });
   }
 
   // GET /api/providers/:slug/links — get download URLs for a provider
@@ -668,13 +732,19 @@ export async function handleApi(
       return errorResponse("UNAUTHORIZED", "管理员身份验证失败", 401);
     }
     const slug = linksMatch[1]!;
-    const origin = env.PUBLIC_BASE_URL || new URL(request.url).origin;
+    if (!validateSlug(slug))
+      return errorResponse("INVALID_SLUG", "Slug 格式无效");
+    const origin = (env.PUBLIC_BASE_URL || new URL(request.url).origin).replace(
+      /\/+$/,
+      "",
+    );
     const token = env.DOWNLOAD_TOKEN;
     return json({
       ok: true,
       data: {
         providerUrl: `${origin}/provider/${slug}/${token}`,
         configUrl: `${origin}/config/${slug}/${token}`,
+        shadowrocketUrl: `${origin}/sr/sub/${slug}/${token}`,
       },
     });
   }
@@ -691,6 +761,7 @@ export async function handleApi(
     }
     try {
       await storage.deleteProviderPointer(env.SUBSCRIPTION_BUCKET, slug);
+      await syncAfterChange(env, { slug, deleted: true });
       return json({ ok: true, data: { slug } });
     } catch (e) {
       return errorResponse(

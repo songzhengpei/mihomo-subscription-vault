@@ -93,9 +93,19 @@ export interface ProviderListItem {
  * admin list can be assembled without a second R2 pass per provider.
  */
 export interface ProviderListEntry extends ProviderListItem {
+  delivery?: ProviderDeliveryStatus;
   fetchMode?: FetchMode;
   sourceUrl: string;
   userAgent: string;
+}
+
+export interface ProviderDeliveryStatus {
+  status: "ready" | "empty" | "failed" | "pending";
+  providerNodeCount?: number;
+  exportedCount?: number;
+  skippedCount?: number;
+  skippedReasons?: Record<string, number>;
+  updatedAt?: string;
 }
 
 export interface ProviderOrderDocument {
