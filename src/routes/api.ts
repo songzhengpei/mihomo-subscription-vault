@@ -365,9 +365,10 @@ export async function handleApi(
     const config = await loadWebDAVConfig(env);
     if (config instanceof Response) return config;
     if (!config) return json({ ok: false, error: "WebDAV 未配置" }, 400);
-    const body = (await request.json().catch(() => ({}))) as {
-      fileName?: string;
-    };
+    // A malformed restore request must not select an older configured ZIP.
+    const body = await request.json<{ fileName?: string }>().catch(() => null);
+    if (!body || typeof body.fileName !== "string" || !body.fileName)
+      return json({ ok: false, error: "请选择要恢复的备份文件" }, 400);
     const result = await pullBackup(config, body.fileName);
     if (!result.ok) {
       return json(result, 400);

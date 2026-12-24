@@ -422,6 +422,10 @@ export async function fetchRemoteSubscription(
           body: new Uint8Array(),
         };
       }
+      if (response.status === 206 || response.headers.has("content-range")) {
+        await response.body?.cancel();
+        throw new Error("RESPONSE_BODY");
+      }
       const location = response.headers.get("location");
       if (response.status >= 300 && response.status < 400 && location) {
         await response.body?.cancel();
@@ -490,7 +494,11 @@ export async function fetchRemoteDoh(
       ?.split(";")[0]
       .trim()
       .toLowerCase();
-    if (!upstream.ok || type !== DNS_TYPE) {
+    if (
+      upstream.status !== 200 ||
+      upstream.headers.has("content-range") ||
+      type !== DNS_TYPE
+    ) {
       await upstream.body?.cancel();
       if (upstream.ok) throw new Error("RESPONSE_BODY");
       return { status: upstream.status, body: Buffer.alloc(0) };

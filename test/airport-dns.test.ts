@@ -549,6 +549,9 @@ describe("job DNS limits", () => {
           endpoints: [endpoint + "1", endpoint + "2", endpoint + "3"],
         }),
       ).rejects.toMatchObject({ kind: "network" });
+      await expect(
+        resolver.resolveA({ domain: "queued.example", endpoints: [endpoint] }),
+      ).rejects.toMatchObject({ kind: "network" });
       expect(send).toHaveBeenCalledTimes(1);
       expect(cancel).toHaveBeenCalledTimes(1);
     },

@@ -343,6 +343,7 @@ export async function verifyDependenciesCurrent(
         getProviderSourceSettings(bucket, dep.slug),
       ]);
       if (
+        settings.corrupted ||
         dnsResolutionMode(dep.slug, dep.dnsMode) !==
           dnsResolutionMode(dep.slug, settings.dnsMode) ||
         pointer.subscriptionId !== dep.subscriptionId ||

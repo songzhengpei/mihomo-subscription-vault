@@ -1,3 +1,4 @@
+import { parseAndValidateProvider } from "./validator.ts";
 import type {
   DnsDiagnostics,
   Env,
@@ -25,7 +26,6 @@ import {
 import { syncImmMainConfig, type ImmMainSyncResult } from "./imm-main-sync.ts";
 import {
   isAggregate,
-  loadProjectionSource,
   isPolicyCurrent,
   type ProjectionSource,
   renderShadowrocket,
@@ -36,6 +36,7 @@ import {
   getLatest,
   readNetworkSettings,
   listSlugs,
+  retainedSources,
   PublicProviderError,
   resolveProviderBundleMetadata,
 } from "./storage.ts";
@@ -329,34 +330,41 @@ async function cascade(
     // A copied DNS endpoint can survive removal of a provider reference.
     // Compare only normalized HTTPS endpoints, never log them.
     const inline = endpointSet(plan.dns);
-    const checked = new Map<string, string>();
+    const checked = new Set<string>();
     async function protectedInline() {
-      for (const { slug } of plan.dependencies)
-        if ((await policy(slug)).mode === "relay") return true;
+      if (mode === "auto")
+        for (const { slug } of plan.dependencies)
+          if ((await policy(slug)).mode === "relay") return true;
       if (!inline.size) return false;
       for (const slug of await listSlugs(bucket)) {
         if (slug === "main" || (await policy(slug)).mode !== "relay") continue;
-        try {
-          const child = await resolveProviderBundleMetadata(bucket, slug);
-          // Recheck the pointer on retries but never parse an unchanged bundle twice.
-          if (checked.get(slug) === child.pointer.metaSha256) continue;
-          const source = await loadProjectionSource(bucket, child.meta);
-          for (const url of endpointSet(source.config?.dns))
+        for await (const { key, raw } of retainedSources(
+          bucket,
+          slug,
+          checked,
+        )) {
+          const source = parseAndValidateProvider(
+            new TextDecoder().decode(raw),
+            true,
+          );
+          if (!source.valid) throw new AirportDnsError("network");
+          for (const url of endpointSet(source.fullConfig?.dns))
             if (inline.has(url)) return true;
-          checked.set(slug, child.pointer.metaSha256);
-        } catch (e) {
-          if (!(
-            e instanceof PublicProviderError && e.code === "CONFIG_NOT_FOUND"
-          ))
-            throw e;
+          checked.add(key);
         }
       }
       return false;
     }
-    const autoInline = dnsMode === "required" && mode === "auto";
-    const route = autoInline && (await protectedInline()) ? "relay" : mode;
+    const checkInline =
+      dnsMode === "required" && mode !== "relay" && inline.size > 0;
+    // An explicit non-relay mode may not disclose a copied private endpoint.
+    // Refuse conflicting choices instead of silently switching explicit exits.
+    const route =
+      checkInline && mode === "auto" && (await protectedInline())
+        ? "relay"
+        : mode;
     const resolver = createDnsResolver(env, "main", route, budget, async () => {
-      if (autoInline && route !== "relay" && (await protectedInline()))
+      if (checkInline && route !== "relay" && (await protectedInline()))
         throw new AirportDnsError("network");
     });
 

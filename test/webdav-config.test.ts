@@ -185,3 +185,17 @@ describe("staging request IDs", () => {
     expect(store.values.size).toBe(0);
   });
 });
+
+it("does not implicitly restore an old configured ZIP after an invalid request", async () => {
+  const { api, save } = setup();
+  await save(config);
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  try {
+    for (const data of [undefined, null, {}, { fileName: "" }])
+      expect((await api("/api/webdav/pull", "POST", data)).status).toBe(400);
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

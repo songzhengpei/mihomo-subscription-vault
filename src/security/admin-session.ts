@@ -60,6 +60,19 @@ function sessionKey(
   );
 }
 
+// Include the credential revision in the signed data, never in the cookie.
+// Rotating either administrator credential revokes previously issued sessions.
+function sessionMessage(env: Env, payload: string) {
+  return new TextEncoder().encode(
+    JSON.stringify([
+      "msv-session-v2",
+      payload,
+      env.ADMIN_PASSWORD_HASH,
+      env.ADMIN_TOKEN,
+    ]),
+  );
+}
+
 function isSessionPayload(value: unknown): value is SessionPayload {
   if (typeof value !== "object" || value === null) return false;
   const payload = value as Record<string, unknown>;
@@ -132,7 +145,7 @@ async function issueSessionCookie(
   const mac = await crypto.subtle.sign(
     "HMAC",
     key,
-    new TextEncoder().encode(encodedPayload),
+    sessionMessage(env, encodedPayload),
   );
   const signature = encodeBase64Url(new Uint8Array(mac));
   return `${SESSION_COOKIE}=${encodedPayload}.${signature}; Path=/; HttpOnly; Secure; SameSite=Strict`;
@@ -160,7 +173,7 @@ async function verifySessionToken(
       "HMAC",
       key,
       signature,
-      new TextEncoder().encode(encodedPayload),
+      sessionMessage(env, encodedPayload),
     ))
   )
     return false;

@@ -470,6 +470,21 @@ dns: {nameserver: [https://dns.example/dns-query]}
       );
     },
   );
+  it.each(["provider", "sr/sub"] as const)(
+    "rechecks child identity during %s body reads",
+    async (kind) => {
+      const { store, env, prefix } = await setup();
+      const tag = (await get(env, kind)).headers.get("etag")!;
+      const original = store.get.bind(store);
+      vi.spyOn(store, "get").mockImplementation(async (key) => {
+        const obj = await original(key);
+        if (key.startsWith(prefix + "bodies/"))
+          await deleteProviderPointer(store.bucket, "flower");
+        return obj;
+      });
+      expect((await get(env, kind, tag)).status).toBe(503);
+    },
+  );
   it("validates published bodies and child identities before conditional GET or HEAD", async () => {
     const { env, store, prefix } = await setup();
     const writes = vi.spyOn(store, "put");

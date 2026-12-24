@@ -63,7 +63,11 @@ export async function shadowrocketInput(
 
 // Source settings can change independently of the immutable base version.
 export async function isPolicyCurrent(bucket: R2Bucket, input: DerivedInput) {
-  const { dnsMode } = await getProviderSourceSettings(bucket, input.slug);
+  const { dnsMode, corrupted } = await getProviderSourceSettings(
+    bucket,
+    input.slug,
+  );
+  if (corrupted) return false;
   return (
     input.policyVersion === "dns-1:" + dnsResolutionMode(input.slug, dnsMode)
   );

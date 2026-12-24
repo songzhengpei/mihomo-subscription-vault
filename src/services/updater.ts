@@ -67,10 +67,21 @@ function extractHost(urlString: string): string {
   }
 }
 
+function safeHop(from: string, target: string) {
+  if (!validateUrl(target).valid) return false;
+  const url = new URL(target);
+  return (
+    !url.username &&
+    !url.password &&
+    (new URL(from).protocol !== "https:" || url.protocol === "https:")
+  );
+}
+
 async function fetchWithRedirects(
   url: string,
   config: ReturnType<typeof getConfig>,
   userAgent: string,
+  verifyRoute: () => Promise<void>,
 ): Promise<{
   response: Response;
   finalUrl: string;
@@ -110,10 +121,9 @@ async function fetchWithRedirects(
         }
         const location = response.headers.get("Location")!;
         const redirectUrl = new URL(location, currentUrl).toString();
-        const validation = validateUrl(redirectUrl);
-        if (!validation.valid) {
-          throw new Error(`重定向目标不安全: ${validation.error}`);
-        }
+        if (!safeHop(currentUrl, redirectUrl))
+          throw new Error("重定向目标不安全");
+        await verifyRoute();
         currentUrl = redirectUrl;
         continue;
       }
@@ -185,6 +195,7 @@ async function fetchWithBrowserFallback(
   url: string,
   config: ReturnType<typeof getConfig>,
   userAgent: string,
+  verifyRoute: () => Promise<void>,
 ): Promise<{ response: Response; finalUrl: string }> {
   if (!env.BROWSER) {
     throw new Error("浏览器抓取服务未配置");
@@ -201,7 +212,10 @@ async function fetchWithBrowserFallback(
     page.on("request", async (request) => {
       const target = request.url();
       const hops = request.redirectChain().length;
-      if (!validateUrl(target).valid || hops > config.maxRedirects)
+      if (
+        !safeHop(request.redirectChain().at(-1)?.url() ?? url, target) ||
+        hops > config.maxRedirects
+      )
         return request.abort("blockedbyclient");
       if (request.isNavigationRequest() && target === origin + "/" && !hops)
         return request.respond({
@@ -211,6 +225,11 @@ async function fetchWithBrowserFallback(
         });
       if (request.resourceType() !== "fetch" || request.method() !== "GET")
         return request.abort("blockedbyclient");
+      try {
+        await verifyRoute();
+      } catch {
+        return request.abort("blockedbyclient");
+      }
       return request.continue();
     });
     await page.goto(origin, {
@@ -268,9 +287,8 @@ async function fetchWithBrowserFallback(
     );
 
     const finalUrl = browserResponse.finalUrl;
-    const validation = validateUrl(finalUrl);
-    if (!validation.valid) {
-      throw new Error(`浏览器重定向目标不安全: ${validation.error}`);
+    if (!safeHop(url, finalUrl)) {
+      throw new Error("浏览器重定向目标不安全");
     }
 
     const body = new TextEncoder().encode(browserResponse.content);
@@ -282,6 +300,7 @@ async function fetchWithBrowserFallback(
     const headers = new Headers();
     for (const name of [
       "content-type",
+      "content-range",
       "subscription-userinfo",
       "profile-update-interval",
       "profile-web-page-url",
@@ -512,13 +531,14 @@ async function acquireUpstream(
   slug: string,
   requestId: string,
   trace: UpdateTrace,
+  prior: Awaited<ReturnType<typeof storage.readNetworkSettings>>,
 ) {
   let fetchMethod: Exclude<FetchMode, "auto"> =
     mode === "auto" ? "direct" : mode;
   let fetched: Awaited<ReturnType<typeof fetchWithRedirects>>;
   if (fetchMethod === "direct") {
     fetched = await traceFetch(trace, "direct", () =>
-      fetchWithRedirects(sourceUrl, config, userAgent),
+      fetchWithRedirects(sourceUrl, config, userAgent, verifyRoute),
     );
   } else {
     if (fetchMethod === "relay" && !env.UPSTREAM_RELAY)
@@ -532,7 +552,13 @@ async function acquireUpstream(
               fetchWithPrivateRelay(env, sourceUrl, config, userAgent),
             )
           : await traceFetch(trace, "browser", () =>
-              fetchWithBrowserFallback(env, sourceUrl, config, userAgent),
+              fetchWithBrowserFallback(
+                env,
+                sourceUrl,
+                config,
+                userAgent,
+                verifyRoute,
+              ),
             );
     } catch {
       // Third-party error messages may include the private subscription URL.
@@ -542,10 +568,40 @@ async function acquireUpstream(
     }
   }
 
+  // Another administrator can restrict the exit while a previous attempt runs.
+  async function verifyRoute() {
+    const current = await storage.readNetworkSettings(
+      env.SUBSCRIPTION_BUCKET,
+      slug,
+    );
+    if (
+      current.corrupted ||
+      current.epoch !== prior.epoch ||
+      current.fetchMode !== prior.fetchMode ||
+      current.sourceUrl !== prior.sourceUrl ||
+      current.userAgent !== prior.userAgent
+    )
+      throw new Error("来源设置已变更，请刷新后重试");
+  }
+  async function checkFallback() {
+    try {
+      await verifyRoute();
+    } catch (error) {
+      await fetched.response.body?.cancel?.();
+      throw error;
+    }
+  }
   if (mode === "auto" && fetched.response.status === 403 && env.BROWSER) {
+    await checkFallback();
     try {
       const browserResult = await traceFetch(trace, "browser", () =>
-        fetchWithBrowserFallback(env, sourceUrl, config, userAgent),
+        fetchWithBrowserFallback(
+          env,
+          sourceUrl,
+          config,
+          userAgent,
+          verifyRoute,
+        ),
       );
       if (useFallbackResponse(browserResult.response)) {
         await fetched.response.body?.cancel?.();
@@ -573,6 +629,7 @@ async function acquireUpstream(
     fetched.response.status === 403 &&
     env.UPSTREAM_RELAY
   ) {
+    await checkFallback();
     try {
       const relayResult = await traceFetch(trace, "relay", () =>
         fetchWithPrivateRelay(env, sourceUrl, config, userAgent),
@@ -700,6 +757,7 @@ export async function updateProvider(
             slug,
             requestId,
             trace,
+            prior,
           )
         : {
             response: new Response(source.body),
@@ -718,6 +776,13 @@ export async function updateProvider(
       elapsedMs: Date.now() - fetchStartedAt,
     });
 
+    if (
+      response.status === 206 ||
+      response.headers.get("content-range") != null
+    ) {
+      await response.body?.cancel?.();
+      throw new Error("上游返回不完整的订阅，已停止发布");
+    }
     if (!response.ok) {
       await response.body?.cancel();
       throw new Error(`上游返回 HTTP ${response.status}`);

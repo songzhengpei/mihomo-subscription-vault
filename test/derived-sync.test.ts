@@ -774,3 +774,42 @@ it("T08 keeps direct and relay children isolated during a forced main refresh", 
   expect(allowedDirect.mock.calls[0]?.[0].hostname).toBe("other.example");
   verify();
 });
+
+it.each(["direct", "browser"] as const)(
+  "does not forward copied private DoH through main's %s exit",
+  async (mode) => {
+    const { store, env, verify, relay } = privateFixture();
+    await upload(env);
+    relay.mockClear();
+    await saveSourceUrl(store.bucket, "main", "", undefined, mode, "required");
+    await upload(env, source + "rules: [MATCH,DIRECT]\n", "main");
+    verify(0);
+    expect((await download(env, "main")).status).toBe(503);
+  },
+);
+
+it.each(["deleted", "rotated"])(
+  "protects retained private DNS after the child is %s",
+  async (state) => {
+    const { store, env, verify, relay } = privateFixture();
+    await upload(env);
+    if (state === "deleted") await deleteProviderPointer(store.bucket, "imm");
+    else await upload(env, source.replace("dns.example", "rotated.example"));
+    relay.mockClear();
+    await saveSourceUrl(
+      store.bucket,
+      "main",
+      "",
+      undefined,
+      "auto",
+      "required",
+    );
+    const profile =
+      source.replaceAll("edge.example", "inline.example") +
+      "rules: [MATCH,DIRECT]\n";
+    expect((await upload(env, profile, "main")).shadowrocketSync?.status).toBe(
+      "ready",
+    );
+    verify();
+  },
+);

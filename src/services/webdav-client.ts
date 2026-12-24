@@ -165,6 +165,10 @@ async function download(
 ): Promise<{ ok: true; data: Uint8Array } | WebDAVFailure> {
   try {
     const resp = await davRequest(config, "GET", filePath);
+    if (resp.status === 206 || resp.headers.has("content-range")) {
+      await resp.body?.cancel();
+      return { ok: false, error: "备份下载不完整，已取消恢复" };
+    }
     if (!resp.ok) {
       if (resp.status === 404) {
         await resp.body?.cancel();
@@ -201,8 +205,8 @@ export async function testConnection(
     if (resp.status === 401) return { ok: false, error: "认证失败 (401)" };
     if (resp.status === 404)
       return { ok: false, error: `目录不存在: ${dirPath}` };
-    // 403 = Cloudflare blocks PROPFIND, but connection is reachable
-    if (resp.status === 403) return { ok: true };
+    if (resp.status === 403)
+      return { ok: false, error: "无权访问备份目录 (403)" };
     return { ok: false, error: `PROPFIND 失败 (${resp.status})` };
   } catch (err) {
     return { ok: false, error: `连接失败: ${normalizeError(err)}` };

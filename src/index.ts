@@ -74,24 +74,25 @@ export default {
       }
 
       const srMatch = path.match(/^\/sr\/sub\/([^/]+)\/([^/]+)$/);
-      if (srMatch) return handleShadowrocket(request, env, srMatch[1]!);
+      if (srMatch) return await handleShadowrocket(request, env, srMatch[1]!);
 
       // Provider download: GET/HEAD /provider/:slug/:downloadToken
       const providerMatch = path.match(/^\/provider\/([^/]+)\/([^/]+)$/);
-      if (providerMatch) return handleProvider(request, env, providerMatch[1]!);
+      if (providerMatch)
+        return await handleProvider(request, env, providerMatch[1]!);
 
       // Immutable Provider snapshots used by the managed main config.
       const managedImmMatch = path.match(
         /^\/managed-provider\/imm\/([^/]+)\/([^/]+)$/,
       );
       if (managedImmMatch) {
-        return handleManagedImm(request, env, managedImmMatch[1]!);
+        return await handleManagedImm(request, env, managedImmMatch[1]!);
       }
 
       // Config download: /config/:slug/:token (path match before method check)
       const configMatch = path.match(/^\/config\/([^/]+)\/([^/]+)$/);
       if (configMatch) {
-        return handleConfig(request, env, configMatch[1]!);
+        return await handleConfig(request, env, configMatch[1]!);
       }
 
       // API routes
@@ -125,8 +126,8 @@ export default {
         }),
         { status: 404, headers: { "Content-Type": "application/json" } },
       );
-    } catch (e) {
-      console.error("Unhandled Worker request error", e);
+    } catch {
+      console.error("Unhandled Worker request error");
       return new Response(
         JSON.stringify({
           ok: false,

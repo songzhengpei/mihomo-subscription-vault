@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createHmac, pbkdf2Sync } from "node:crypto";
+import { pbkdf2Sync } from "node:crypto";
 import {
   createPasswordHash,
   verifyPassword,
@@ -92,13 +92,13 @@ describe("admin password session", () => {
 
   it("requires same-origin evidence on cookie writes, including mixed Bearer requests", async () => {
     const env = await makeEnv();
-    const payload = Buffer.from(
-      JSON.stringify({ v: 1, sub: env.ADMIN_USERNAME, iat: 1000, exp: 29800 }),
-    ).toString("base64url");
-    const signature = createHmac("sha256", env.SESSION_SECRET!)
-      .update(payload)
-      .digest("base64url");
-    const Cookie = `__Host-msv_admin_session=${payload}.${signature}`;
+    const login = await handleAdminAuthRoute(
+      loginRequest("manu", "correct horse battery staple"),
+      env,
+      "/api/auth/login",
+      1000,
+    );
+    const Cookie = login!.headers.get("Set-Cookie")!.split(";", 1)[0]!;
     const write = (headers: Record<string, string>) =>
       new Request("https://vault.example/api/providers", {
         method: "POST",
@@ -170,6 +170,14 @@ describe("admin password session", () => {
       headers: { Cookie: cookie },
     });
     expect(await hasValidAdminSession(request, env, 1_001)).toBe(true);
+    for (const changed of [
+      { ADMIN_PASSWORD_HASH: await passwordHash("new password") },
+      { ADMIN_TOKEN: "rotated" },
+    ]) {
+      expect(
+        await hasValidAdminSession(request, { ...env, ...changed }, 1001),
+      ).toBe(false);
+    }
     expect(await hasValidAdminSession(request, env, 1_000 + 8 * 60 * 60)).toBe(
       false,
     );

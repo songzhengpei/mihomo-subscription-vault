@@ -1170,6 +1170,33 @@ function parseVersionObjectKey(
   return null;
 }
 
+// A removed subscription can still have live copies of its private DNS URLs
+// in main. Inspect retained immutable raw versions without reading node bodies.
+export async function* retainedSources(
+  bucket: R2Bucket,
+  slug: string,
+  checked: ReadonlySet<string>,
+) {
+  let cursor: string | undefined;
+  do {
+    const page = await bucket.list({
+      prefix: getProviderBaseKey(slug) + "/versions/",
+      cursor,
+    });
+    for (const { key } of page.objects) {
+      const candidate = parseVersionObjectKey(key, slug);
+      if (!candidate?.isNewFormat || checked.has(key)) continue;
+      const { meta } = await resolveV1Version(
+        bucket,
+        slug,
+        candidate.versionId,
+      );
+      yield { key, raw: await readVerifiedRaw(bucket, meta) };
+    }
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+}
+
 function buildHistoryItemFromV1Meta(
   raw: Record<string, unknown>,
   latestVersionId: string | undefined,

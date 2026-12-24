@@ -622,3 +622,22 @@ it.each([401, 429])(
     });
   },
 );
+
+it.each([fetchRemoteSubscription, fetchRemoteDoh])(
+  "rejects partial upstream payloads in %s",
+  async (run) => {
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(Buffer.alloc(12), {
+          status: 206,
+          headers: { "Content-Type": mime },
+        }),
+    );
+    await expect(
+      run(
+        { ...dohInput, url: "https://airport.example/sub" },
+        { fetchImpl, resolver: publicResolver },
+      ),
+    ).rejects.toThrow("RESPONSE_BODY");
+  },
+);

@@ -704,6 +704,23 @@ describe("llm-key-store: reveal", () => {
     expect(result.apiKey).toBe(API_KEY);
   });
 
+  it("never returns the previous key when revoked during decryption", async () => {
+    const meta = await createLlmKey(
+      bucket,
+      INSTANCE_SECRET,
+      makeInput(),
+      FIXED_TIME,
+    );
+    const original = mock.get.bind(mock);
+    mock.get = async (key) => {
+      const record = await original(key);
+      if (key === meta.secret.key) await deleteLlmKey(bucket, meta.slug);
+      return record;
+    };
+    await expect(
+      revealLlmKey(bucket, INSTANCE_SECRET, meta.slug),
+    ).rejects.toMatchObject({ code: "LLM_KEY_CONFLICT" });
+  });
   it("reads the ciphertext exactly once", async () => {
     await createLlmKey(bucket, INSTANCE_SECRET, makeInput(), FIXED_TIME);
 

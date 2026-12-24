@@ -55,7 +55,11 @@ export async function handleShadowrocket(
     const { pointer, meta } = await resolveProviderBundleMetadata(bucket, slug);
     if (slug !== "main" && isAggregate(meta))
       return fail(409, "AGGREGATE_UNAVAILABLE", "暂不支持聚合订阅");
-    const { dnsMode } = await getProviderSourceSettings(bucket, slug);
+    const { dnsMode, corrupted } = await getProviderSourceSettings(
+      bucket,
+      slug,
+    );
+    if (corrupted) return unavailable();
     const input = await shadowrocketInput(pointer, dnsMode);
     const manifest = await readDerivedManifest(bucket, input);
     const stale = () =>
@@ -63,11 +67,10 @@ export async function handleShadowrocket(
     if (slug === "main" && (!manifest || manifest.failed || !manifest.provider))
       return stale();
     if (manifest?.failed) return unavailable();
-    if (
-      manifest &&
-      !(await verifyDependenciesCurrent(bucket, manifest.dependencies, meta))
-    )
-      return stale();
+    const dependenciesCurrent = async () =>
+      !manifest ||
+      verifyDependenciesCurrent(bucket, manifest.dependencies, meta);
+    if (!(await dependenciesCurrent())) return stale();
     const current = async () =>
       (
         await Promise.all([
@@ -101,7 +104,8 @@ export async function handleShadowrocket(
       length = rendered.base64.length;
     }
     // A password rotation or DNS policy edit may race a slow body read.
-    if (!head && !(await current()))
+    if (!(await dependenciesCurrent())) return stale();
+    if (!(await current()))
       return fail(503, "SUBSCRIPTION_CHANGED", "订阅已更新，请重试");
     const etag = '"' + digest + '"';
     headers.set("Content-Type", "text/plain; charset=utf-8");

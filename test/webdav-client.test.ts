@@ -164,3 +164,15 @@ describe("WebDAV client", () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 });
+
+it("does not accept an access denial or an incomplete backup", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockResolvedValueOnce(new Response(null, { status: 403 }))
+      .mockResolvedValueOnce(new Response("zip", { status: 206 })),
+  );
+  expect((await testConnection(config)).ok).toBe(false);
+  expect((await pullBackup(config, "backup.zip")).ok).toBe(false);
+});

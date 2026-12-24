@@ -589,13 +589,16 @@ export async function revealLlmKey(
   } catch {
     throw new LlmKeyError("LLM_KEY_CORRUPTED", "凭据密文格式无效");
   }
+  let plaintext;
   try {
-    const plaintext = await decryptLlmSecret(envelope, secret);
-    return { meta, apiKey: plaintext.apiKey };
+    plaintext = await decryptLlmSecret(envelope, secret);
   } catch {
     throw new LlmKeyError(
       "LLM_KEY_CORRUPTED",
       "凭据无法解密，可能是 INSTANCE_SECRET 已更换",
     );
   }
+  if ((await bucket.head(llmMetaKey(slug)))?.etag !== metaRecord.etag)
+    throw new LlmKeyError("LLM_KEY_CONFLICT", "凭据已变更，请刷新后重试");
+  return { meta, apiKey: plaintext.apiKey };
 }

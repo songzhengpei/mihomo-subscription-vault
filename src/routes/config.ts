@@ -1,4 +1,5 @@
 import type { Env } from "../types.ts";
+import { isBaseCurrent } from "../services/derived-storage.ts";
 import { distributionHeaders } from "./distribution-headers.ts";
 import { readManagedMainProfile } from "../services/imm-main-sync.ts";
 import { validateSlug } from "../security/ssrf.ts";
@@ -213,6 +214,15 @@ export async function handleConfig(
           ? await readManagedMainProfile(bucket, core.pointer.versionId)
           : undefined;
       const profile = managed ?? (await readVerifiedProfileBytes(bucket, core));
+      if (!(await isBaseCurrent(bucket, core.pointer)))
+        return errorResponse(
+          {
+            status: 503,
+            code: "SUBSCRIPTION_CHANGED",
+            message: "订阅已更新，请重试",
+          },
+          isHead,
+        );
       return profileResponse(
         request,
         core.meta.distribution,

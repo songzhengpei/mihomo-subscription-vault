@@ -74,22 +74,12 @@ export async function handleProvider(
     const { dnsMode } = await storage.getProviderSourceSettings(bucket, "main");
     const input = await shadowrocketInput(pointer, dnsMode);
     const manifest = await readMainProviderManifest(bucket, input);
-    if (
-      manifest
-        ? !manifest.provider ||
-          !(await verifyDependenciesCurrent(
-            bucket,
-            manifest.dependencies,
-            meta,
-          ))
-        : meta.internalDependencies?.length
-    )
+    if (manifest ? !manifest.provider : meta.internalDependencies?.length)
       return unavailable();
-    if (
-      !(await isPolicyCurrent(bucket, input)) ||
-      !(await isBaseCurrent(bucket, pointer))
-    )
-      return unavailable();
+    const dependenciesCurrent = async () =>
+      !manifest ||
+      verifyDependenciesCurrent(bucket, manifest.dependencies, meta);
+    if (!(await dependenciesCurrent())) return unavailable();
     let body: Uint8Array | null;
     if (!manifest) {
       // Pre-migration standalone subscriptions have no mutable dependencies.
@@ -102,6 +92,12 @@ export async function handleProvider(
     } else {
       body = await readProviderBody(bucket, manifest, head);
     }
+    if (!(await dependenciesCurrent())) return unavailable();
+    if (
+      !(await isPolicyCurrent(bucket, input)) ||
+      !(await isBaseCurrent(bucket, pointer))
+    )
+      return unavailable();
     const digest = manifest?.provider ?? meta.artifacts.provider;
     distributionHeaders(headers, meta.distribution);
     return serve(body, digest.sha256, digest.contentLength);
@@ -163,6 +159,10 @@ export async function handleProvider(
     const meta =
       latest.meta?.distribution ??
       (await storage.getProviderMeta(bucket, slug, latest.versionId));
+    const current = (await storage.readStoredLatestPointer(bucket, slug))
+      ?.pointer;
+    if (!current || current.versionId !== latest.versionId)
+      return fail(503, "SUBSCRIPTION_CHANGED", "订阅已更新，请重试");
     if (meta) distributionHeaders(headers, meta);
     return serve(body, digest);
   } catch (e) {

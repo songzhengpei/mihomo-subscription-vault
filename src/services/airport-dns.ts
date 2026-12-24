@@ -430,6 +430,8 @@ async function relayDnsTransport(
 export class WorkerDnsResolver implements AirportDnsResolver {
   private readonly pending = new Map<string, Promise<Lookup>>();
   private readonly endpointHashes = new Map<string, Promise<string>>();
+  // Shared by all concurrent domains for this subscription in one job.
+  private stopped = false;
   private readonly budget: DnsBudget;
   private readonly routing: Routing;
   constructor({
@@ -507,6 +509,7 @@ export class WorkerDnsResolver implements AirportDnsResolver {
             checkingPolicy = true;
             await verify?.();
             checkingPolicy = false;
+            if (this.stopped) throw new AirportDnsError("network");
             const timing = this.budget.attempt(options.length - index);
             signal = timing.signal;
             if (useRelay)
@@ -534,13 +537,16 @@ export class WorkerDnsResolver implements AirportDnsResolver {
             response = await attempt(true);
           }
           if (
-            !response.ok ||
+            response.status !== 200 ||
+            response.headers.has("content-range") ||
             response.headers
               .get("content-type")
               ?.split(";")[0]
               ?.trim()
               .toLowerCase() !== "application/dns-message"
           ) {
+            if (response.status === 401 || response.status === 429)
+              this.stopped = true;
             await response.body?.cancel();
             failure =
               response.status === 408 || response.status === 504
@@ -570,7 +576,8 @@ export class WorkerDnsResolver implements AirportDnsResolver {
               ? "no_public_ipv4"
               : "empty";
         } catch (error) {
-          if (checkingPolicy) throw new AirportDnsError("network");
+          if (checkingPolicy || this.stopped)
+            throw new AirportDnsError("network");
           if (
             error instanceof AirportDnsError &&
             error.kind === "budget_exceeded"

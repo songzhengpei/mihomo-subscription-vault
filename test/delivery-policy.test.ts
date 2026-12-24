@@ -88,3 +88,27 @@ describe("download consistency while changing DNS policy", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 });
+
+it.each(["provider/custom", "config/custom"])(
+  "refuses a removed subscription during a slow %s read",
+  async (path) => {
+    const { store, download } = await setup();
+    const get = store.get.bind(store);
+    vi.spyOn(store, "get").mockImplementation(async (key) => {
+      const original = await get(key);
+      if (key.endsWith(".yaml"))
+        await store.delete("providers/custom/latest.json");
+      return original;
+    });
+    expect((await download(path)).status).toBe(503);
+  },
+);
+
+it.each(["sr/sub/custom", "sr/sub/main", "provider/main"])(
+  "does not treat unreadable DNS policy as off for %s",
+  async (path) => {
+    const { store, download } = await setup();
+    await store.put(settings, "{");
+    expect((await download(path)).status).toBe(503);
+  },
+);

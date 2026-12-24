@@ -649,7 +649,8 @@ ${alias ? `hosts:\n  ${host}: ${alias}\n` : ""}`;
     await saveMainProfile(original);
     const reads = vi.spyOn(mockBucket, "get");
     const flower = await handleProvider(new Request(flowerUrl), env, "flower");
-    expect(reads).toHaveBeenCalledTimes(4);
+    expect(reads).toHaveBeenCalledTimes(5);
+    expect(reads.mock.calls.at(-1)?.[0]).toBe("providers/flower/latest.json");
     reads.mockRestore();
     expect(flower.headers.get("cache-control")).toBe("no-store");
     expect(flower.headers.get("subscription-userinfo")).toBe("total=123");
@@ -1292,6 +1293,83 @@ describe("update flow", () => {
     }
   });
 
+  it("stops auto before another exit if the source policy changes", async () => {
+    const relay = vi.fn();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        await storage.saveSourceUrl(
+          testEnv.SUBSCRIPTION_BUCKET,
+          "demo",
+          sourceUrl,
+          undefined,
+          "relay",
+        );
+        return new Response("denied", { status: 403 });
+      }),
+    );
+    const result = await runUpdate("auto", {
+      BROWSER: {} as Fetcher,
+      UPSTREAM_RELAY: { fetch: relay } as unknown as Fetcher,
+    });
+    expect(result.error?.message).toContain("来源设置已变更");
+    expect(browserMock.launch).not.toHaveBeenCalled();
+    expect(relay).not.toHaveBeenCalled();
+  });
+  it("stops a direct redirect when the saved exit changes mid-request", async () => {
+    const direct = vi.fn(async () => {
+      await storage.saveSourceUrl(
+        testEnv.SUBSCRIPTION_BUCKET,
+        "demo",
+        sourceUrl,
+        undefined,
+        "relay",
+      );
+      return new Response(null, {
+        status: 302,
+        headers: { location: "https://cdn.example/sub" },
+      });
+    });
+    vi.stubGlobal("fetch", direct);
+    expect((await runUpdate("direct")).ok).toBe(false);
+    expect(direct).toHaveBeenCalledOnce();
+  });
+  it("rejects plaintext redirects before sending another request", async () => {
+    const direct = vi.fn(
+      async () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: "http://cdn.example/sub" },
+        }),
+    );
+    vi.stubGlobal("fetch", direct);
+    expect((await runUpdate("direct")).ok).toBe(false);
+    expect(direct).toHaveBeenCalledOnce();
+  });
+  it.each([200, 206])(
+    "does not replace a working subscription with parseable partial content (%s)",
+    async (status) => {
+      mockFetch(yaml);
+      expect((await runUpdate("direct")).ok).toBe(true);
+      const original = await mockBucket.head("providers/demo/latest.json");
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          async () =>
+            new Response(yaml.replace("Test", "Partial"), {
+              status,
+              headers:
+                status === 200 ? { "Content-Range": "bytes 0-120/300" } : {},
+            }),
+        ),
+      );
+      expect((await runUpdate("direct")).ok).toBe(false);
+      expect(await mockBucket.head("providers/demo/latest.json")).toEqual(
+        original,
+      );
+    },
+  );
+
   it("persists dedicated relay routing without trying direct or browser", async () => {
     const relay = vi.fn(
       async () =>
@@ -1699,7 +1777,8 @@ describe("update flow", () => {
     await request("https://localhost./", 1);
     await request("http://127.0.0.1/", 2);
     await request("https://example.org/", 4);
-    expect(abort).toHaveBeenCalledTimes(3);
+    await request("http://cdn.example/sub", 1);
+    expect(abort).toHaveBeenCalledTimes(4);
     expect(send).not.toHaveBeenCalled();
     await request("https://example.org/", 3);
     expect(send).toHaveBeenCalledOnce();

@@ -536,7 +536,8 @@ describe("full-config Provider materialization", () => {
       env,
       "flower",
     );
-    expect(spy).toHaveBeenCalledTimes(3);
+    expect(spy).toHaveBeenCalledTimes(4);
+    expect(spy.mock.calls.at(-1)?.[0]).toBe("providers/flower/latest.json");
     expect(await response.text()).toContain("new4.example");
     spy.mockClear();
     const cached = await handleProvider(
@@ -549,7 +550,8 @@ describe("full-config Provider materialization", () => {
     expect(cached.status).toBe(304);
     expect(cached.headers.get("etag")).toEqual(response.headers.get("etag"));
     expect(cached.headers.get("cache-control")).toBe("no-store");
-    expect(spy).toHaveBeenCalledTimes(3);
+    expect(spy).toHaveBeenCalledTimes(4);
+    expect(spy.mock.calls.at(-1)?.[0]).toBe("providers/flower/latest.json");
     spy.mockRestore();
     const pack = async () =>
       new Uint8Array(
