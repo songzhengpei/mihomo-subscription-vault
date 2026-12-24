@@ -521,14 +521,15 @@ export function getAdminHtml(): string {
     }
 
     async function deleteProvider(slug) {
-      if (!await ask('移除订阅','确认从订阅列表移除 "' + slug + '"？历史版本不会被删除。','移除',true)) return;
+      if (!await ask('移除订阅','确认从订阅列表移除 "' + slug + '"？历史版本不会被删除。若 main 依赖此订阅，移除后可能无法使用。','移除',true)) return;
       const generation=sessionGeneration;
       const previous = cachedProviders.slice();
       renderProviders(cachedProviders.filter(p => p.slug !== slug));
       const res = await api('/api/providers/' + encodeURIComponent(slug), { method: 'DELETE' });
       if(generation!==sessionGeneration)return;
       if (res.ok) {
-        showToast('已从订阅列表移除 ' + slug);
+        if(res.data?.aggregateFailed) showToast('已移除 ' + slug + '，main 聚合失败，可在历史版本中恢复','warn');
+        else showToast('已移除 ' + slug + '，可在历史版本的全部订阅中恢复');
         invalidateSecondaryViews();
         if (cachedProviders.some(p => p.slug === 'main')) loadProviders({ silent: true });
       } else {
@@ -595,17 +596,20 @@ export function getAdminHtml(): string {
       let entries = []; // { slug, version, name }
       const slugs = slug ? [slug] : cachedProviders.map(p => p.slug);
 
-      if (slugs.length === 0) {
-        cachedHistoryEntries=[];
-        el.innerHTML = '<div class="empty">暂无订阅</div>';
-        return;
-      }
-
-      const results = await Promise.all(slugs.map(async s => ({
-        slug: s,
-        response: await api('/api/providers/' + encodeURIComponent(s) + '/history'),
-      })));
+      const [results, archive] = await Promise.all([
+        Promise.all(slugs.map(async s => ({
+          slug: s,
+          response: await api('/api/providers/' + encodeURIComponent(s) + '/history'),
+        }))),
+        slug ? null : api('/api/history/removed'),
+      ]);
       if(request!==historyRequest||!loggedIn)return;
+      if(archive?.ok) {
+        for(const item of archive.data) {
+          for(const version of item.versions)
+            entries.push({slug:item.slug, version, name:'已移除 · '+item.slug, removed:true});
+        }
+      }
       for (const result of results) {
         if (!result.response.ok || !result.response.data) continue;
         const name = cachedProviders.find(p => p.slug === result.slug)?.name || result.slug;
@@ -616,10 +620,10 @@ export function getAdminHtml(): string {
 
       cachedHistoryEntries = entries;
       const failed=results.filter(result=>!result.response.ok);
-      if(failed.length){
+      if(failed.length || archive?.ok===false){
         historyLoaded=false;
         byId('history-retry').hidden=false;
-        showStatus(status,false,failed.length+' 个订阅的历史版本读取失败');
+        showStatus(status,false,archive?.ok===false?'已移除订阅读取失败':failed.length+' 个订阅的历史版本读取失败');
         if(!entries.length){el.textContent='';return;}
       }
       renderHistory(entries, slug);
@@ -635,15 +639,19 @@ export function getAdminHtml(): string {
     }
 
     async function doRollback(slug, versionId) {
-      if (!await ask('恢复历史版本','将当前订阅恢复到' + versionLabel(slug, versionId) + '？','恢复版本',true)) return;
+      const restoreRemoved = cachedHistoryEntries.some(e=>e.slug===slug && e.version.versionId===versionId && e.removed);
+      if (!await ask(restoreRemoved?'恢复已移除订阅':'恢复历史版本','将 ' + slug + ' 恢复到' + versionLabel(slug, versionId) + '？','恢复版本',true)) return;
       const generation=sessionGeneration;
       const res = await api('/api/providers/' + encodeURIComponent(slug) + '/rollback', {
         method: 'POST',
-        body: JSON.stringify({ versionId }),
+        body: JSON.stringify({ versionId, restoreRemoved }),
       });
       if(generation!==sessionGeneration)return;
       if (res.ok) {
-        showToast('回滚成功');loadProviders({silent:true});
+        const sync=res.data?.shadowrocketSync;
+        showToast(sync?.outcome==='partial'?'已恢复，但 main 聚合更新失败':sync?.status==='failed'?'已恢复，但小火箭订阅生成失败':restoreRemoved?'已恢复订阅':'回滚成功');
+        await loadProviders({silent:true});
+        if(generation!==sessionGeneration)return;
         loadHistory({ silent: true });
       } else {
         showToast('回滚失败: ' + res.error.message);
@@ -737,11 +745,18 @@ export function getAdminHtml(): string {
       byId('webdav-config-status').classList.remove('show');
     });
 
+    let webdavLoadId = 0;
+    function webdavReady() {
+      if (!webdavEdits.size) return true;
+      showStatus(byId('webdav-config-status'), false, '请先保存修改后的 WebDAV 配置');
+      return false;
+    }
     async function loadWebDAVConfig() {
+      const loadId = ++webdavLoadId;
       try {
         const generation=sessionGeneration;
         const res = await api('/api/webdav/config');
-        if(generation!==sessionGeneration)return;
+        if(loadId!==webdavLoadId || generation!==sessionGeneration)return;
         if(!res.ok){
           webdavLoaded=false;
           showStatus(byId('webdav-config-status'),false,'读取配置失败，请重新进入备份页。');
@@ -779,6 +794,9 @@ export function getAdminHtml(): string {
         const res = await api('/api/webdav/config', { method: 'POST', body: JSON.stringify(config) });
         if (generation !== sessionGeneration) return;
         if (res.ok) {
+          webdavLoadId++;
+          for (const [id, edited] of webdavEdits)
+            if (edited <= revision) webdavEdits.delete(id);
           if ((webdavEdits.get('webdav-password') || 0) <= revision)
             byId('webdav-password').value='***';
           if (webdavRevision === revision) {
@@ -797,7 +815,7 @@ export function getAdminHtml(): string {
     }
 
     async function testWebDAV() {
-      if (backupBusy) return;
+      if (backupBusy || !webdavReady()) return;
       const generation = sessionGeneration;
       const revision = webdavRevision;
       setBackupBusy(true);
@@ -818,8 +836,8 @@ export function getAdminHtml(): string {
 
     async function pushWebDAV() {
       const generation = sessionGeneration;
-      if (backupBusy || !await ask('推送到 WebDAV','将使用已保存的 WebDAV 配置，上传一个以时间戳命名的新 ZIP 备份。','确认推送')) return;
-      if (generation !== sessionGeneration || backupBusy) return;
+      if (backupBusy || !webdavReady() || !await ask('推送到 WebDAV','将使用已保存的 WebDAV 配置，上传一个以时间戳命名的新 ZIP 备份。','确认推送')) return;
+      if (generation !== sessionGeneration || backupBusy || !webdavReady()) return;
       setBackupBusy(true);
       const el = document.getElementById('webdav-status');
       showStatus(el, true, '正在导出并推送到 WebDAV...');
@@ -836,7 +854,7 @@ export function getAdminHtml(): string {
     }
 
     async function pullWebDAV() {
-      if (backupBusy) return;
+      if (backupBusy || !webdavReady()) return;
       const generation=sessionGeneration;
       setBackupBusy(true);
       const el = document.getElementById('webdav-status');
@@ -844,7 +862,7 @@ export function getAdminHtml(): string {
       try {
         const listRes = await api('/api/webdav/list');
         if (generation !== sessionGeneration) return;
-        if (currentTab !== 'backup') {
+        if (currentTab !== 'backup' || !webdavReady()) {
           el.classList.remove('show');
           return;
         }
@@ -878,8 +896,8 @@ export function getAdminHtml(): string {
     async function doPullWebDAV(fileName) {
       const el = document.getElementById('webdav-status');
       const generation = sessionGeneration;
-      if (backupBusy || !await ask('导入备份','确认导入 ' + fileName + '？将验证后覆盖当前订阅。','确认导入',true)) return;
-      if (generation !== sessionGeneration || backupBusy) return;
+      if (backupBusy || !webdavReady() || !await ask('导入备份','确认导入 ' + fileName + '？将验证后覆盖当前订阅。','确认导入',true)) return;
+      if (generation !== sessionGeneration || backupBusy || !webdavReady()) return;
       setBackupBusy(true);
       showStatus(el, true, '正在从 WebDAV 拉取并导入...');
       try {

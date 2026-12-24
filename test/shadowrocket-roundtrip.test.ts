@@ -565,3 +565,49 @@ dns: {nameserver: [https://dns.example/dns-query]}
     expect((await urls(env))[0]?.username).toBe("inline");
   });
 });
+
+it("restores a removed child and refuses a stale restore over an active subscription", async () => {
+  const { env, first } = await setup();
+  const path = "/api/providers/flower";
+  expect(await (await admin(env, path, "DELETE")).json()).toMatchObject({
+    ok: true,
+    data: { aggregateFailed: true },
+  });
+  const archive = async () =>
+    (await admin(env, "/api/history/removed", "GET")).json();
+  expect(await archive()).toMatchObject({
+    ok: true,
+    data: [{ slug: "flower", versions: [{ versionId: first.meta.versionId }] }],
+  });
+  const restore = () =>
+    admin(env, path + "/rollback", "POST", {
+      versionId: first.meta.versionId,
+      restoreRemoved: true,
+    });
+  expect((await restore()).status).toBe(200);
+  expect(await archive()).toEqual({ ok: true, data: [] });
+  expect((await urls(env))[0]?.username).toBe("f1");
+  await upload(env, "flower", flower("new"));
+  expect((await restore()).ok).toBe(false);
+  expect((await urls(env))[0]?.username).toBe("new");
+});
+
+it("records partial publication when the child is ready but main cannot rebuild", async () => {
+  const { env } = await setup();
+  expect((await admin(env, "/api/providers/imm", "DELETE")).status).toBe(200);
+  const res = await uploadWithMode(env, "flower", flower("new"), "off");
+  expect(await res.json()).toMatchObject({
+    ok: true,
+    data: { aggregateFailed: true, shadowrocketSync: { status: "ready" } },
+  });
+  const log = await admin(env, "/api/activity", "GET");
+  expect(await log.json()).toMatchObject({
+    data: expect.arrayContaining([
+      expect.objectContaining({
+        slug: "flower",
+        state: "partial",
+        aggregateFailed: true,
+      }),
+    ]),
+  });
+});

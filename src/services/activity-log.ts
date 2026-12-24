@@ -23,6 +23,7 @@ export interface UpdateActivity {
   sync?: "updated" | "unchanged" | "failed";
   shadowrocketSync?: { status: "failed" };
   isNew?: boolean;
+  aggregateFailed?: boolean;
   settingsFailed?: boolean;
   reason?: string;
   legacy?: boolean;

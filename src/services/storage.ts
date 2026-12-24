@@ -2078,7 +2078,7 @@ export async function rollbackLatest(
   bucket: R2Bucket,
   slug: string,
   targetVersionId: string,
-  expectedLatestEtag?: string,
+  expectedLatestEtag?: string | null,
   deps?: PublishDependencies,
 ): Promise<StoredLatestPointer> {
   // 0. Validate inputs before any R2 reads
@@ -2100,6 +2100,8 @@ export async function rollbackLatest(
   const currentEtag: string | null = currentLatestObj?.etag ?? null;
 
   if (expectedLatestEtag !== undefined && expectedLatestEtag !== currentEtag) {
+    if (expectedLatestEtag === null)
+      throw new Error("同名订阅已存在，请刷新后再试");
     throw new Error("回滚失败：expectedLatestEtag 不匹配当前 latest.json");
   }
 

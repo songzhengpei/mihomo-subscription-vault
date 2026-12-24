@@ -627,3 +627,13 @@ describe("saved activity", () => {
     expect(page.notice()).toContain("更新完成");
   });
 });
+
+it("marks an otherwise successful child update partial if main failed", () => {
+  const page = activityPage("flower");
+  const id = page.startUpdate("flower", "Flower", "upload");
+  page.finishUpdate(id, {
+    ok: true,
+    data: { aggregateFailed: true, shadowrocketSync: { status: "ready" } },
+  });
+  expect(page.notice("flower")).toContain("main 聚合更新失败");
+});

@@ -737,7 +737,9 @@ async function exportLink(slug, kind) {
           ? 'Clash 节点链接（Provider）'
           : 'Clash 完整配置链接';
     if (kind === 'download') {
-      const response = await fetch(await linkPromise, {
+      const path = new globalThis.URL(await linkPromise).pathname;
+      if (!path.startsWith('/config/' + slug + '/')) throw Error('配置地址无效');
+      const response = await fetch(path, {
         redirect: 'error',
         cache: 'no-store',
         signal: sessionRequests.signal,

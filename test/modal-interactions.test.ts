@@ -535,7 +535,7 @@ function backupPage() {
     "URL",
     "setTimeout",
     source +
-      "return {load:loadWebDAVConfig, save:saveWebDAVConfig, push:pushWebDAV, pull:doPullWebDAV, upload:doUnifiedImport, download:doUnifiedExport, reset(){sessionGeneration++;setBackupBusy(false);}};",
+      "return {test:testWebDAV,list:pullWebDAV,load:loadWebDAVConfig, save:saveWebDAVConfig, push:pushWebDAV, pull:doPullWebDAV, upload:doUnifiedImport, download:doUnifiedExport, reset(){sessionGeneration++;setBackupBusy(false);}};",
   )(
     document,
     byId,
@@ -723,4 +723,62 @@ it("does not open the form, insert a row or post when the key store is unavailab
   await page.saveLlmKey();
   expect(insert).not.toHaveBeenCalled();
   expect(api).toHaveBeenCalledExactlyOnceWith("/api/llm/keys");
+});
+
+it("blocks WebDAV actions on unsaved changes until the latest edit is saved", async () => {
+  const page = backupPage();
+  await page.load();
+  const url = page.byId("webdav-url");
+  url.value = "https://example.invalid/new";
+  page.edit({ target: url });
+  page.api.mockClear();
+  await page.test();
+  await page.list();
+  await page.pull("old.zip");
+  await page.push();
+  expect(page.api).not.toHaveBeenCalled();
+  expect(page.show).toHaveBeenCalledTimes(4);
+  const saving = page.save();
+  page.edit({ target: url });
+  await saving;
+  await page.push();
+  expect(page.api).toHaveBeenCalledTimes(1);
+  await page.save();
+  await page.push();
+  expect(page.api).toHaveBeenLastCalledWith("/api/webdav/push", {
+    method: "POST",
+  });
+});
+
+it("offers removed history even with an empty subscription list", async () => {
+  const html = getAdminHtml();
+  const render = vi.fn();
+  const get = () => ({ value: "" });
+  const api = vi.fn().mockResolvedValue({
+    ok: true,
+    data: [{ slug: "flower", versions: [{ versionId: "v1" }] }],
+  });
+  const load = new Function(
+    "api",
+    "byId",
+    "document",
+    "renderHistory",
+    "let historyLoaded=false,loggedIn=true,historyRequest=0,providersLoaded=true,historyFilterSlug='',cachedProviders=[],cachedHistoryEntries=[];" +
+      html.slice(
+        html.indexOf("async function loadHistory("),
+        html.indexOf("async function showMeta("),
+      ) +
+      ";return loadHistory",
+  )(api, get, { getElementById: get }, render);
+  await load();
+  expect(render).toHaveBeenCalledWith(
+    [
+      expect.objectContaining({
+        slug: "flower",
+        removed: true,
+        version: { versionId: "v1" },
+      }),
+    ],
+    "",
+  );
 });

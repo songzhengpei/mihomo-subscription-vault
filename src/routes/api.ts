@@ -528,6 +528,7 @@ export async function handleApi(
         notes.push(result.mainConfigSync.message);
       if (result.shadowrocketSync?.status === "failed")
         notes.push("小火箭订阅生成失败");
+      if (result.aggregateFailed) notes.push("main 聚合更新失败");
       if (!result.settingsSaved) notes.push("来源设置未保存");
       if (trace.stagingSaved === false) notes.push("发布记录未保存");
       const activitySaved = await record({
@@ -547,6 +548,7 @@ export async function handleApi(
           result.shadowrocketSync?.status === "failed"
             ? { status: "failed" }
             : undefined,
+        aggregateFailed: result.aggregateFailed,
         settingsFailed: !result.settingsSaved,
         reason: notes.join("。") || undefined,
       });
@@ -562,6 +564,7 @@ export async function handleApi(
           sha256: result.meta.sha256,
           sourceHost: result.meta.sourceHost,
           updatedAt: result.meta.createdAt,
+          aggregateFailed: result.aggregateFailed,
           mainConfigSync: result.mainConfigSync,
           shadowrocketSync: result.shadowrocketSync,
           fetchMethod: result.fetchMethod,
@@ -649,6 +652,21 @@ export async function handleApi(
     }
   }
 
+  if (path === "/api/history/removed" && request.method === "GET") {
+    if (!verifyAdminAuth(request, env))
+      return errorResponse("UNAUTHORIZED", "管理员身份验证失败", 401);
+    const bucket = env.SUBSCRIPTION_BUCKET;
+    const slugs = (await storage.listSlugs(bucket)).filter(validateSlug);
+    const removed = await storage.mapWithConcurrency(slugs, 4, async (slug) => {
+      if (await bucket.head(`providers/${slug}/latest.json`)) return null;
+      const versions = await storage.listVersions(bucket, slug);
+      return versions.length && !versions.some((v) => v.isCurrent)
+        ? { slug, versions }
+        : null;
+    });
+    return json({ ok: true, data: removed.filter(Boolean) });
+  }
+
   // GET /api/providers/:slug/history
   const historyMatch = path.match(/^\/api\/providers\/([^/]+)\/history$/);
   if (historyMatch && request.method === "GET") {
@@ -696,6 +714,7 @@ export async function handleApi(
         env.SUBSCRIPTION_BUCKET,
         slug,
         body.versionId,
+        body.restoreRemoved === true ? null : undefined,
       );
 
       const isV1 = "schemaVersion" in result;
@@ -873,8 +892,14 @@ export async function handleApi(
     }
     try {
       await storage.deleteProviderPointer(env.SUBSCRIPTION_BUCKET, slug);
-      await syncAfterChange(env, { slug, deleted: true });
-      return json({ ok: true, data: { slug } });
+      const sync = await syncAfterChange(env, { slug, deleted: true });
+      return json({
+        ok: true,
+        data: {
+          slug,
+          aggregateFailed: sync.main?.status === "failed" || undefined,
+        },
+      });
     } catch (e) {
       return errorResponse(
         "DELETE_FAILED",

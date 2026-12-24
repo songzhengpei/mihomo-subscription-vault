@@ -148,7 +148,9 @@ describe("admin unified import UI", () => {
     expect(local).toContain("导入订阅备份");
     expect(local).toContain("'确认导入'");
     expect(local).not.toContain("恢复版本");
-    expect(html).toContain("ask('恢复历史版本'");
+    expect(html).toContain(
+      "ask(restoreRemoved?'恢复已移除订阅':'恢复历史版本'",
+    );
     expect(html).toContain("ask('推送到 WebDAV'");
     expect(html).toContain("renderVersionDetails(entry)");
   });
@@ -446,7 +448,7 @@ describe("admin unified import UI", () => {
       [shadowrocketUrl],
     ]);
     expect(fetch).toHaveBeenCalledWith(
-      configUrl,
+      "/config/main/demo",
       expect.objectContaining({ redirect: "error" }),
     );
     expect(anchor.download).toBe("main.yaml");

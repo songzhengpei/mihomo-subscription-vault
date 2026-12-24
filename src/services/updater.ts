@@ -669,6 +669,7 @@ export async function updateProvider(
 ): Promise<{
   meta: ProviderMeta;
   isNew: boolean;
+  aggregateFailed?: boolean;
   mainConfigSync?: ImmMainSyncResult;
   shadowrocketSync?: ShadowrocketSync;
   fetchMethod: Exclude<FetchMode, "auto"> | "upload";
@@ -989,8 +990,13 @@ export async function updateProvider(
     };
 
     next("sync");
-    const { mainConfigSync, shadowrocketSync } = !settingsSaved
+    const {
+      main: aggregate,
+      mainConfigSync,
+      shadowrocketSync,
+    } = !settingsSaved
       ? {
+          main: undefined,
           mainConfigSync: undefined,
           shadowrocketSync: {
             status: "failed" as const,
@@ -1011,9 +1017,11 @@ export async function updateProvider(
             : undefined,
           mode,
         );
+    const aggregateFailed = slug !== "main" && aggregate?.status === "failed";
     syncStatus = mainConfigSync?.status;
     status =
       syncStatus === "failed" ||
+      aggregateFailed ||
       shadowrocketSync?.status === "failed" ||
       !settingsSaved ||
       !stagingSaved
@@ -1022,6 +1030,7 @@ export async function updateProvider(
     return {
       meta: legacyMeta,
       isNew,
+      aggregateFailed: aggregateFailed || undefined,
       mainConfigSync,
       shadowrocketSync,
       fetchMethod,

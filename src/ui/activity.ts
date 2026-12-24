@@ -72,10 +72,11 @@ export const activityScript = String.raw`
       return '请检查订阅来源后重试';
     }
 
-    function partialUpdate(settingsFailed, sync, stagingFailed, shadowrocketFailed) {
+    function partialUpdate(settingsFailed, sync, stagingFailed, shadowrocketFailed, aggregateFailed) {
       const notes = [];
       if (settingsFailed) notes.push('来源设置未保存');
       if (sync === 'failed') notes.push('主配置未同步');
+      if (aggregateFailed) notes.push('main 聚合更新失败');
       if (shadowrocketFailed) notes.push('小火箭订阅生成失败');
       if (stagingFailed) notes.push('发布记录未保存');
       return '订阅已保存，' + (notes.join('，') || '部分操作未完成');
@@ -105,7 +106,7 @@ export const activityScript = String.raw`
           (row.state === 'partial' && String(row.reason).includes('小火箭订阅生成失败'));
         const state = row.state === 'success' && shadowrocketFailed ? 'partial' : row.state;
         const reason = state === 'failure' ? updateFailure(row.reason) :
-          state === 'partial' ? partialUpdate(row.settingsFailed, row.sync, row.trace?.stagingSaved === false, shadowrocketFailed) : '';
+          state === 'partial' ? partialUpdate(row.settingsFailed, row.sync, row.trace?.stagingSaved === false, shadowrocketFailed, row.aggregateFailed) : '';
         next.set(row.id, {
           slug: row.slug, state, started: row.started,
           channel: activityChannel(row.method, row.trace),
@@ -188,11 +189,11 @@ export const activityScript = String.raw`
         const sync = data.mainConfigSync?.status;
         const stagingFailed = res.trace?.stagingSaved === false;
         const shadowrocketFailed = data.shadowrocketSync?.status === 'failed';
-        const partial = sync === 'failed' || data.settingsSaved === false || stagingFailed || shadowrocketFailed;
+        const partial = sync === 'failed' || data.settingsSaved === false || stagingFailed || shadowrocketFailed || data.aggregateFailed;
         item.state = partial ? 'partial' : 'success';
         item.nodes = Number.isInteger(data.nodeCount) && data.nodeCount >= 0 ? data.nodeCount : null;
         item.unchanged = data.isNew === false;
-        if (partial) item.reason = partialUpdate(data.settingsSaved === false, sync, stagingFailed, shadowrocketFailed);
+        if (partial) item.reason = partialUpdate(data.settingsSaved === false, sync, stagingFailed, shadowrocketFailed, data.aggregateFailed);
       } else {
         item.state = 'failure';
         item.reason = updateFailure(res?.error?.message) || '请检查历史版本后重试';

@@ -77,6 +77,7 @@ export interface UpdateRequest {
 }
 
 export interface RollbackRequest {
+  restoreRemoved?: boolean;
   versionId: string;
 }
 

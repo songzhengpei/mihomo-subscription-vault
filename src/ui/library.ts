@@ -235,7 +235,7 @@ export const libraryScript = String.raw`
         html += '<button class="row-main" title="下载完整配置" data-lib-action="download">下载配置</button>';
         html += '<button data-lib-action="details" aria-label="版本详情 ' + esc(subject) + '">详情</button>';
         if (!v.isCurrent) {
-          html += '<button data-lib-action="rollback">回滚</button>';
+          html += '<button data-lib-action="rollback">' + (e.removed ? '恢复订阅' : '回滚') + '</button>';
           html += deleteButton('删除版本',subject);
         }
         html += '</div></div>';
