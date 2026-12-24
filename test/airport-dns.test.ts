@@ -2,6 +2,7 @@ import { decode, encode, type Answer } from "dns-packet";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AirportDnsError,
+  DnsBudget,
   airportDnsTargets,
   dnsPolicyValue,
   dnsResolutionMode,
@@ -396,5 +397,131 @@ describe("one bounded resolver per update", () => {
       }),
     ).rejects.toThrow(/预算/);
     expect(lookup).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("job DNS limits", () => {
+  it("T11 counts direct and 403 relay separately, cancelling the first body", async () => {
+    const cancel = vi.fn();
+    const direct = vi.fn(
+      async () => new Response(new ReadableStream({ cancel }), { status: 403 }),
+    );
+    vi.stubGlobal("fetch", direct);
+    const send = vi.fn(async (_url: string, _init: RequestInit) => {
+      const response = reply([A("8.8.8.8")]);
+      response.headers.set("X-Vault-Relay", "1");
+      return response;
+    });
+    const resolver = new WorkerDnsResolver({
+      budget: new DnsBudget(2),
+      routing: { mode: "auto", relay: { fetch: send } as unknown as Fetcher },
+    });
+    expect((await resolver.resolveA(query)).ip).toBe("8.8.8.8");
+    await expect(
+      resolver.resolveA({ ...query, domain: "other.example" }),
+    ).rejects.toMatchObject({ kind: "budget_exceeded" });
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(direct).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0]?.[0]).toBe("http://upstream-relay.internal/doh");
+    expect(JSON.parse(String(send.mock.calls[0]?.[1].body))).toMatchObject({
+      url: endpoint,
+      timeoutMs: 4500,
+    });
+  });
+  it.each([401, 404, 429, 500, 503, "offline", "timeout"])(
+    "does not retry %s via relay",
+    async (status) => {
+      const send = vi.fn();
+      const direct = vi.fn(async () => {
+        if (typeof status === "string")
+          throw new DOMException(
+            "failed",
+            status === "timeout" ? "TimeoutError" : "Error",
+          );
+        return new Response(null, { status });
+      });
+      vi.stubGlobal("fetch", direct);
+      const resolver = new WorkerDnsResolver({
+        routing: { mode: "auto", relay: { fetch: send } as unknown as Fetcher },
+      });
+      await expect(
+        resolver.resolveA({ ...query, endpoints: [endpoint, endpoint + "2"] }),
+      ).rejects.toBeInstanceOf(AirportDnsError);
+      expect(direct).toHaveBeenCalledTimes(2);
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+  it("T12 globally caps attempts and parallelism across isolated subscription caches", async () => {
+    const directFetch = vi.fn();
+    vi.stubGlobal("fetch", directFetch);
+    let active = 0,
+      peak = 0;
+    const send = vi.fn(async (_url: string, _init: RequestInit) => {
+      peak = Math.max(peak, ++active);
+      await new Promise((r) => setTimeout(r, 2));
+      active--;
+      const r = reply([A("8.8.8.8")]);
+      r.headers.set("X-Vault-Relay", "1");
+      return r;
+    });
+    const budget = new DnsBudget();
+    const results = await Promise.allSettled(
+      Array.from({ length: 26 }, () =>
+        new WorkerDnsResolver({
+          budget,
+          routing: {
+            mode: "relay",
+            relay: { fetch: send } as unknown as Fetcher,
+          },
+        }).resolveA(query),
+      ),
+    );
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(24);
+    expect(results.slice(24)).toEqual([
+      expect.objectContaining({
+        reason: expect.objectContaining({ kind: "budget_exceeded" }),
+      }),
+      expect.objectContaining({
+        reason: expect.objectContaining({ kind: "budget_exceeded" }),
+      }),
+    ]);
+    expect(peak).toBe(2);
+    expect(send).toHaveBeenCalledTimes(24);
+    for (const [path, init] of send.mock.calls) {
+      expect(path).toBe("http://upstream-relay.internal/doh");
+      expect(JSON.parse(String(init.body)).url).toBe(endpoint);
+    }
+    expect(directFetch).not.toHaveBeenCalled();
+  });
+  it("reserves time for all four endpoints including the relay response", async () => {
+    const directFetch = vi.fn();
+    vi.stubGlobal("fetch", directFetch);
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const send = vi.fn(async (_url: string, _init: RequestInit) => {
+      now += 3750;
+      return new Response(null, {
+        status: 502,
+        headers: { "X-Vault-Relay-Error": "TIMEOUT" },
+      });
+    });
+    const resolver = new WorkerDnsResolver({
+      routing: { mode: "relay", relay: { fetch: send } as unknown as Fetcher },
+    });
+    const endpoints = [1, 2, 3, 4].map((i) => endpoint + i);
+    await expect(
+      resolver.resolveA({ domain, endpoints }),
+    ).rejects.toMatchObject({ kind: "budget_exceeded" });
+    expect(
+      send.mock.calls.map(([path, init]) => [
+        path,
+        JSON.parse(String(init.body)).url,
+        JSON.parse(String(init.body)).timeoutMs,
+      ]),
+    ).toEqual(
+      endpoints.map((url) => ["http://upstream-relay.internal/doh", url, 3250]),
+    );
+    expect(directFetch).not.toHaveBeenCalled();
   });
 });

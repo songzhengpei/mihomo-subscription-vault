@@ -181,4 +181,35 @@ npx wrangler vpc service update <SERVICE_ID> --name <CURRENT_NAME> --type http -
 
 点击「更新」沿用已保存的地址和方式。「仅私有中继」跳过直连和浏览器。中继不会代登录、生成 Token 或打开机场的下载窗口。家庭路由器其他代理插件也可能改变出口，遇到 403 要分别检查官网授权、UA 和网络。
 
-升级前在私有位置备份当前脚本、Compose、环境文件、镜像版本与 Tunnel Token。仅替换需要更新的受控文件，再执行 `docker compose up -d --build` 和第 4 节验证。不要把含 Token 的整个目录发给构建器。回切时还原上一组配置和镜像。若彻底撤回中继，先把相关来源改为可用的直连、浏览器或文件更新，再移除 Worker 绑定和专用容器。
+## 升级至 Relay v2
+
+**先升级家庭中继，确认私有绑定能访问 v2，再部署 Worker。** 旧中继的健康检查也会成功，但它没有 `/doh`。首次配置 GID 的 `update-istoreos-relay.ps1` 会复用现有镜像，不能用来升级代码。`prepare-home-relay.sh` 仅用于全新目录。
+
+升级前，在私有位置备份脚本、Compose、环境文件、镜像和 Tunnel Token。检查当前部署使用仓库中的 `docker-compose.yml` 和可选的 `docker-compose.override.yml`、镜像名 `mihomo-subscription-relay:local`，并确认 Docker 可以构建 Node 24 镜像。仅在家庭直连部署使用本流程。v2 使用已校验的 IP 建立 HTTPS 连接并保留域名证书验证，不能使用旧版依赖环境代理的 VPS 配置。保持 `NODE_USE_ENV_PROXY=0`。
+
+在 Windows 仓库根目录使用已验证主机密钥的 SSH 别名运行以下命令。入口通过标准输入传送新版 JS 与升级脚本。默认部署目录为 `/mnt/mydisk/mihomo-subscription-relay`，可用 `-Directory` 指定。
+
+```powershell
+.\deploy\upgrade-istoreos-relay.ps1 -Router my-router
+```
+
+也可以将两个新版文件单独传到路由器私有暂存目录，在原部署目录执行以下命令。不要提前覆盖正在使用的脚本。
+
+```sh
+cd /mnt/mydisk/mihomo-subscription-relay
+sh /root/stage/upgrade-istoreos-relay.sh /root/stage/upstream-relay.mjs
+curl -q -fsS --noproxy '*' http://127.0.0.1:8788/health
+curl -q -fsS --noproxy '*' http://127.0.0.1:8788/capabilities
+```
+
+脚本给当前运行的镜像打上 `rollback-<时间>-<进程号>` 标签，只将 Dockerfile 与新版 JS 放入构建目录。仅重建 relay，保留 tunnel、token 和覆盖文件。验收会核对镜像 ID、有覆盖文件时的有效 GID 65534、健康响应 `{"ok":true}` 和能力响应 `{"version":2,"fetch":true,"doh":true}`。切换后任一检查失败会自动恢复旧脚本、旧镜像标签和 relay 容器。若 Docker 自身故障导致回滚失败，保留终端输出中的回滚标签及 `.relay-upgrade-lock/previous`，先恢复 Docker，再核对脚本、镜像和容器。确认没有升级进程后再处理残留的锁目录。
+
+在 Worker 侧通过私有绑定检查 `GET /capabilities`，确认所有在线连接器都指向已升级的中继。用独立测试桶和模拟数据检查更新与刷新。**不要直接回滚至旧 Worker**，旧逻辑会从 Worker 直连专属 DoH。发生故障时暂停更新和 DNS 刷新，保留已发布的可用快照及仅中继策略。需要回切中继时可恢复备份脚本，将记录的回滚镜像重新打上 `mihomo-subscription-relay:local` 标签，使用 `docker compose up -d --no-deps --force-recreate --no-build --pull never relay` 恢复服务。
+
+### 出口与失败处理
+
+- `relay` 同时约束订阅获取和专属 DoH。未绑定、离线、超时、协议不匹配都会停止相应请求。文件上传与 ZIP 导入保留已有出口。绑定中继后，未保存出口的 `imm` 默认走中继。未绑定时，未指定出口仍沿用原有自动模式。需要强制仅家庭出口时应显式保存 `relay`，保留该绑定。
+- `auto` 会先发起直连，专属 DoH 仅在 403 时尝试中继。`direct` 和 `browser` 的 DoH 都走 Worker 直连。`main` 内联解析在依赖仅中继订阅或共用其端点时提升到中继，显式指定直连或浏览器除外。订阅链接、DoH 路径和 DNS 报文不要写入日志。
+- 一次级联共享 15 秒、24 次 HTTP 请求和最多 2 个并发查询。每个订阅分别缓存结果，托管配置与同一 `imm` 的小火箭同步复用查询。失败时请查看管理页诊断，避免重复刷新。
+- 出口切换期间，R2 的 `vault/routes/<slug>.state` 阻止并发联网。保存失败后显示部分成功，状态为 `blocked` 时可明确选择仅私有中继重新在线更新。若设置损坏或中断留下 `pending:` 状态，先停写，核对已发布版本和操作记录，从可信备份恢复匹配的来源设置及出口状态，避免直接删除保护记录。
+- 私有 `POST /doh` 接收 JSON 字段 `url`、`query`（标准 Base64）和 `timeoutMs`。请求最多 8192 字节，URL 最长 2048 字符，DNS 查询 12 至 4096 字节，响应最多 65535 字节。只用 HTTPS，不跟随跳转。默认允许 443、44443。确有需要时通过 relay 容器的 `RELAY_DOH_PORTS` 增加逗号分隔的端口（443 或 1024 至 65535）。旧 Compose 需在 relay 的 environment 中显式传入该变量。`/fetch` 始终只允许 443。

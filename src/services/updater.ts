@@ -1,3 +1,4 @@
+import { effectiveMode } from "./airport-dns.ts";
 import type {
   DnsMode,
   Env,
@@ -305,6 +306,7 @@ async function fetchWithPrivateRelay(
     {
       method: "POST",
       signal: AbortSignal.timeout(config.fetchTimeoutMs),
+      redirect: "manual",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         url,
@@ -638,12 +640,22 @@ export async function updateProvider(
     }
 
     // Explicit routes never disclose a URL to a different exit on failure.
-    const mode =
-      requestedMode ??
-      (stored && typeof source === "string"
-        ? (await storage.getProviderSourceSettings(bucket, slug)).fetchMode
-        : undefined) ??
-      "auto";
+    const prior = await storage.readNetworkSettings(bucket, slug);
+    const online = typeof source === "string";
+    if (
+      prior.corrupted &&
+      online &&
+      !(prior.blocked && requestedMode === "relay")
+    )
+      throw new Error("订阅来源设置无法确认");
+    const mode = effectiveMode(
+      env,
+      slug,
+      online ? (requestedMode ?? prior.fetchMode) : prior.fetchMode,
+    );
+    const changeSettings = online || !stored || dnsMode !== undefined;
+    let finish:
+      Awaited<ReturnType<typeof storage.beginRouteChange>> | undefined;
     trace.mode = typeof source === "string" ? mode : "upload";
     next("fetch");
     const fetchStartedAt = Date.now();
@@ -769,6 +781,13 @@ export async function updateProvider(
       // 8. Publish V1 version — V1 kernel handles ALL dedup/idempotency
       // Pass expectedLatestEtag for CAS: reject if pointer changed during fetch
       next("publish");
+      if (changeSettings)
+        finish = await storage.beginRouteChange(
+          bucket,
+          slug,
+          online && mode === "relay",
+          prior,
+        );
       published = await storage.publishProviderVersion(
         bucket,
         {
@@ -801,6 +820,7 @@ export async function updateProvider(
         waitUntil,
       );
     } catch (error) {
+      await finish?.("abort");
       trace.stagingSaved = true;
       await storage
         .recordStaging(bucket, slug, requestId, stagingMeta, {
@@ -839,6 +859,14 @@ export async function updateProvider(
     if (staging.status === "rejected")
       console.warn("staging:completion-failed", { slug, requestId });
     settingsSaved = settings.status === "fulfilled";
+    try {
+      await finish?.(
+        settingsSaved ? "saved" : "failed",
+        online ? mode : prior.fetchMode,
+      );
+    } catch {
+      settingsSaved = false;
+    }
     stagingSaved = staging.status === "fulfilled";
     trace.stagingSaved = stagingSaved;
     if (typeof source === "string" || !stored || dnsMode !== undefined)
@@ -866,18 +894,28 @@ export async function updateProvider(
     };
 
     next("sync");
-    const { mainConfigSync, shadowrocketSync } = await syncAfterPublish(
-      env,
-      { pointer: published.latest, meta: published.meta, rawText },
-      requestId,
-      slug === "imm"
-        ? {
-            version: published.versionId,
-            upstream: validation.fullConfig,
-            proxies: providerProxies,
-          }
-        : undefined,
-    );
+    const { mainConfigSync, shadowrocketSync } = !settingsSaved
+      ? {
+          mainConfigSync: undefined,
+          shadowrocketSync: {
+            status: "failed" as const,
+            code: "DNS_NOT_READY" as const,
+            reason: "来源设置未保存，已暂停解析",
+          },
+        }
+      : await syncAfterPublish(
+          env,
+          { pointer: published.latest, meta: published.meta, rawText },
+          requestId,
+          slug === "imm"
+            ? {
+                version: published.versionId,
+                upstream: validation.fullConfig,
+                proxies: providerProxies,
+              }
+            : undefined,
+          mode,
+        );
     syncStatus = mainConfigSync?.status;
     status =
       syncStatus === "failed" ||

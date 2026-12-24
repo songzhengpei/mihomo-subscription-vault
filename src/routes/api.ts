@@ -169,7 +169,12 @@ export async function handleApi(
         env.TRUSTED_PUBLIC_ORIGINS?.split(",").map((origin) => origin.trim()),
       );
       const result = await executeUnifiedImport(env.SUBSCRIPTION_BUCKET, plan);
-      await syncImported(env, result.providers, result.dependencies);
+      await syncImported(
+        env,
+        result.providers,
+        result.dependencies,
+        result.failedSettings,
+      );
       return new Response(JSON.stringify({ ok: true, data: result }), {
         status: 200,
         headers,
@@ -180,6 +185,9 @@ export async function handleApi(
           env,
           error.committedProviders,
           error.committedDependencies,
+          [...error.committedProviders, ...error.committedDependencies].map(
+            (c) => c.slug,
+          ),
         );
         return new Response(
           JSON.stringify({
@@ -378,6 +386,7 @@ export async function handleApi(
         env,
         importResult.providers,
         importResult.dependencies,
+        importResult.failedSettings,
       );
       return json({ ok: true, data: importResult }, 200);
     } catch (error) {
@@ -392,6 +401,9 @@ export async function handleApi(
           env,
           error.committedProviders,
           error.committedDependencies,
+          [...error.committedProviders, ...error.committedDependencies].map(
+            (c) => c.slug,
+          ),
         );
         return json(
           {
@@ -759,6 +771,10 @@ export async function handleApi(
       env.SUBSCRIPTION_BUCKET,
       readDeliveryStatus,
     );
+    if (env.UPSTREAM_RELAY) {
+      const imm = providers.find((p) => p.slug === "imm");
+      if (imm && !imm.fetchMode) imm.fetchMode = "relay";
+    }
     return json({ ok: true, data: providers });
   }
 

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   fetchRemoteSubscription,
+  fetchRemoteDoh,
   createRelayServer,
   isPrivateAddress,
   resolvePublicAddresses,
@@ -216,3 +217,232 @@ describe("private upstream relay", () => {
     ).rejects.toThrow("RESPONSE_TOO_LARGE");
   });
 });
+
+const dohInput = {
+  url: "https://dns.example:44443/private",
+  query: Buffer.alloc(12).toString("base64"),
+  timeoutMs: 1200,
+};
+const mime = "application/dns-message";
+async function withRelay(
+  fetchImpl: ReturnType<typeof vi.fn>,
+  run: (base: string) => Promise<void>,
+) {
+  const server = createRelayServer({ fetchImpl, resolver: publicResolver });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    await run(
+      "http://127.0.0.1:" + (server.address() as { port: number }).port,
+    );
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
+describe("v2 relay", () => {
+  it("T13/T14 preserves health, advertises capabilities and forwards maximum packets", async () => {
+    const fetchImpl = vi.fn(
+      async (_url: URL, _init: RequestInit) =>
+        new Response(new Uint8Array(65535), {
+          headers: {
+            "Content-Type": mime,
+            Age: "30",
+            "Set-Cookie": "private",
+            Location: "private",
+          },
+        }),
+    );
+    await withRelay(fetchImpl, async (base) => {
+      expect(await (await fetch(base + "/health")).text()).toBe('{"ok":true}');
+      expect(await (await fetch(base + "/capabilities")).json()).toEqual({
+        version: 2,
+        fetch: true,
+        doh: true,
+      });
+      const input = {
+        ...dohInput,
+        url: dohInput.url.padEnd(2048, "a"),
+        query: Buffer.alloc(4096).toString("base64"),
+      };
+      const response = await fetch(base + "/doh", {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+      expect(response.status).toBe(200);
+      expect(response.headers.get("X-Vault-Relay")).toBe("1");
+      expect(response.headers.get("Age")).toBe("30");
+      expect(response.headers.has("set-cookie")).toBe(false);
+      expect(response.headers.has("location")).toBe(false);
+      expect((await response.arrayBuffer()).byteLength).toBe(65535);
+      expect(fetchImpl).toHaveBeenCalledWith(
+        new URL(input.url),
+        expect.objectContaining({
+          addresses: [{ address: "203.0.114.10", family: 4 }],
+          method: "POST",
+          redirect: "manual",
+          headers: expect.objectContaining({
+            "Content-Type": mime,
+            Accept: mime,
+          }),
+          body: Buffer.alloc(4096),
+        }),
+      );
+      for (const [path, body] of [
+        ["/doh", "x".repeat(8193)],
+        ["/fetch", "x".repeat(4097)],
+      ] as const) {
+        const bad = await fetch(base + path, { method: "POST", body });
+        expect(bad.status).toBe(502);
+        expect(bad.headers.get("X-Vault-Relay-Error")).toBe(
+          "REQUEST_TOO_LARGE",
+        );
+      }
+      expect(fetchImpl).toHaveBeenCalledOnce();
+    });
+  });
+  it.each([11, 4097])(
+    "T14 rejects %i byte queries and noncanonical base64",
+    async (size) => {
+      const fetchImpl = vi.fn();
+      for (const query of [
+        Buffer.alloc(size).toString("base64"),
+        dohInput.query + "!",
+      ])
+        await expect(
+          fetchRemoteDoh(
+            { ...dohInput, query },
+            { fetchImpl, resolver: publicResolver },
+          ),
+        ).rejects.toThrow("REQUEST_BODY");
+      expect(fetchImpl).not.toHaveBeenCalled();
+    },
+  );
+  it("isolates allowed ports and rejects mixed address sets", async () => {
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(Buffer.alloc(12), { headers: { "Content-Type": mime } }),
+    );
+    const options = { fetchImpl, resolver: publicResolver };
+    const url = "https://dns.example:8443/private";
+    await expect(fetchRemoteDoh({ ...dohInput, url }, options)).rejects.toThrow(
+      "URL_PORT",
+    );
+    try {
+      vi.stubEnv("RELAY_DOH_PORTS", "8443");
+      expect((await fetchRemoteDoh({ ...dohInput, url }, options)).status).toBe(
+        200,
+      );
+      await expect(fetchRemoteSubscription({ url }, options)).rejects.toThrow(
+        "URL_PORT",
+      );
+      await expect(
+        fetchRemoteDoh(dohInput, {
+          fetchImpl,
+          resolver: vi
+            .fn()
+            .mockResolvedValue([
+              { address: "8.8.8.8" },
+              { address: "192.168.0.1" },
+            ]),
+        }),
+      ).rejects.toThrow("URL_PRIVATE");
+      for (const invalid of ["22", "65536", "1.2", "NaN"]) {
+        vi.stubEnv("RELAY_DOH_PORTS", invalid);
+        await expect(fetchRemoteDoh(dohInput, options)).rejects.toThrow(
+          "URL_PORT",
+        );
+      }
+      expect(fetchImpl).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+  it.each([302, 403, 500, 200])(
+    "discards unsafe upstream bodies and headers (%s)",
+    async (status) => {
+      const cancel = vi.fn();
+      const fetchImpl = vi.fn().mockResolvedValue(
+        new Response(new ReadableStream({ cancel }), {
+          status,
+          headers: {
+            Location: dohInput.url,
+            "Content-Type": "text/plain",
+            "Set-Cookie": "secret",
+          },
+        }),
+      );
+      await withRelay(fetchImpl, async (base) => {
+        const response = await fetch(base + "/doh", {
+          method: "POST",
+          body: JSON.stringify(dohInput),
+          redirect: "manual",
+        });
+        expect(response.status).toBe(status === 200 ? 502 : status);
+        expect(response.headers.has("location")).toBe(false);
+        expect(response.headers.has("set-cookie")).toBe(false);
+        expect(await response.text()).not.toContain("private");
+        expect(cancel).toHaveBeenCalledOnce();
+        expect(fetchImpl).toHaveBeenCalledOnce();
+      });
+    },
+  );
+  it("rejects oversized DNS answers", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(
+      new Response(new Uint8Array(65536), {
+        headers: { "Content-Type": mime },
+      }),
+    );
+    await expect(
+      fetchRemoteDoh(dohInput, { fetchImpl, resolver: publicResolver }),
+    ).rejects.toThrow("RESPONSE_TOO_LARGE");
+  });
+});
+
+// Exercise the production HTTPS adapter without opening any external sockets.
+const httpsRequest = vi.hoisted(() => vi.fn());
+vi.mock("node:https", () => ({ request: httpsRequest }));
+it.each(["fetch", "doh"])(
+  "pins %s socket lookup to validated IPs and retains the TLS hostname",
+  async (route) => {
+    const { Readable } = await import("node:stream");
+    const resolver = vi
+      .fn()
+      .mockResolvedValueOnce([{ address: "8.8.8.8", family: 4 }])
+      .mockResolvedValue([{ address: "127.0.0.1", family: 4 }]);
+    httpsRequest.mockReset().mockImplementation((url, options, respond) => {
+      expect(url.hostname).toBe("dns.example");
+      expect(options.agent).toBe(false);
+      expect(options.rejectUnauthorized).not.toBe(false);
+      const done = vi.fn();
+      options.lookup(url.hostname, { all: true }, done);
+      expect(done).toHaveBeenCalledWith(null, [
+        { address: "8.8.8.8", family: 4 },
+      ]);
+      options.lookup(url.hostname, { all: false }, done);
+      expect(done).toHaveBeenLastCalledWith(null, "8.8.8.8", 4);
+      return {
+        on: vi.fn(),
+        end() {
+          const stream = Readable.from([Buffer.alloc(12)], {
+            objectMode: false,
+          });
+          respond(
+            Object.assign(stream, {
+              statusCode: 200,
+              headers: { "content-type": mime },
+            }),
+          );
+        },
+      };
+    });
+    const result =
+      route === "doh"
+        ? await fetchRemoteDoh(dohInput, { resolver })
+        : await fetchRemoteSubscription(
+            { url: "https://dns.example/sub" },
+            { resolver },
+          );
+    expect(result.body.byteLength).toBe(12);
+    expect(httpsRequest).toHaveBeenCalledOnce();
+    expect(resolver).toHaveBeenCalledOnce();
+  },
+);

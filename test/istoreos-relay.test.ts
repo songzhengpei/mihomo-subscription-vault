@@ -141,3 +141,73 @@ it("reports differing exits without printing public IPs or response text", () =>
   expect(result.stdout).toContain("distinct exits: 2");
   expect(result.stdout).not.toMatch(/192\.0\.2|private/);
 });
+
+it.each(["success", "old", "gid", "health", "start", "activated"])(
+  "upgrades only relay and verifies rollback (%s)",
+  (scenario) => {
+    const { file, run } = fixture();
+    for (const name of [
+      "Dockerfile",
+      "docker-compose.yml",
+      "docker-compose.override.yml",
+      "tunnel-token",
+      "upstream-relay.mjs",
+    ])
+      writeFileSync(file(name), "old");
+    writeFileSync(file("stage"), "new");
+    const mock = `
+set -- stage
+mkdir direct-20261224-120000
+cp docker-compose.override.yml direct-20261224-120000/direct.yml
+echo old > running
+docker(){
+ echo "$*" >> commands
+ case "$*" in
+   *working_dir*) pwd -P ;;
+   *config_files*) echo "$(pwd -P)/docker-compose.yml,$(pwd -P)/${scenario === "activated" ? "direct-20261224-120000/direct.yml" : "docker-compose.override.yml"}" ;;
+   *Config.Image*) echo mihomo-subscription-relay:local ;;
+   inspect*) cat running ;;
+   "image inspect"*) echo new ;;
+   "image tag"*"candidate-"*) echo new > tag ;;
+   "image tag"*"rollback-"*"relay:local") echo old > tag ;;
+   build*) test "$(cat .relay-upgrade-lock/build/upstream-relay.mjs)" = new && test ! -e .relay-upgrade-lock/build/tunnel-token ;;
+   compose*" up "*)
+      cp tag running
+      if [ "${scenario}" = start ] && [ "$(cat tag)" = new ]; then return 1; fi ;;
+   exec*) echo ${scenario === "gid" ? 1000 : 65534} ;;
+ esac
+}
+curl(){
+ case "$*" in
+   */health) echo '${scenario === "health" ? "bad" : '{"ok":true}'}' ;;
+   */capabilities) echo '${scenario === "old" ? "404" : '{"version":2,"fetch":true,"doh":true}'}' ;;
+ esac
+}
+`;
+    const result = run(mock + script("upgrade-istoreos-relay.sh"));
+    expect(result.status, result.stderr).toBe(
+      ["success", "activated"].includes(scenario) ? 0 : 1,
+    );
+    const expected = ["success", "activated"].includes(scenario)
+      ? "new"
+      : "old";
+    expect(readFileSync(file("running"), "utf8").trim()).toBe(expected);
+    expect(readFileSync(file("upstream-relay.mjs"), "utf8")).toBe(expected);
+    const commands = readFileSync(file("commands"), "utf8");
+    expect(commands).toContain("--no-deps");
+    expect(commands).not.toContain("tunnel");
+    expect(commands).toContain(
+      "image tag old mihomo-subscription-relay:rollback-",
+    );
+    for (const name of ["docker-compose.override.yml", "tunnel-token"])
+      expect(readFileSync(file(name), "utf8")).toBe("old");
+    expect(existsSync(file(".relay-upgrade-lock"))).toBe(false);
+  },
+);
+it("stages only the JS and upgrade script over authenticated SSH", () => {
+  const ps = script("upgrade-istoreos-relay.ps1");
+  expect(ps).toContain("StrictHostKeyChecking=yes");
+  expect(ps).toContain("upgrade-istoreos-relay.sh");
+  expect(ps).toContain("../scripts/upstream-relay.mjs");
+  expect(ps).not.toContain("tunnel-token");
+});

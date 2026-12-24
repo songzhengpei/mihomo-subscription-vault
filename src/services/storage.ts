@@ -700,13 +700,14 @@ export async function saveSourceUrl(
   // An update/import that omits the policy must preserve an explicit "off".
   const current = await bucket.get(key);
   const settings = await parseSourceSettings(current);
+  if (settings.corrupted) throw new Error("订阅来源设置损坏");
   const saved = await bucket.put(
     key,
     JSON.stringify({
       url: sourceUrl ?? settings.sourceUrl,
       userAgent:
         sourceUrl === undefined ? settings.userAgent || undefined : userAgent,
-      fetchMode: sourceUrl === undefined ? settings.fetchMode : fetchMode,
+      fetchMode: fetchMode ?? settings.fetchMode,
       dnsMode: dnsMode ?? settings.dnsMode,
     }),
     {
@@ -755,7 +756,84 @@ export async function getProviderSourceSettings(
   );
 }
 
+// The latest pointer and source settings are separate R2 objects. Fence
+// outbound work across the gap, including concurrent refreshes and restarts.
+function routeKey(slug: string) {
+  return "vault/routes/" + slug + ".state";
+}
+export async function readNetworkSettings(bucket: R2Bucket, slug: string) {
+  const before = await bucket.get(routeKey(slug));
+  const previousState = await before?.text();
+  const settings = await getProviderSourceSettings(bucket, slug);
+  const fence = await bucket.get(routeKey(slug));
+  const state = await fence?.text();
+  if (
+    previousState !== state ||
+    before?.etag !== fence?.etag ||
+    (fence &&
+      ((state !== "ready" && state !== "relay") ||
+        (state === "relay" && settings.fetchMode !== "relay")))
+  )
+    return {
+      ...settings,
+      corrupted: true,
+      blocked: state === "blocked" && !settings.corrupted,
+      epoch: fence?.etag,
+    };
+  return { ...settings, blocked: false, epoch: fence?.etag };
+}
+
+export async function beginRouteChange(
+  bucket: R2Bucket,
+  slug: string,
+  recover = false,
+  expected?: { epoch?: string },
+) {
+  const key = routeKey(slug);
+  const prior = await bucket.get(key);
+  if (expected && prior?.etag !== expected.epoch)
+    throw new Error("来源设置已变更，请重试");
+  const state = await prior?.text();
+  if (
+    state === "relay" &&
+    (await getProviderSourceSettings(bucket, slug)).fetchMode !== "relay"
+  )
+    throw new Error("无法确认原有中继设置");
+  if (
+    prior &&
+    state !== "ready" &&
+    state !== "relay" &&
+    !(recover && state === "blocked")
+  )
+    throw new Error("来源设置尚未确认");
+  const held = await bucket.put(key, "pending:" + crypto.randomUUID(), {
+    onlyIf: prior ? { etagMatches: prior.etag } : { etagDoesNotMatch: "*" },
+  });
+  if (!held) throw new Error("来源设置已变更，请重试");
+  return async (
+    outcome: "abort" | "saved" | "failed",
+    expectedMode?: FetchMode,
+  ) => {
+    let next = state ?? "ready";
+    if (outcome === "failed") next = "blocked";
+    if (outcome === "saved") {
+      const settings = await getProviderSourceSettings(bucket, slug);
+      if (
+        settings.corrupted ||
+        (expectedMode && settings.fetchMode !== expectedMode)
+      )
+        next = "blocked";
+      else next = settings.fetchMode === "relay" ? "relay" : "ready";
+    }
+    if (!(await bucket.put(key, next, { onlyIf: { etagMatches: held.etag } })))
+      throw new Error("来源设置尚未确认");
+    if (outcome === "saved" && next === "blocked")
+      throw new Error("来源设置无法确认");
+  };
+}
+
 async function parseSourceSettings(obj: R2ObjectBody | null): Promise<{
+  corrupted?: boolean;
   sourceUrl: string;
   userAgent: string;
   fetchMode?: FetchMode;
@@ -763,12 +841,27 @@ async function parseSourceSettings(obj: R2ObjectBody | null): Promise<{
 }> {
   if (!obj) return { sourceUrl: "", userAgent: "" };
   try {
-    const data = (await obj.json()) as {
+    const data = JSON.parse(await obj.text()) as {
       url?: unknown;
       userAgent?: unknown;
       fetchMode?: FetchMode;
       dnsMode?: unknown;
     };
+    if (
+      !data ||
+      typeof data !== "object" ||
+      Array.isArray(data) ||
+      (data.url === undefined &&
+        data.dnsMode === undefined &&
+        data.fetchMode === undefined) ||
+      (data.url !== undefined && typeof data.url !== "string") ||
+      (data.userAgent !== undefined && typeof data.userAgent !== "string") ||
+      (data.fetchMode !== undefined && !FETCH_MODES.includes(data.fetchMode)) ||
+      (data.dnsMode !== undefined &&
+        data.dnsMode !== "off" &&
+        data.dnsMode !== "required")
+    )
+      throw new Error("Invalid settings");
     return {
       ...(data.dnsMode === "required" || data.dnsMode === "off"
         ? { dnsMode: data.dnsMode }
@@ -780,7 +873,7 @@ async function parseSourceSettings(obj: R2ObjectBody | null): Promise<{
       userAgent: typeof data.userAgent === "string" ? data.userAgent : "",
     };
   } catch {
-    return { sourceUrl: "", userAgent: "" };
+    return { sourceUrl: "", userAgent: "", corrupted: true };
   }
 }
 
