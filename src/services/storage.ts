@@ -747,6 +747,15 @@ export async function getSourceUserAgent(
   }
 }
 
+// Editing the URL alone need not produce a new content version.
+async function sourceSnapshot(bucket: R2Bucket, slug: string) {
+  const object = await bucket.get(`providers/${slug}/source-url.json`);
+  return {
+    ...(await parseSourceSettings(object)),
+    sourceRevision: object?.etag ?? "*",
+  };
+}
+
 export async function getProviderSourceSettings(
   bucket: R2Bucket,
   slug: string,
@@ -764,7 +773,7 @@ function routeKey(slug: string) {
 export async function readNetworkSettings(bucket: R2Bucket, slug: string) {
   const before = await bucket.get(routeKey(slug));
   const previousState = await before?.text();
-  const settings = await getProviderSourceSettings(bucket, slug);
+  const settings = await sourceSnapshot(bucket, slug);
   const fence = await bucket.get(routeKey(slug));
   const state = await fence?.text();
   if (
@@ -1277,7 +1286,7 @@ async function readProviderListEntry(
 ): Promise<ProviderListEntry | null> {
   const [stored, settings] = await Promise.all([
     readStoredLatestPointer(bucket, slug),
-    getProviderSourceSettings(bucket, slug),
+    sourceSnapshot(bucket, slug),
   ]);
   if (!stored) return null;
   const pointer = stored.pointer;
@@ -1290,6 +1299,7 @@ async function readProviderListEntry(
       latestVersion: pointer,
       nodeCount: meta ? meta.nodeCount : 0,
       sourceHost: meta ? meta.sourceHost : "",
+      sourceRevision: settings.sourceRevision,
       sourceUrl: settings.sourceUrl,
       userAgent: settings.userAgent,
       fetchMode: settings.fetchMode,
@@ -1323,6 +1333,7 @@ async function readProviderListEntry(
     },
     nodeCount: meta.nodeCount,
     sourceHost: meta.sourceHost,
+    sourceRevision: settings.sourceRevision,
     sourceUrl: settings.sourceUrl,
     userAgent: settings.userAgent,
     fetchMode: settings.fetchMode,

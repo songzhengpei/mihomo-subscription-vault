@@ -531,12 +531,24 @@ export async function syncAfterPublish(
 }
 
 export async function syncAfterChange(env: Env, change: Change) {
-  const { results } = await cascade(env, [change]);
+  const { results, mainConfigSync } = await cascade(env, [change]);
   const current: ShadowrocketSync = results.get(change.slug) ?? {
     status: "failed",
     code: "UNAVAILABLE",
   };
-  return { ...current, ...cascadeSummary(results, change.slug) };
+  const summary = cascadeSummary(results, change.slug);
+  const mainConfigFailed = mainConfigSync?.status === "failed";
+  return {
+    ...current,
+    ...summary,
+    ...(mainConfigFailed
+      ? {
+          mainConfigFailed: true,
+          outcome:
+            summary.outcome === "ok" ? ("partial" as const) : summary.outcome,
+        }
+      : {}),
+  };
 }
 
 type Imported = readonly { slug: string; versionId: string }[];
@@ -547,12 +559,19 @@ export async function syncImported(
   failedSettings: readonly string[] = [],
 ) {
   // Reconcile only committed pointers, once for the whole ZIP.
-  if (providers.length || dependencies.length)
-    await cascade(
-      env,
-      [...providers, ...dependencies].map((c) => ({
-        ...c,
-        blocked: failedSettings.includes(c.slug),
-      })),
-    );
+  if (!providers.length && !dependencies.length) return {};
+  const { results, mainConfigSync } = await cascade(
+    env,
+    [...providers, ...dependencies].map((c) => ({
+      ...c,
+      blocked: failedSettings.includes(c.slug),
+    })),
+  );
+  const failedDelivery = [...results]
+    .filter(([, result]) => result.status === "failed")
+    .map(([slug]) => slug);
+  return {
+    ...(failedDelivery.length ? { failedDelivery } : {}),
+    ...(mainConfigSync?.status === "failed" ? { mainConfigFailed: true } : {}),
+  };
 }

@@ -58,6 +58,7 @@ export const activityScript = String.raw`
       if (/HTTP\s*429\b/i.test(text)) return '请求过于频繁，请稍后重试';
       if (/超时|timeout/i.test(text)) return '连接超时，请稍后重试';
       if (/HTTP\s*5\d\d\b/i.test(text)) return '订阅服务暂时不可用';
+      if (text === '订阅列表已变化，请刷新后重试' || text === '来源设置已变更，请刷新后重试') return text;
       if (/请选择非空的订阅文件/.test(text)) return '请选择非空的订阅文件';
       if (/未收到响应|请求未完成/.test(text)) return '请先查看历史版本，再决定是否重试';
       if (/超过大小限制/.test(text)) return '订阅文件过大';

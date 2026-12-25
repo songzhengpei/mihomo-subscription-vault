@@ -813,3 +813,38 @@ it.each(["deleted", "rotated"])(
     verify();
   },
 );
+
+it("distinguishes a committed ZIP from its failed delivery rebuild", async () => {
+  const { env, store, relay, directFetch } = privateFixture();
+  await upload(env);
+  const bytes = await new Response(
+    (await buildUnifiedExport(store.bucket, env)).stream,
+  ).arrayBuffer();
+  await store.delete(
+    [...store.values.keys()].filter((k) => k.startsWith("vault/derived/")),
+  );
+  relay.mockImplementation(async () => new Response(null, { status: 503 }));
+  const res = await importZip(env, bytes);
+  expect(await res.json()).toMatchObject({
+    ok: true,
+    data: { failedDelivery: ["imm"], providers: [{ slug: "imm" }] },
+  });
+  expect((await download(env)).status).toBe(503);
+  expect(directFetch).not.toHaveBeenCalled();
+});
+
+it("reports a managed profile write failure when the refreshed nodes are ready", async () => {
+  const { env, store } = privateFixture();
+  await upload(env);
+  await publishManagedMain(store);
+  const put = store.put.bind(store);
+  vi.spyOn(store, "put").mockImplementation(async (key, ...args) => {
+    if (key.startsWith("vault/main-config/managed/profiles/"))
+      throw Error("write failed");
+    return put(key, ...args);
+  });
+  const result = await admin(env, "refresh-dns");
+  expect(await result.json()).toMatchObject({
+    data: { mainConfigFailed: true, outcome: "partial", status: "ready" },
+  });
+});

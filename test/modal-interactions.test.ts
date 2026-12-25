@@ -782,3 +782,29 @@ it("offers removed history even with an empty subscription list", async () => {
     "",
   );
 });
+
+it("warns for committed local and WebDAV imports with unusable delivery", async () => {
+  const page = backupPage();
+  const result = {
+    ok: true,
+    data: {
+      providers: [{ slug: "demo" }],
+      failedDelivery: ["main", "demo"],
+      mainConfigFailed: true,
+    },
+  };
+  page.api.mockResolvedValueOnce(result);
+  await page.pull("backup.zip");
+  expect(page.show).toHaveBeenLastCalledWith(
+    page.byId("webdav-status"),
+    false,
+    expect.stringContaining("分发重建失败（main、demo），主配置未同步"),
+  );
+  page.byId("import-file").files.push({ name: "local.zip", size: 5 });
+  page.authenticatedFetch.mockResolvedValueOnce(Response.json(result));
+  await page.upload();
+  expect(page.byId("import-status").innerHTML).toContain(
+    "分发重建失败（main、demo），主配置未同步",
+  );
+  expect(page.loadProviders).toHaveBeenCalledTimes(2);
+});

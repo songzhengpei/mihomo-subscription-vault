@@ -1187,6 +1187,66 @@ describe("update flow", () => {
     expect((await activity()).status).toBe(503);
   });
 
+  it("rejects duplicate creates, stale edits and stale file uploads before contacting any exit", async () => {
+    mockFetch(yaml);
+    const first = await runUpdate("direct");
+    expect(first.ok).toBe(true);
+    const current = first.data?.versionId;
+    if (typeof current !== "string") throw Error("missing initial version");
+    const [before] = await storage.getAllProviderMeta(
+      testEnv.SUBSCRIPTION_BUCKET,
+    );
+    expect(before?.sourceRevision).toBeTruthy();
+    await storage.saveSourceUrl(
+      testEnv.SUBSCRIPTION_BUCKET,
+      "demo",
+      "https://changed.example/sub",
+      undefined,
+      "direct",
+    );
+    vi.stubGlobal("fetch", vi.fn());
+    const relay = vi.fn();
+    const env = {
+      ...testEnv,
+      UPSTREAM_RELAY: { fetch: relay } as unknown as Fetcher,
+    };
+    for (const action of ["update", "upload"]) {
+      for (const [version, mode, revision] of [
+        [current, "direct", before?.sourceRevision],
+        ["*", "direct"],
+        ["older", "direct"],
+        [current, "relay"],
+      ] as const) {
+        const path = "/api/providers/demo/" + action;
+        const request = makeRequest(path, {
+          method: "POST",
+          token: testEnv.ADMIN_TOKEN,
+          body: { sourceUrl, name: "stale", fetchMode: "auto" },
+        });
+        request.headers.set("X-Vault-Name", "stale");
+        request.headers.set("X-Vault-Expected-Version", version);
+        request.headers.set("X-Vault-Expected-Mode", mode);
+        if (revision) request.headers.set("X-Vault-Expected-Source", revision);
+        const result = await readJson((await handleApi(request, env, path))!);
+        expect(result.ok).toBe(false);
+        expect(result.error?.message).toContain("请刷新后重试");
+      }
+    }
+    expect(fetch).not.toHaveBeenCalled();
+    expect(relay).not.toHaveBeenCalled();
+    expect(browserMock.launch).not.toHaveBeenCalled();
+    mockFetch(yaml);
+    const path = "/api/providers/demo/update";
+    const req = makeRequest(path, {
+      method: "POST",
+      token: testEnv.ADMIN_TOKEN,
+      body: { sourceUrl, name: "demo", fetchMode: "direct" },
+    });
+    req.headers.set("X-Vault-Expected-Version", current);
+    req.headers.set("X-Vault-Expected-Mode", "direct");
+    expect((await handleApi(req, env, path))!.ok).toBe(true);
+  });
+
   it("blocks stale quick and batch updates before any outbound call", async () => {
     mockFetch(yaml);
     expect((await runUpdate("direct")).ok).toBe(true);

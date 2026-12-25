@@ -103,6 +103,7 @@ export interface ProviderListItem {
  * admin list can be assembled without a second R2 pass per provider.
  */
 export interface ProviderListEntry extends ProviderListItem {
+  sourceRevision?: string;
   dnsMode?: DnsMode;
   delivery?: ProviderDeliveryStatus;
   fetchMode?: FetchMode;

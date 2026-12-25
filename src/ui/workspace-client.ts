@@ -98,6 +98,7 @@ function closeAdd() {
   byId('add-subscription-section').classList.remove('show');
   byId('add-form').reset();
   delete byId('update-dns').dataset.edited;
+  delete byId('update-mode').dataset.edited;
   changeSourceMode('update');
   changeUserAgentMode('update');
 }
@@ -707,7 +708,8 @@ async function refreshDns(slug) {
     await loadProviders({ silent: true });
     if (!loggedIn || generation !== sessionGeneration) return;
     const outcome = res.data?.outcome;
-    if (outcome === 'partial') showToast('子订阅已刷新，main 聚合异常', 'warn');
+    if (outcome === 'partial' && res.data.mainConfigFailed) showToast('解析 IP 已刷新，主配置未同步' + (res.data.main?.status==='failed'?'，main 聚合异常':''), 'warn');
+    else if (outcome === 'partial') showToast('子订阅已刷新，main 聚合异常', 'warn');
     else if (outcome === 'ok' || (!outcome && res.ok)) showToast('解析 IP 已刷新', 'ok');
     else if (outcome === 'failed' && res.data.diagnostics?.kind && !document.querySelector('.modal-overlay.show') && !byId('confirm-dialog').open)
       openDnsRecovery(slug, res.data.diagnostics);
@@ -803,12 +805,19 @@ async function runUpdate(prefix, slug, name, url, userAgent, fetchMode, dnsMode)
     return;
   }
   const current = isQuick ? null : trackModalSave(isAdd ? 'add-subscription-section' : 'edit-modal');
-  if (
-    isAdd &&
-    cachedProviders.some((p) => p.slug === slug) &&
-    !(await ask('标识已存在', '将更新同一条订阅并继续沿用已有固定链接。是否继续？', '继续更新'))
-  )
-    return;
+  const existing = cachedProviders.find(p => p.slug === slug);
+  const expected = prefix === 'edit' ? editingBaseline : {
+    revision: existing?.sourceRevision,
+    version: existing?.latestVersion?.versionId,
+    mode: existing ? existing.fetchMode || 'auto' : undefined,
+  };
+  if (isAdd && existing) {
+    const routeChange = expected.mode === 'relay' && fetchMode !== 'relay' && fetchMode !== 'upload';
+    const message = routeChange
+      ? '原订阅仅通过私有中继获取。继续后将改用其他出口访问订阅地址，并沿用已有固定链接。'
+      : '将更新同一条订阅并继续沿用已有固定链接。是否继续？';
+    if (!await ask('标识已存在', message, routeChange ? '切换出口并更新' : '继续更新', routeChange)) return;
+  }
   if (!loggedIn || generation !== sessionGeneration || pending.has(slug) || (current && !current())) return;
   pending.add(slug);
   const id = startUpdate(slug, name, fetchMode);
@@ -816,7 +825,7 @@ async function runUpdate(prefix, slug, name, url, userAgent, fetchMode, dnsMode)
   if (status) showStatus(status, true, '正在获取并校验订阅，请稍候…');
   setRowBusy(slug, true);
   try {
-    const res = await publishSubscription(prefix, slug, name, url, userAgent, fetchMode, dnsMode);
+    const res = await publishSubscription(prefix, slug, name, url, userAgent, fetchMode, dnsMode, expected);
     if (!loggedIn || generation !== sessionGeneration) return;
     const outcome = finishUpdate(id, res);
     if (!res.ok || !res.data) {

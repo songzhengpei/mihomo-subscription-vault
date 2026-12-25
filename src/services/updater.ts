@@ -666,6 +666,11 @@ export async function updateProvider(
   trace: UpdateTrace = {},
   dnsMode?: DnsMode,
   expectedFetchMode?: FetchMode,
+  expected?: {
+    version: string | null;
+    route: string | null;
+    revision: string | null;
+  },
 ): Promise<{
   meta: ProviderMeta;
   isNew: boolean;
@@ -697,6 +702,8 @@ export async function updateProvider(
 
     // 1. Read raw stored pointer (no compatibility projection)
     const stored = await storage.readStoredLatestPointer(bucket, slug);
+    if (expected && (stored?.pointer.versionId ?? null) !== expected.version)
+      throw new Error("订阅列表已变化，请刷新后重试");
     let subscriptionId: string;
     let existingClientUpdatePolicy: ClientUpdatePolicy | undefined;
 
@@ -719,6 +726,16 @@ export async function updateProvider(
 
     // Explicit routes never disclose a URL to a different exit on failure.
     const prior = await storage.readNetworkSettings(bucket, slug);
+    if (
+      expected?.route != null &&
+      expected.route !== effectiveMode(env, slug, prior.fetchMode)
+    )
+      throw new Error("来源设置已变更，请刷新后重试");
+    if (
+      expected?.revision != null &&
+      expected.revision !== prior.sourceRevision
+    )
+      throw new Error("来源设置已变更，请刷新后重试");
     const online = typeof source === "string";
     if (
       prior.corrupted &&

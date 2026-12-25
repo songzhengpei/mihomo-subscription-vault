@@ -1187,3 +1187,33 @@ describe("admin LLM credential UI", () => {
     expect(html).toContain(".modal-sm {");
   });
 });
+
+it("uses the deployed relay default and saved route until the user explicitly changes it", () => {
+  for (const relay of [true, false]) {
+    const html = getAdminHtml(relay);
+    const mode = { value: "auto", dataset: { edited: "" } };
+    const dns = { checked: false, dataset: {} };
+    const sync = new Function(
+      "byId",
+      "cachedProviders",
+      html.slice(
+        html.indexOf("function usesAirportDns("),
+        html.indexOf("async function publishSubscription("),
+      ) + ";return syncDnsDefault",
+    )(
+      (id: string) => (id === "update-mode" ? mode : dns),
+      [{ slug: "demo", fetchMode: "relay" }],
+    );
+    sync("imm");
+    expect(mode.value).toBe(relay ? "relay" : "auto");
+    expect(dns.checked).toBe(true);
+    sync("demo");
+    expect(mode.value).toBe("relay");
+    sync("other");
+    expect(mode.value).toBe("auto");
+    mode.dataset.edited = "true";
+    mode.value = "direct";
+    sync("demo");
+    expect(mode.value).toBe("direct");
+  }
+});

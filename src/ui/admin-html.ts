@@ -14,7 +14,7 @@ import { workspaceScript } from "./workspace-client.ts";
 import { libraryHtml, libraryScript } from "./library.ts";
 import { activityHtml, activityScript } from "./activity.ts";
 
-export function getAdminHtml(): string {
+export function getAdminHtml(relayAvailable = false): string {
   return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -55,7 +55,7 @@ export function getAdminHtml(): string {
                 </div>
                 <div class="form-group">
                   <label for="update-mode">获取方式</label>
-                  <select id="update-mode" onchange="changeSourceMode('update')">
+                  <select id="update-mode" onchange="this.dataset.edited='true';changeSourceMode('update')">
                     <option value="auto">自动</option>
                     <option value="direct">仅直连</option>
                     <option value="browser">仅浏览器</option>
@@ -427,6 +427,7 @@ export function getAdminHtml(): string {
     // --- Edit subscription ---
 
     let editingSlug = '';
+    let editingBaseline;
     const USER_AGENT_OPTIONS = [
       'clash-verge/v2.4.5',
       'clash.meta/1.19.20',
@@ -473,12 +474,19 @@ export function getAdminHtml(): string {
     }
 
     function syncDnsDefault(slug) {
-      if (byId('update-dns').dataset.edited) return;
       const existing = cachedProviders.find(p => p.slug === slug);
+      const mode = byId('update-mode');
+      if (!mode.dataset.edited) mode.value = existing?.fetchMode || (slug==='imm' && ${relayAvailable} ? 'relay' : 'auto');
+      if (byId('update-dns').dataset.edited) return;
       byId('update-dns').checked = usesAirportDns(slug, existing?.dnsMode);
     }
 
-    async function publishSubscription(prefix, slug, name, url, userAgent, fetchMode, dnsMode) {
+    async function publishSubscription(prefix, slug, name, url, userAgent, fetchMode, dnsMode, expected) {
+      const guard = expected ? {
+        'X-Vault-Expected-Version': expected.version || '*',
+        ...(expected.revision ? {'X-Vault-Expected-Source': expected.revision} : {}),
+        ...(expected.mode ? {'X-Vault-Expected-Mode': expected.mode} : {}),
+      } : {};
       const base = '/api/providers/' + encodeURIComponent(slug);
       try {
         if (fetchMode === 'upload') {
@@ -487,12 +495,13 @@ export function getAdminHtml(): string {
           if (!file || !file.size) return { ok: false, error: { message: '请选择非空的订阅文件' } };
           return await api(base + '/upload', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/octet-stream', 'X-Vault-Name': encodeURIComponent(name), 'X-Vault-Dns-Mode': dnsMode },
+            headers: { ...guard, 'Content-Type': 'application/octet-stream', 'X-Vault-Name': encodeURIComponent(name), 'X-Vault-Dns-Mode': dnsMode },
             body: file,
           });
         }
         return await api(base + '/update', {
           method: 'POST',
+          headers: guard,
           // A quick update must not overwrite a route changed in another session.
           body: JSON.stringify({ name, sourceUrl: url, userAgent, ...(prefix === 'quick' || prefix === 'batch' ? { expectedFetchMode: fetchMode } : { fetchMode }), dnsMode }),
         });
@@ -504,6 +513,7 @@ export function getAdminHtml(): string {
     function openEditModal(slug) {
       const provider = cachedProviders.find(p => p.slug === slug) || {};
       editingSlug = slug;
+      editingBaseline = {revision:provider.sourceRevision,version:provider.latestVersion?.versionId,mode:provider.fetchMode || 'auto'};
       document.getElementById('edit-name').value = provider.name || slug;
       byId('edit-dns').checked = usesAirportDns(slug, provider.dnsMode);
       document.getElementById('edit-url').value = provider.sourceUrl || '';
@@ -649,7 +659,12 @@ export function getAdminHtml(): string {
       if(generation!==sessionGeneration)return;
       if (res.ok) {
         const sync=res.data?.shadowrocketSync;
-        showToast(sync?.outcome==='partial'?'已恢复，但 main 聚合更新失败':sync?.status==='failed'?'已恢复，但小火箭订阅生成失败':restoreRemoved?'已恢复订阅':'回滚成功');
+        const warnings=[];
+        if(sync?.status==='failed') warnings.push('小火箭订阅生成失败');
+        if(slug!=='main' && sync?.main?.status==='failed') warnings.push('main 聚合更新失败');
+        if(sync?.mainConfigFailed) warnings.push('主配置未同步');
+        if(warnings.length) showToast('已恢复，但'+warnings.join('，'),'warn');
+        else showToast(restoreRemoved?'已恢复订阅':'回滚成功');
         await loadProviders({silent:true});
         if(generation!==sessionGeneration)return;
         loadHistory({ silent: true });
@@ -883,7 +898,11 @@ export function getAdminHtml(): string {
       const missing = [];
       if (data?.settingsSaved === false) missing.push('上游地址');
       if (data?.orderSaved === false) missing.push('顺序和当前选择');
-      return missing.length ? '，但部分设置未保存（' + missing.join('、') + '）' : '';
+      const warnings = [];
+      if (missing.length) warnings.push('部分设置未保存（' + missing.join('、') + '）');
+      if (data?.failedDelivery?.length) warnings.push('分发重建失败（' + data.failedDelivery.join('、') + '）');
+      if (data?.mainConfigFailed) warnings.push('主配置未同步');
+      return warnings.length ? '，但' + warnings.join('，') : '';
     }
 
     function importConflict(data) {

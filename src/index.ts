@@ -70,7 +70,10 @@ export default {
 
       // Admin page
       if (path === "/admin" && request.method === "GET") {
-        return handleAdmin(await hasValidAdminSession(request, env));
+        return handleAdmin(
+          await hasValidAdminSession(request, env),
+          !!env.UPSTREAM_RELAY,
+        );
       }
 
       const srMatch = path.match(/^\/sr\/sub\/([^/]+)\/([^/]+)$/);
