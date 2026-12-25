@@ -33,5 +33,6 @@ jobs:
       - name: Deploy Worker to Cloudflare production
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           EDGE_CONSOLE_TOKEN: ${{ secrets.EDGE_CONSOLE_TOKEN }}
         run: node scripts/deploy-production-ci.mjs

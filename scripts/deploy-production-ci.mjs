@@ -72,13 +72,42 @@ async function resolveAccountId() {
     mask(explicit);
     return explicit;
   }
-  const accounts = await cfApi("/accounts?per_page=50");
-  if (!Array.isArray(accounts) || accounts.length === 0) {
-    throw new Error("No Cloudflare accounts accessible with this API token.");
+  try {
+    const accounts = await cfApi("/accounts?per_page=50");
+    if (Array.isArray(accounts) && accounts.length > 0 && accounts[0]?.id) {
+      mask(accounts[0].id);
+      return accounts[0].id;
+    }
+  } catch {
+    // Scoped tokens without Account Settings:Read may fail or return empty here.
   }
-  const id = accounts[0].id;
-  mask(id);
-  return id;
+  try {
+    const zones = await cfApi("/zones?per_page=50");
+    const zoneAccountId = Array.isArray(zones)
+      ? zones.find((z) => z?.account?.id)?.account?.id
+      : null;
+    if (zoneAccountId) {
+      mask(zoneAccountId);
+      return zoneAccountId;
+    }
+  } catch {
+    // Continue to memberships fallback.
+  }
+  try {
+    const memberships = await cfApi("/memberships?per_page=50");
+    const memberAccountId = Array.isArray(memberships)
+      ? memberships.find((m) => m?.account?.id)?.account?.id
+      : null;
+    if (memberAccountId) {
+      mask(memberAccountId);
+      return memberAccountId;
+    }
+  } catch {
+    // Fall through to actionable error message.
+  }
+  throw new Error(
+    "Unable to resolve Cloudflare Account ID from /accounts, /zones, or /memberships. Add 'Account -> Account Settings: Read' to CLOUDFLARE_API_TOKEN or set GitHub Secret CLOUDFLARE_ACCOUNT_ID.",
+  );
 }
 
 function runWrangler(args, extraEnv = {}, stdinText = undefined) {
