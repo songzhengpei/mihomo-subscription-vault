@@ -159,10 +159,6 @@ export async function handleProvider(
     const meta =
       latest.meta?.distribution ??
       (await storage.getProviderMeta(bucket, slug, latest.versionId));
-    const current = (await storage.readStoredLatestPointer(bucket, slug))
-      ?.pointer;
-    if (!current || current.versionId !== latest.versionId)
-      return fail(503, "SUBSCRIPTION_CHANGED", "订阅已更新，请重试");
     if (meta) distributionHeaders(headers, meta);
     return serve(body, digest);
   } catch (e) {

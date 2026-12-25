@@ -1,3 +1,4 @@
+import { rememberDoh } from "./doh-index.ts";
 import { effectiveMode } from "./airport-dns.ts";
 import type {
   DnsMode,
@@ -680,6 +681,9 @@ export async function updateProvider(
   fetchMethod: Exclude<FetchMode, "auto"> | "upload";
   elapsedMs: number;
   settingsSaved: boolean;
+  sourceRevision: string;
+  fetchMode: FetchMode;
+  dnsMode?: DnsMode;
 }> {
   const started = Date.now();
   const timings: NonNullable<UpdateTrace["timings"]> = {};
@@ -737,6 +741,13 @@ export async function updateProvider(
     )
       throw new Error("来源设置已变更，请刷新后重试");
     const online = typeof source === "string";
+    if (prior.pending === "busy")
+      throw new Error("来源设置正在更新，请稍后重试");
+    if (
+      prior.pending === "interrupted" &&
+      !(online && requestedMode === "relay")
+    )
+      throw new Error("来源更新已中断，请显式选择仅私有中继并在线更新");
     if (
       prior.corrupted &&
       online &&
@@ -950,7 +961,7 @@ export async function updateProvider(
 
     next("settings");
     // 9. Mark staging as completed and persist source URL
-    const [settings, staging] = await Promise.allSettled([
+    const [settings, staging, index] = await Promise.allSettled([
       // A file replaces content only. Keep a live online source and its route.
       typeof source === "string"
         ? storage.saveSourceUrl(bucket, slug, source, userAgent, mode, dnsMode)
@@ -968,10 +979,14 @@ export async function updateProvider(
         status: "completed",
         versionId: published.versionId,
       }),
+      mode === "relay"
+        ? rememberDoh(bucket, slug, validation.fullConfig?.dns)
+        : Promise.resolve(),
     ]);
     if (staging.status === "rejected")
       console.warn("staging:completion-failed", { slug, requestId });
-    settingsSaved = settings.status === "fulfilled";
+    settingsSaved =
+      settings.status === "fulfilled" && index.status === "fulfilled";
     try {
       await finish?.(
         settingsSaved ? "saved" : "failed",
@@ -982,8 +997,7 @@ export async function updateProvider(
     }
     stagingSaved = staging.status === "fulfilled";
     trace.stagingSaved = stagingSaved;
-    if (typeof source === "string" || !stored || dnsMode !== undefined)
-      trace.settingsSaved = settingsSaved;
+    if (!settingsSaved || changeSettings) trace.settingsSaved = settingsSaved;
 
     // 10. Determine isNew by comparing versionId
     const isNew =
@@ -1046,6 +1060,18 @@ export async function updateProvider(
         : "completed";
     return {
       meta: legacyMeta,
+      sourceRevision:
+        settings.status === "fulfilled"
+          ? (settings.value ?? prior.sourceRevision)
+          : prior.sourceRevision,
+      fetchMode:
+        settings.status === "fulfilled"
+          ? mode
+          : effectiveMode(env, slug, prior.fetchMode),
+      dnsMode:
+        settings.status === "fulfilled"
+          ? (dnsMode ?? prior.dnsMode)
+          : prior.dnsMode,
       isNew,
       aggregateFailed: aggregateFailed || undefined,
       mainConfigSync,

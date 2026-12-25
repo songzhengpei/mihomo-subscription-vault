@@ -73,7 +73,7 @@ class MockR2Bucket {
       onlyIf?: { etagMatches?: string; etagDoesNotMatch?: string };
       sha256?: R2PutOptions["sha256"];
     },
-  ): Promise<{ key: string } | null> {
+  ): Promise<{ key: string; etag: string } | null> {
     const text =
       typeof value === "string"
         ? value
@@ -104,7 +104,7 @@ class MockR2Bucket {
     if (checksum) this.checksums.set(key, checksum);
     else this.checksums.delete(key);
     this.etags.set(key, newEtag);
-    return { key };
+    return { key, etag: newEtag };
   }
 
   async list(opts?: { prefix?: string; delimiter?: string; cursor?: string }) {
@@ -649,8 +649,12 @@ ${alias ? `hosts:\n  ${host}: ${alias}\n` : ""}`;
     await saveMainProfile(original);
     const reads = vi.spyOn(mockBucket, "get");
     const flower = await handleProvider(new Request(flowerUrl), env, "flower");
-    expect(reads).toHaveBeenCalledTimes(5);
-    expect(reads.mock.calls.at(-1)?.[0]).toBe("providers/flower/latest.json");
+    expect(reads).toHaveBeenCalledTimes(4);
+    expect(
+      reads.mock.calls.filter(
+        ([key]) => key === "providers/flower/latest.json",
+      ),
+    ).toHaveLength(1);
     reads.mockRestore();
     expect(flower.headers.get("cache-control")).toBe("no-store");
     expect(flower.headers.get("subscription-userinfo")).toBe("total=123");

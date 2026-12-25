@@ -1,6 +1,7 @@
 import { Buffer } from "node:buffer";
 import { decode, encode } from "dns-packet";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { rememberDoh } from "../src/services/doh-index.ts";
 import { handleApi } from "../src/routes/api.ts";
 import { handleShadowrocket } from "../src/routes/shadowrocket.ts";
 import type { Env } from "../src/types.ts";
@@ -509,9 +510,12 @@ describe("private DNS routing", () => {
       "auto",
     );
     failSettings(store);
+    const revision = (await store.head("providers/imm/source-url.json"))!.etag;
     const r = await admin(env, "update", online);
     expect(await r.json()).toMatchObject({
       data: {
+        sourceRevision: revision,
+        fetchMode: "auto",
         settingsSaved: false,
         shadowrocketSync: { code: "DNS_NOT_READY" },
       },
@@ -553,7 +557,9 @@ describe("private DNS routing", () => {
     // Worker archives reference the original immutable raw objects. No settings or pointers are restored.
     for (const [key, body] of a.store.values)
       if (key.endsWith("/raw.yaml")) await b.store.put(key, body);
+    expect(new TextDecoder().decode(bytes)).not.toContain("vault/routes/");
     const res = await importZip(b.env, bytes);
+    expect(await b.store.head("vault/routes/imm.doh.json")).toBeTruthy();
     expect(res.status, await res.text()).toBe(200);
     expect((await uris(b.env))[0]?.hostname).toBe("8.8.8.8");
     b.verify();
@@ -847,4 +853,196 @@ it("reports a managed profile write failure when the refreshed nodes are ready",
   expect(await result.json()).toMatchObject({
     data: { mainConfigFailed: true, outcome: "partial", status: "ready" },
   });
+});
+
+const indexKey = "vault/routes/imm.doh.json";
+it.each([true, false])(
+  "checks only the live source when no index exists (indexed=%s)",
+  async (indexed) => {
+    const { store, env, relay, verify } = privateFixture();
+    const old = await upload(env, source.replace("dns.example", "old.example"));
+    const active = await upload(env);
+    const key = getVersionKeys("imm", old.meta.versionId).raw;
+    await store.put(key, "bad: [");
+    await store.put("providers/unrelated/source-url.json", "{");
+    if (!indexed) await store.delete(indexKey);
+    await saveSourceUrl(
+      store.bucket,
+      "main",
+      "",
+      undefined,
+      "auto",
+      "required",
+    );
+    const get = vi.spyOn(store, "get");
+    const list = vi.spyOn(store, "list");
+    relay.mockClear();
+    const result = await upload(
+      env,
+      source.replaceAll("edge.example", "inline.example") +
+        "rules: [MATCH,DIRECT]\n",
+      "main",
+    );
+    expect(result.shadowrocketSync?.status).toBe("ready");
+    verify();
+    expect(
+      list.mock.calls.some(([o]) => o?.prefix === "providers/imm/versions/"),
+    ).toBe(false);
+    const keys = get.mock.calls.map(([k]) => k);
+    expect(keys).not.toContain(key);
+    expect(keys.filter((k) => k === indexKey)).toHaveLength(1);
+    expect(
+      keys.filter(
+        (k) => k === getVersionKeys("imm", active.meta.versionId).raw,
+      ),
+    ).toHaveLength(indexed ? 0 : 1);
+  },
+);
+
+it("keeps the endpoint union through rotation, pruning and rollback without changing source revision", async () => {
+  const { env, store } = privateFixture();
+  const first = await upload(env);
+  const revision = first.sourceRevision;
+  const next = await upload(env, source.replace("dns.example", "new.example"));
+  expect(next.sourceRevision).toBe(revision);
+  const index = async () => (await store.get(indexKey))!.json();
+  const data = await index();
+  expect(data).toEqual({
+    schemaVersion: 1,
+    hashes: [
+      expect.stringMatching(/^[a-f0-9]{64}$/),
+      expect.stringMatching(/^[a-f0-9]{64}$/),
+    ],
+  });
+  await store.delete(indexKey);
+  const res = await admin(env, "rollback", { versionId: first.meta.versionId });
+  expect(res.ok).toBe(true);
+  expect((await index()).hashes).toHaveLength(1);
+  await deleteProviderPointer(store.bucket, "imm");
+  await store.delete(
+    [...store.values.keys()].filter((k) =>
+      k.startsWith("providers/imm/versions/"),
+    ),
+  );
+  expect((await index()).hashes).toHaveLength(1);
+});
+
+it("fails closed on corrupt protection and surfaces index write failures", async () => {
+  const { store, env, relay, directFetch } = privateFixture();
+  await upload(env);
+  await store.put(indexKey, "{");
+  relay.mockClear();
+  await saveSourceUrl(store.bucket, "main", "", undefined, "auto", "required");
+  const result = await upload(env, source + "rules: [MATCH,DIRECT]\n", "main");
+  expect(result.shadowrocketSync?.status).toBe("failed");
+  expect(directFetch).not.toHaveBeenCalled();
+  expect(relay).not.toHaveBeenCalled();
+  await store.delete(indexKey);
+  const put = store.put.bind(store);
+  vi.spyOn(store, "put").mockImplementation(async (key, ...args) => {
+    if (key === indexKey) throw Error("index unavailable");
+    return put(key, ...args);
+  });
+  expect((await upload(env)).settingsSaved).toBe(false);
+});
+
+it("only explicit relay can recover a stale pending route and fresh operations remain locked", async () => {
+  const { env, store, relay, directFetch } = privateFixture();
+  const lock = "vault/routes/imm.state";
+  await store.put(lock, "pending:" + crypto.randomUUID());
+  const get = store.get.bind(store);
+  let age = 0;
+  vi.spyOn(store, "get").mockImplementation(async (k) => {
+    const obj = await get(k);
+    return obj && k === lock
+      ? { ...obj, uploaded: new Date(Date.now() - age) }
+      : obj;
+  });
+  const attempt = async (fetchMode?: string) =>
+    await (await admin(env, "update", { ...online, fetchMode })).json();
+  expect(await attempt("relay")).toMatchObject({
+    ok: false,
+    error: { message: expect.stringContaining("正在更新") },
+  });
+  age = 121000;
+  for (const mode of [undefined, "auto", "direct", "browser"])
+    expect(await attempt(mode)).toMatchObject({
+      ok: false,
+      error: { message: expect.stringContaining("中断") },
+    });
+  expect(relay).not.toHaveBeenCalled();
+  expect(await attempt("relay")).toMatchObject({
+    ok: true,
+    data: { settingsSaved: true, fetchMode: "relay" },
+  });
+  expect(await (await store.get(lock))?.text()).toBe("relay");
+  expect(directFetch).not.toHaveBeenCalled();
+});
+
+it("returns a usable revision and effective policy after each imm upload and immediate edit", async () => {
+  const { store, env, directFetch } = privateFixture();
+  let version = "*",
+    revision = "";
+  for (const action of ["upload", "update", "update"]) {
+    const path = "/api/providers/imm/" + action;
+    const request = new Request("https://vault.example" + path, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer " + env.ADMIN_TOKEN,
+        "X-Vault-Name": "imm",
+        "X-Vault-Expected-Version": version,
+        "X-Vault-Dns-Mode": "off",
+        ...(revision
+          ? {
+              "X-Vault-Expected-Source": revision,
+              "X-Vault-Expected-Mode": "relay",
+            }
+          : {}),
+      },
+      body:
+        action === "upload"
+          ? source
+          : JSON.stringify({ ...online, dnsMode: "off" }),
+    });
+    const res = await handleApi(request, env, path);
+    const result = (await res!.json()) as {
+      data: { sourceRevision: string; versionId: string };
+    };
+    expect(result).toMatchObject({
+      ok: true,
+      data: {
+        settingsSaved: true,
+        sourceRevision: (await store.head("providers/imm/source-url.json"))!
+          .etag,
+        fetchMode: "relay",
+        fetchMethod: action === "upload" ? "upload" : "relay",
+        dnsMode: "off",
+      },
+    });
+    revision = result.data.sourceRevision;
+    version = result.data.versionId;
+  }
+  expect(directFetch).not.toHaveBeenCalled();
+});
+
+it("merges concurrent endpoint additions and deduplicates normalized URLs", async () => {
+  const { store } = fixture();
+  const put = store.put.bind(store);
+  let conflict = true;
+  vi.spyOn(store, "put").mockImplementation(async (k, ...args) => {
+    if (conflict && k === indexKey) {
+      conflict = false;
+      await rememberDoh(store.bucket, "imm", {
+        nameserver: ["https://other.example/dns-query"],
+      });
+    }
+    return put(k, ...args);
+  });
+  await rememberDoh(store.bucket, "imm", {
+    nameserver: [
+      "https://dns.example/dns-query",
+      "https://DNS.example:443/dns-query#DIRECT",
+    ],
+  });
+  expect((await (await store.get(indexKey))!.json()).hashes).toHaveLength(2);
 });

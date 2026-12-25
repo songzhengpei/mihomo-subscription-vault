@@ -5,7 +5,8 @@ import {
   rewritesProviderHosts,
   rewriteProviderHosts,
 } from "./provider-hosts.ts";
-import type { ProxyNode } from "../types.ts";
+import { indexRestoredDoh } from "./doh-index.ts";
+import type { Env, ProxyNode } from "../types.ts";
 import jsYaml from "js-yaml";
 import { inflateRawSync } from "node:zlib";
 import {
@@ -1361,6 +1362,7 @@ async function sha256Hex(data: Uint8Array): Promise<string> {
 export async function executeUnifiedImport(
   bucket: R2Bucket,
   plan: UnifiedImportPlan,
+  env: Pick<Env, "UPSTREAM_RELAY"> = {},
 ): Promise<UnifiedImportResult> {
   const preparedDeps: Array<{
     dep: UnifiedImportDependencyPlan;
@@ -1539,6 +1541,14 @@ export async function executeUnifiedImport(
     Awaited<ReturnType<typeof storage.beginRouteChange>>
   >();
   const committedProviders: Array<{ slug: string; versionId: string }> = [];
+  const failedSettings = new Set<string>();
+  async function indexImported(slug: string, raw: string) {
+    try {
+      await indexRestoredDoh(bucket, env, slug, { raw });
+    } catch {
+      failedSettings.add(slug);
+    }
+  }
 
   try {
     // 1. Publish dependencies first (preserve original versionId)
@@ -1555,6 +1565,7 @@ export async function executeUnifiedImport(
           generateVersionId: () => item.dep.originalMeta.versionId,
         },
       );
+      await indexImported(item.dep.slug, item.dep.rawContent);
       publishedIds.set(item.dep.slug, result.versionId);
       committedDeps.push({
         slug: item.dep.slug,
@@ -1585,6 +1596,7 @@ export async function executeUnifiedImport(
         rawContent: item.rawContent,
         expectedLatestEtag: item.expectedLatestEtag,
       });
+      await indexImported(item.provider.slug, item.rawContent);
       publishedIds.set(item.provider.slug, result.versionId);
       committedProviders.push({
         slug: item.provider.slug,
@@ -1592,7 +1604,6 @@ export async function executeUnifiedImport(
       });
     }
 
-    const failedSettings: string[] = [];
     for (const item of preparedProviders) {
       if (item.provider.sourceUrl) {
         try {
@@ -1607,12 +1618,15 @@ export async function executeUnifiedImport(
             settings.userAgent || undefined,
             undefined,
           );
-          await guards.get(item.provider.slug)?.("saved", settings.fetchMode);
+          await guards.get(item.provider.slug)?.(
+            failedSettings.has(item.provider.slug) ? "failed" : "saved",
+            settings.fetchMode,
+          );
         } catch {
           await guards
             .get(item.provider.slug)?.("failed")
             .catch(() => {});
-          failedSettings.push(item.provider.slug);
+          failedSettings.add(item.provider.slug);
           console.warn("provider-source:import-sync-failed", {
             slug: item.provider.slug,
           });
@@ -1640,8 +1654,8 @@ export async function executeUnifiedImport(
       providers: committedProviders,
       dependencies: committedDeps,
       orderSaved,
-      settingsSaved: failedSettings.length === 0,
-      ...(failedSettings.length ? { failedSettings } : {}),
+      settingsSaved: failedSettings.size === 0,
+      ...(failedSettings.size ? { failedSettings: [...failedSettings] } : {}),
     };
   } catch (error) {
     await Promise.allSettled(

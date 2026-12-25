@@ -739,6 +739,7 @@ it("blocks WebDAV actions on unsaved changes until the latest edit is saved", as
   expect(page.api).not.toHaveBeenCalled();
   expect(page.show).toHaveBeenCalledTimes(4);
   const saving = page.save();
+  url.value = "https://example.invalid/another";
   page.edit({ target: url });
   await saving;
   await page.push();
@@ -807,4 +808,93 @@ it("warns for committed local and WebDAV imports with unusable delivery", async 
     "分发重建失败（main、demo），主配置未同步",
   );
   expect(page.loadProviders).toHaveBeenCalledTimes(2);
+});
+
+it("allows WebDAV actions after reverting a field, without retaining plaintext passwords", async () => {
+  const page = backupPage();
+  await page.load();
+  const url = page.byId("webdav-url"),
+    old = url.value;
+  url.value = "https://example.invalid/new";
+  page.edit({ target: url });
+  url.value = old;
+  page.edit({ target: url });
+  await page.push();
+  expect(page.api).toHaveBeenLastCalledWith("/api/webdav/push", {
+    method: "POST",
+  });
+  const password = page.byId("webdav-password");
+  page.api.mockClear();
+  password.value = "changed";
+  page.edit({ target: password });
+  await page.push();
+  expect(page.api).not.toHaveBeenCalled();
+  password.value = "***";
+  page.edit({ target: password });
+  await page.push();
+  expect(page.api).toHaveBeenCalledOnce();
+});
+
+it("keeps committed batch settings across stale list responses and partial saves", async () => {
+  const html = getAdminHtml();
+  let release!: () => void;
+  const api = vi.fn(
+    () =>
+      new Promise((resolve) => {
+        release = () =>
+          resolve({
+            ok: true,
+            data: [{ slug: "imm", sourceRevision: "stale" }],
+          });
+      }),
+  );
+  const publish = vi
+    .fn()
+    .mockResolvedValueOnce({
+      ok: true,
+      data: {
+        settingsSaved: true,
+        versionId: "v2",
+        sourceRevision: "new",
+        fetchMode: "relay",
+        dnsMode: "required",
+      },
+    })
+    .mockResolvedValue({
+      ok: true,
+      data: {
+        settingsSaved: false,
+        versionId: "v3",
+        sourceRevision: "bad",
+        fetchMode: "auto",
+        dnsMode: "off",
+      },
+    });
+  const page = new Function(
+    "api",
+    "publishSubscription",
+    `
+ let providersRequest=0,sessionGeneration=0,loggedIn=true,providersLoaded=true,currentTab='list',cachedProviders=[{slug:"imm",name:"imm",sourceUrl:"https://example.invalid",sourceRevision:"old",fetchMode:"relay"}];
+ const pending=new Set(),USER_AGENT_OPTIONS=['ua'],document={getElementById:()=>({})},byId=()=>null,renderProviders=p=>cachedProviders=p,setRowBusy=()=>{},startUpdate=()=>1,finishUpdate=()=>"success",invalidateSecondaryViews=()=>{};
+ ${html.slice(html.indexOf("function upsertProviderLocal("), html.indexOf("// --- Edit subscription"))}
+ ${workspaceScript.slice(workspaceScript.indexOf("async function runUpdate("), workspaceScript.indexOf("function saveEdit("))}
+ return {loadProviders,quickUpdate,row:()=>cachedProviders[0]};
+ `,
+  )(api, publish);
+  const stale = page.loadProviders();
+  await page.quickUpdate("imm", true);
+  release();
+  await stale;
+  await page.quickUpdate("imm", true);
+  expect(publish.mock.calls[1]![7]).toEqual({
+    version: "v2",
+    mode: "relay",
+    revision: "new",
+  });
+  expect(page.row()).toMatchObject({
+    latestVersion: { versionId: "v3" },
+    sourceRevision: "new",
+    fetchMode: "relay",
+    dnsMode: "required",
+  });
 });

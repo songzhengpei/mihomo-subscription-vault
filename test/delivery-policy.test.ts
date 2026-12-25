@@ -47,7 +47,7 @@ rules: [MATCH,DIRECT]
     );
   const enable = () =>
     store.put(settings, JSON.stringify({ dnsMode: "required" }));
-  return { store, download, enable, fetch };
+  return { store, download, enable, fetch, upload };
 }
 
 describe("download consistency while changing DNS policy", () => {
@@ -90,17 +90,38 @@ describe("download consistency while changing DNS policy", () => {
 });
 
 it.each(["provider/custom", "config/custom"])(
-  "refuses a removed subscription during a slow %s read",
+  "finishes the authorized %s snapshot across pointer replacement or removal",
   async (path) => {
-    const { store, download } = await setup();
+    const { store, download, upload } = await setup();
+    const original = await download(path);
+    const body = await original.text();
+    const key = "providers/custom/latest.json";
+    const prior = store.values.get(key)!;
+    await upload(
+      "custom",
+      "proxies: [{ name: New, type: trojan, server: node.example, port: 443, password: changed }]\n",
+    );
+    const replacement = store.values.get(key)!;
+    expect(replacement).not.toEqual(prior);
     const get = store.get.bind(store);
-    vi.spyOn(store, "get").mockImplementation(async (key) => {
-      const original = await get(key);
-      if (key.endsWith(".yaml"))
-        await store.delete("providers/custom/latest.json");
-      return original;
-    });
-    expect((await download(path)).status).toBe(503);
+    for (const replace of [true, false]) {
+      await store.put(key, prior);
+      const reads = vi.spyOn(store, "get").mockImplementation(async (k) => {
+        const obj = await get(k);
+        if (k.endsWith(".yaml")) {
+          if (replace) await store.put(key, replacement);
+          else await store.delete(key);
+        }
+        return obj;
+      });
+      const response = await download(path);
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe(body);
+      expect(response.headers.get("ETag")).toBe(original.headers.get("ETag"));
+      expect(reads.mock.calls.filter(([k]) => k === key)).toHaveLength(1);
+      reads.mockRestore();
+    }
+    expect((await download(path)).status).toBe(404);
   },
 );
 
@@ -110,5 +131,42 @@ it.each(["sr/sub/custom", "sr/sub/main", "provider/main"])(
     const { store, download } = await setup();
     await store.put(settings, "{");
     expect((await download(path)).status).toBe(503);
+  },
+);
+
+it.each(["TypeError", "UnknownError"])(
+  "correlates safe %s logs without exposing exception fields or paths",
+  async (errorKind) => {
+    const { env } = fixture();
+    const secret = "https://airport.example/secret-token";
+    const error =
+      errorKind === "TypeError"
+        ? new TypeError(secret)
+        : Object.assign(new Error(secret), { name: secret });
+    Object.defineProperty(env, "PUBLIC_BASE_URL", {
+      get() {
+        throw error;
+      },
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const res = await worker.fetch(
+      new Request("https://vault.example/provider/private/secret-token"),
+      env,
+      {} as ExecutionContext,
+    );
+    expect(res.status).toBe(500);
+    const body = (await res.json()) as { requestId: string };
+    expect(body.requestId).toMatch(/^[a-f0-9-]{36}$/);
+    expect(log).toHaveBeenCalledExactlyOnceWith({
+      event: "worker.unhandled",
+      requestId: body.requestId,
+      method: "GET",
+      route: "provider.download",
+      status: 500,
+      errorKind,
+    });
+    expect(JSON.stringify([body, log.mock.calls])).not.toContain(
+      "secret-token",
+    );
   },
 );

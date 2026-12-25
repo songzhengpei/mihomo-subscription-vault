@@ -379,11 +379,15 @@ describe("admin unified import UI", () => {
     );
     expect(render()).toContain(">194<");
     expect(render()).not.toMatch(/class="delivery"|<br>/);
-    expect(render({ status: "failed" })).toContain(
-      'data-sub="recovery" aria-haspopup="dialog">解析异常</button>',
+    expect(render({ status: "failed", code: "MISSING_DEPENDENCY" })).toContain(
+      "缺少关联订阅",
     );
+    expect(render({ status: "failed" })).toContain("分发生成失败");
+    expect(
+      render({ status: "failed", diagnostics: { kind: "timeout" } }),
+    ).toContain('data-sub="recovery" aria-haspopup="dialog">解析异常</button>');
     expect(render({ status: "empty", skippedCount: 194 })).toContain(
-      ">无 SR 节点</span>",
+      ">无可导出节点</span>",
     );
     expect(render({ skippedCount: 2, exportedCount: 192 })).toContain(
       ">SR 192</span>",

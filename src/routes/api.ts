@@ -10,6 +10,7 @@ import { isValidInstanceSecret } from "../security/credential-crypto.ts";
 import { validateUrl, validateSlug } from "../security/ssrf.ts";
 import * as storage from "../services/storage.ts";
 import { generateRequestId, updateProvider } from "../services/updater.ts";
+import { indexRestoredDoh } from "../services/doh-index.ts";
 import { syncAfterChange, syncImported } from "../services/derived-sync.ts";
 import { readDeliveryStatus } from "../services/main-delivery.ts";
 import {
@@ -168,7 +169,11 @@ export async function handleApi(
         env.PUBLIC_BASE_URL ?? "",
         env.TRUSTED_PUBLIC_ORIGINS?.split(",").map((origin) => origin.trim()),
       );
-      const result = await executeUnifiedImport(env.SUBSCRIPTION_BUCKET, plan);
+      const result = await executeUnifiedImport(
+        env.SUBSCRIPTION_BUCKET,
+        plan,
+        env,
+      );
       const sync = await syncImported(
         env,
         result.providers,
@@ -385,6 +390,7 @@ export async function handleApi(
       const importResult = await executeUnifiedImport(
         env.SUBSCRIPTION_BUCKET,
         plan,
+        env,
       );
       const sync = await syncImported(
         env,
@@ -585,6 +591,9 @@ export async function handleApi(
           aggregateFailed: result.aggregateFailed,
           mainConfigSync: result.mainConfigSync,
           shadowrocketSync: result.shadowrocketSync,
+          sourceRevision: result.sourceRevision,
+          fetchMode: result.fetchMode,
+          dnsMode: result.dnsMode ?? null,
           fetchMethod: result.fetchMethod,
           elapsedMs: result.elapsedMs,
           settingsSaved: result.settingsSaved,
@@ -736,6 +745,21 @@ export async function handleApi(
       );
 
       const isV1 = "schemaVersion" in result;
+      try {
+        await indexRestoredDoh(env.SUBSCRIPTION_BUCKET, env, slug, {
+          versionId: result.versionId,
+          legacy: !isV1,
+        });
+      } catch {
+        return json({
+          ok: true,
+          data: {
+            versionId: body.versionId,
+            format: isV1 ? "v1" : "legacy",
+            settingsSaved: false,
+          },
+        });
+      }
       const shadowrocketSync = isV1
         ? await syncAfterChange(env, {
             slug,
