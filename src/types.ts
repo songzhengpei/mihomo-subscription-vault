@@ -112,6 +112,7 @@ export interface ProviderListEntry extends ProviderListItem {
 }
 
 export interface ProviderDeliveryStatus {
+  code?: "MISSING_DEPENDENCY";
   diagnostics?: DnsDiagnostics;
   lastResolvedAt?: string;
   status: "ready" | "empty" | "failed" | "pending";

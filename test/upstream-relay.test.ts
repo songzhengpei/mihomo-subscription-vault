@@ -1,3 +1,5 @@
+import { encode } from "dns-packet";
+import { WorkerDnsResolver } from "../src/services/airport-dns.ts";
 import { describe, expect, it, vi } from "vitest";
 import {
   fetchRemoteSubscription,
@@ -584,17 +586,41 @@ it.each([fetchRemoteSubscription, fetchRemoteDoh])(
   },
 );
 
-it("does not turn malformed DNS Age into a fresh answer", async () => {
-  const fetchImpl = vi.fn(
-    async () =>
-      new Response(Buffer.alloc(12), {
-        headers: { "Content-Type": mime, Age: "invalid" },
-      }),
-  );
-  await expect(
-    fetchRemoteDoh(dohInput, { fetchImpl, resolver: publicResolver }),
-  ).rejects.toThrow("RESPONSE_BODY");
-});
+it.each(["0, 0", "", "-1", "invalid"])(
+  "preserves DNS packets with malformed Age %j without TTL reuse",
+  async (age) => {
+    const packet = encode({
+      id: 0,
+      type: "response",
+      questions: [{ name: "node.example", type: "A" }],
+      answers: [{ name: "node.example", type: "A", ttl: 120, data: "8.8.8.8" }],
+    });
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(new Uint8Array(packet), {
+          headers: { "Content-Type": mime, Age: age },
+        }),
+    );
+    await withRelay(fetchImpl, async (base) => {
+      const relay = {
+        fetch: async (_url: string, init: RequestInit) => {
+          const res = await fetch(base + "/doh", init);
+          expect(res.headers.get("Age")).toBe("2147483647");
+          return res;
+        },
+      } as unknown as Fetcher;
+      const resolver = new WorkerDnsResolver({
+        routing: { mode: "relay", relay },
+      });
+      expect(
+        await resolver.resolveA({
+          domain: "node.example",
+          endpoints: [dohInput.url],
+        }),
+      ).toMatchObject({ ip: "8.8.8.8", ttl: 0 });
+    });
+  },
+);
 
 it.each([401, 429])(
   "preserves HTTP %d without consuming the upstream rejection page",

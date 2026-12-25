@@ -345,15 +345,16 @@ function nodeCell(p, busy) {
   const details = ['版本节点 ' + (p.nodeCount ?? '—')];
   let badge = '';
   if (d) {
-    const state = { ready: '就绪', empty: '无 SR 节点', failed: '解析异常', pending: '待构建' }[d.status];
+    const failure = d.code === 'MISSING_DEPENDENCY' ? '缺少关联订阅' : d.diagnostics?.kind ? '解析异常' : '分发生成失败';
+    const state = { ready: '就绪', empty: '无可导出节点', failed: failure, pending: '待构建' }[d.status];
     details.push(state);
     if (d.providerNodeCount != null) details.push('实时 ' + d.providerNodeCount);
     if (d.exportedCount != null) details.push('SR ' + d.exportedCount, '跳过 ' + d.skippedCount);
     if (d.updatedAt) details.push(new Date(d.updatedAt).toLocaleString());
-    if (d.status === 'failed') {
+    if (d.status === 'failed' && d.diagnostics?.kind && d.code !== 'MISSING_DEPENDENCY') {
       badge = '<button class="delivery" data-sub="recovery" aria-haspopup="dialog"' +
         (busy ? ' disabled' : '') + '>解析异常</button>';
-    } else if (d.status === 'empty' || d.status === 'pending') {
+    } else if (d.status === 'failed' || d.status === 'empty' || d.status === 'pending') {
       badge = '<span class="delivery">' + state + '</span>';
     } else if (d.skippedCount > 0 || (d.providerNodeCount != null && d.providerNodeCount !== p.nodeCount)) {
       badge = '<span class="delivery">SR ' + esc(d.exportedCount ?? '—') + '</span>';
@@ -847,10 +848,12 @@ async function runUpdate(prefix, slug, name, url, userAgent, fetchMode, dnsMode)
       latestVersion: { versionId: d.versionId, sha256: d.sha256, updatedAt: d.updatedAt },
       nodeCount: d.nodeCount,
       sourceHost: d.sourceHost,
-      ...(dnsMode && d.settingsSaved !== false ? { dnsMode } : {}),
-      ...(fetchMode === 'upload' || d.settingsSaved === false
-        ? {}
-        : { sourceUrl: url, userAgent, fetchMode }),
+      ...(d.settingsSaved === false ? {} : {
+        sourceRevision: d.sourceRevision,
+        fetchMode: d.fetchMode,
+        dnsMode: d.dnsMode,
+        ...(fetchMode === 'upload' ? {} : { sourceUrl: url, userAgent }),
+      }),
     });
     if (prefix !== 'batch') {
       loadProviders({ silent: true });

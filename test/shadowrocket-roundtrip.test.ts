@@ -573,6 +573,10 @@ it("restores a removed child and refuses a stale restore over an active subscrip
     ok: true,
     data: { aggregateFailed: true },
   });
+  expect((await status(env)).delivery).toMatchObject({
+    status: "failed",
+    code: "MISSING_DEPENDENCY",
+  });
   const archive = async () =>
     (await admin(env, "/api/history/removed", "GET")).json();
   expect(await archive()).toMatchObject({

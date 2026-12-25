@@ -364,7 +364,7 @@ type Routing = {
 };
 
 export function effectiveMode(
-  env: Env,
+  env: Pick<Env, "UPSTREAM_RELAY">,
   slug: string,
   mode?: FetchMode,
 ): FetchMode {

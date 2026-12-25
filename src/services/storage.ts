@@ -1,3 +1,4 @@
+import { errorKind } from "./error-kind.ts";
 import type {
   DnsMode,
   FetchMode,
@@ -694,7 +695,7 @@ export async function saveSourceUrl(
   userAgent?: string,
   fetchMode?: FetchMode,
   dnsMode?: DnsMode,
-): Promise<void> {
+): Promise<string> {
   const key = `providers/${slug}/source-url.json`;
   // An upload may change DNS policy without replacing the online source.
   // An update/import that omits the policy must preserve an explicit "off".
@@ -717,6 +718,7 @@ export async function saveSourceUrl(
     },
   );
   if (!saved) throw new Error("订阅设置已变更，请重试");
+  return saved.etag;
 }
 
 export async function getSourceUrl(
@@ -770,12 +772,21 @@ export async function getProviderSourceSettings(
 function routeKey(slug: string) {
   return "vault/routes/" + slug + ".state";
 }
+// Legacy pending:<uuid> objects already have a server-assigned upload time.
+function pendingState(value: string | undefined, object: R2Object | null) {
+  if (!value?.startsWith("pending:")) return;
+  return object?.uploaded && Date.now() - object.uploaded.getTime() > 120_000
+    ? "interrupted"
+    : "busy";
+}
+
 export async function readNetworkSettings(bucket: R2Bucket, slug: string) {
   const before = await bucket.get(routeKey(slug));
   const previousState = await before?.text();
   const settings = await sourceSnapshot(bucket, slug);
   const fence = await bucket.get(routeKey(slug));
   const state = await fence?.text();
+  const pending = pendingState(state, fence);
   if (
     previousState !== state ||
     before?.etag !== fence?.etag ||
@@ -786,10 +797,20 @@ export async function readNetworkSettings(bucket: R2Bucket, slug: string) {
     return {
       ...settings,
       corrupted: true,
-      blocked: state === "blocked" && !settings.corrupted,
+      pending,
+      blocked:
+        (state === "blocked" || pending === "interrupted") &&
+        !settings.corrupted &&
+        previousState === state &&
+        before?.etag === fence?.etag,
       epoch: fence?.etag,
     };
-  return { ...settings, blocked: false, epoch: fence?.etag };
+  return {
+    ...settings,
+    pending: undefined,
+    blocked: false,
+    epoch: fence?.etag,
+  };
 }
 
 export async function beginRouteChange(
@@ -812,7 +833,10 @@ export async function beginRouteChange(
     prior &&
     state !== "ready" &&
     state !== "relay" &&
-    !(recover && state === "blocked")
+    !(
+      recover &&
+      (state === "blocked" || pendingState(state, prior) === "interrupted")
+    )
   )
     throw new Error("来源设置尚未确认");
   const held = await bucket.put(key, "pending:" + crypto.randomUUID(), {
@@ -1177,33 +1201,6 @@ function parseVersionObjectKey(
   }
 
   return null;
-}
-
-// A removed subscription can still have live copies of its private DNS URLs
-// in main. Inspect retained immutable raw versions without reading node bodies.
-export async function* retainedSources(
-  bucket: R2Bucket,
-  slug: string,
-  checked: ReadonlySet<string>,
-) {
-  let cursor: string | undefined;
-  do {
-    const page = await bucket.list({
-      prefix: getProviderBaseKey(slug) + "/versions/",
-      cursor,
-    });
-    for (const { key } of page.objects) {
-      const candidate = parseVersionObjectKey(key, slug);
-      if (!candidate?.isNewFormat || checked.has(key)) continue;
-      const { meta } = await resolveV1Version(
-        bucket,
-        slug,
-        candidate.versionId,
-      );
-      yield { key, raw: await readVerifiedRaw(bucket, meta) };
-    }
-    cursor = page.truncated ? page.cursor : undefined;
-  } while (cursor);
 }
 
 function buildHistoryItemFromV1Meta(
@@ -2079,7 +2076,9 @@ async function tryPruneProviderVersions(
   try {
     await pruneProviderVersions(bucket, slug, 3);
   } catch (error) {
-    console.error("provider-history:prune-failed", { slug, error });
+    console.error("provider-history:prune-failed", {
+      errorKind: errorKind(error),
+    });
   }
 }
 

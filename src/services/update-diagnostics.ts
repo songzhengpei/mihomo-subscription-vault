@@ -82,6 +82,11 @@ export function failureSummary(error: unknown, phase?: UpdatePhase): string {
       1,
     )[0] ?? "";
   if (message === "上游返回不完整的订阅，已停止发布") return message;
+  if (
+    message === "来源设置正在更新，请稍后重试" ||
+    message === "来源更新已中断，请显式选择仅私有中继并在线更新"
+  )
+    return message;
   if (message === "订阅列表已变化，请刷新后重试") return message;
   if (message === "来源设置已变更，请刷新后重试") return message;
   if (/^YAML 解析失败/.test(message)) {

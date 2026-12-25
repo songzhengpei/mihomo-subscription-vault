@@ -1,4 +1,4 @@
-import { parseAndValidateProvider } from "./validator.ts";
+import { endpointSet, protectedEndpoints } from "./doh-index.ts";
 import type {
   DnsDiagnostics,
   Env,
@@ -11,7 +11,6 @@ import {
   createDnsResolver,
   DnsBudget,
   effectiveMode,
-  dohServers,
   type AirportDnsResolver,
   type ResolvedDnsRecord,
 } from "./airport-dns.ts";
@@ -35,8 +34,6 @@ import {
   readVerifiedRaw,
   getLatest,
   readNetworkSettings,
-  listSlugs,
-  retainedSources,
   PublicProviderError,
   resolveProviderBundleMetadata,
 } from "./storage.ts";
@@ -222,20 +219,6 @@ interface Change {
   blocked?: boolean;
 }
 
-function endpointSet(dns: unknown) {
-  const endpoints = new Set<string>();
-  const seen = new Set<unknown>();
-  function visit(value: unknown) {
-    if (seen.has(value)) return;
-    seen.add(value);
-    if (value && typeof value === "object")
-      for (const entry of Object.values(value)) visit(entry);
-    else for (const url of dohServers(value)) endpoints.add(url);
-  }
-  visit(dns);
-  return endpoints;
-}
-
 // One publication/import is one DNS job. Capture main's CAS baseline before
 // resolving children, including any DNS work shared with the managed profile.
 async function cascade(
@@ -246,6 +229,7 @@ async function cascade(
 ) {
   const bucket = env.SUBSCRIPTION_BUCKET;
   const budget = new DnsBudget();
+  const matchesProtected = protectedEndpoints(env);
   const changed = new Map(changes.map((c) => [c.slug, c]));
   const resolvers = new Map<string, AirportDnsResolver>();
   async function policy(slug: string) {
@@ -330,30 +314,12 @@ async function cascade(
     // A copied DNS endpoint can survive removal of a provider reference.
     // Compare only normalized HTTPS endpoints, never log them.
     const inline = endpointSet(plan.dns);
-    const checked = new Set<string>();
+    let protection: Promise<boolean> | undefined;
     async function protectedInline() {
       if (mode === "auto")
         for (const { slug } of plan.dependencies)
           if ((await policy(slug)).mode === "relay") return true;
-      if (!inline.size) return false;
-      for (const slug of await listSlugs(bucket)) {
-        if (slug === "main" || (await policy(slug)).mode !== "relay") continue;
-        for await (const { key, raw } of retainedSources(
-          bucket,
-          slug,
-          checked,
-        )) {
-          const source = parseAndValidateProvider(
-            new TextDecoder().decode(raw),
-            true,
-          );
-          if (!source.valid) throw new AirportDnsError("network");
-          for (const url of endpointSet(source.fullConfig?.dns))
-            if (inline.has(url)) return true;
-          checked.add(key);
-        }
-      }
-      return false;
+      return (protection ??= matchesProtected(inline));
     }
     const checkInline =
       dnsMode === "required" && mode !== "relay" && inline.size > 0;

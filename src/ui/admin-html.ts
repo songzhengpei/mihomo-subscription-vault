@@ -264,7 +264,7 @@ export function getAdminHtml(relayAvailable = false): string {
       providersLoaded=historyLoaded=webdavLoaded=llmLoaded=false;
       setLlmStoreAvailable(false);
       byId('llm-edit-save').disabled=false;
-      webdavEdits.clear();
+      webdavEdits.clear();webdavBaseline=null;
       cachedProviders=[];llmKeys=[];cachedHistoryEntries=[];
       for(const id of ['providers-list','history-list','llm-keys-list','toast','meta-content','llm-status','webdav-status','import-status','history-slug'])byId(id).textContent='';
       for(const id of ['webdav-password','webdav-url','webdav-username','llm-add-key','edit-url','find-value','import-file'])byId(id).value='';
@@ -375,6 +375,7 @@ export function getAdminHtml(relayAvailable = false): string {
     // loadProviders() only reconciles ordering in the background, so the row no
     // longer waits on a second round trip after the upstream fetch finishes.
     function upsertProviderLocal(entry) {
+      providersRequest++;
       let found = false;
       const next = cachedProviders.map((item) => {
         if (item.slug !== entry.slug) return item;
@@ -650,7 +651,7 @@ export function getAdminHtml(relayAvailable = false): string {
 
     async function doRollback(slug, versionId) {
       const restoreRemoved = cachedHistoryEntries.some(e=>e.slug===slug && e.version.versionId===versionId && e.removed);
-      if (!await ask(restoreRemoved?'恢复已移除订阅':'恢复历史版本','将 ' + slug + ' 恢复到' + versionLabel(slug, versionId) + '？','恢复版本',true)) return;
+      if (!await ask(restoreRemoved?'恢复已移除订阅':'恢复历史版本','将 ' + slug + ' 恢复到' + versionLabel(slug, versionId) + '？仅恢复订阅内容，来源设置保持不变。','恢复版本',true)) return;
       const generation=sessionGeneration;
       const res = await api('/api/providers/' + encodeURIComponent(slug) + '/rollback', {
         method: 'POST',
@@ -660,6 +661,7 @@ export function getAdminHtml(relayAvailable = false): string {
       if (res.ok) {
         const sync=res.data?.shadowrocketSync;
         const warnings=[];
+        if(res.data?.settingsSaved===false) warnings.push('中继保护设置未保存，请重试');
         if(sync?.status==='failed') warnings.push('小火箭订阅生成失败');
         if(slug!=='main' && sync?.main?.status==='failed') warnings.push('main 聚合更新失败');
         if(sync?.mainConfigFailed) warnings.push('主配置未同步');
@@ -761,8 +763,19 @@ export function getAdminHtml(relayAvailable = false): string {
     });
 
     let webdavLoadId = 0;
+    let webdavBaseline = null;
+    function webdavFields() {
+      return {
+        url: byId('webdav-url').value.trim(),
+        username: byId('webdav-username').value.trim(),
+        remotePath: byId('webdav-remote-path').value.trim() || byId('webdav-remote-path').defaultValue,
+      };
+    }
     function webdavReady() {
-      if (!webdavEdits.size) return true;
+      if (!webdavBaseline && !webdavEdits.size) return true;
+      const fields = webdavFields();
+      const passwordChanged = webdavEdits.has('webdav-password') && byId('webdav-password').value !== '***';
+      if (webdavBaseline && !passwordChanged && Object.keys(fields).every(key => fields[key] === webdavBaseline[key])) return true;
       showStatus(byId('webdav-config-status'), false, '请先保存修改后的 WebDAV 配置');
       return false;
     }
@@ -777,14 +790,20 @@ export function getAdminHtml(relayAvailable = false): string {
           showStatus(byId('webdav-config-status'),false,'读取配置失败，请重新进入备份页。');
           return;
         }
-        if (res.ok && res.data) {
+        if (res.ok) {
+          const data=res.data || {};
+          webdavBaseline = {
+            url: (data.url || '').trim(),
+            username: (data.username || '').trim(),
+            remotePath: (data.remotePath || '').trim() || byId('webdav-remote-path').defaultValue,
+          };
           const populate = (id, value) => {
             if (!webdavEdits.has(id)) byId(id).value = value;
           };
-          populate('webdav-url', res.data.url || '');
-          populate('webdav-username', res.data.username || '');
-          populate('webdav-password', res.data.password || '');
-          populate('webdav-remote-path', res.data.remotePath || byId('webdav-remote-path').defaultValue);
+          populate('webdav-url', data.url || '');
+          populate('webdav-username', data.username || '');
+          populate('webdav-password', data.password || '');
+          populate('webdav-remote-path', data.remotePath || byId('webdav-remote-path').defaultValue);
         }
       } catch {}
     }
@@ -795,10 +814,8 @@ export function getAdminHtml(relayAvailable = false): string {
       const generation = sessionGeneration;
       const revision = webdavRevision;
       const config = {
-        url: document.getElementById('webdav-url').value.trim(),
-        username: document.getElementById('webdav-username').value.trim(),
-        password: document.getElementById('webdav-password').value,
-        remotePath: byId('webdav-remote-path').value.trim() || byId('webdav-remote-path').defaultValue,
+        ...webdavFields(),
+        password: byId('webdav-password').value,
       };
       if (!config.url || !config.username) {
         showStatus(el, false, '地址和用户名为必填');
@@ -810,6 +827,7 @@ export function getAdminHtml(relayAvailable = false): string {
         if (generation !== sessionGeneration) return;
         if (res.ok) {
           webdavLoadId++;
+          webdavBaseline = {url:config.url, username:config.username, remotePath:config.remotePath};
           for (const [id, edited] of webdavEdits)
             if (edited <= revision) webdavEdits.delete(id);
           if ((webdavEdits.get('webdav-password') || 0) <= revision)

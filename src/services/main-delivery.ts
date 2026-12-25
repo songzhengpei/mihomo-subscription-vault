@@ -42,6 +42,7 @@ import {
 } from "./shadowrocket-renderer.ts";
 import { serializeShadowrocket } from "./shadowrocket-serializer.ts";
 import {
+  readStoredLatestPointer,
   getProviderSourceSettings,
   resolveProviderBundleMetadata,
 } from "./storage.ts";
@@ -241,6 +242,16 @@ export async function readDeliveryStatus(
       await shadowrocketInput(pointer, dnsMode),
     );
     if (!current) return main ? { status: "pending" } : undefined;
+    if (main && current.failed) {
+      for (const dep of meta.internalDependencies ?? []) {
+        if (!(await readStoredLatestPointer(bucket, dep.slug)))
+          return {
+            status: "failed",
+            code: "MISSING_DEPENDENCY",
+            updatedAt: current.generatedAt,
+          };
+      }
+    }
     if (
       main &&
       (!(await verifyDependenciesCurrent(bucket, current.dependencies, meta)) ||

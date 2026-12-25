@@ -504,14 +504,11 @@ export async function fetchRemoteDoh(
       return { status: upstream.status, body: Buffer.alloc(0) };
     }
     const age = upstream.headers.get("age");
-    if (age !== null && !/^[0-9]+$/.test(age)) {
-      await upstream.body?.cancel();
-      throw new Error("RESPONSE_BODY");
-    }
     return {
       status: upstream.status,
       body: await readResponseBody(upstream, 65535),
-      age: age ?? undefined,
+      // Preserve a valid packet, but consume the full DNS TTL on malformed Age.
+      age: age === null ? undefined : /^[0-9]+$/.test(age) ? age : "2147483647",
     };
   };
   return withinDeadline(timeoutMs, clientSignal, run);

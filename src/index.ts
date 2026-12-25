@@ -13,6 +13,17 @@ import { handleSetupRoute } from "./routes/setup.ts";
 import { resolveRuntimeEnv } from "./services/instance-config.ts";
 import { handleManagedImm } from "./services/imm-main-sync.ts";
 import { relayHealth } from "./routes/relay-health.ts";
+import { errorKind } from "./services/error-kind.ts";
+
+function routeKind(path: string) {
+  if (path.startsWith("/provider/")) return "provider.download";
+  if (path.startsWith("/managed-provider/")) return "managed.download";
+  if (path.startsWith("/config/")) return "config.download";
+  if (path.startsWith("/sr/sub/")) return "sr.download";
+  if (path.startsWith("/api/")) return "api";
+  if (path === "/admin") return "admin";
+  return "other";
+}
 
 export default {
   async fetch(
@@ -129,11 +140,31 @@ export default {
         }),
         { status: 404, headers: { "Content-Type": "application/json" } },
       );
-    } catch {
-      console.error("Unhandled Worker request error");
+    } catch (error) {
+      const requestId = crypto.randomUUID();
+      const method = [
+        "GET",
+        "HEAD",
+        "POST",
+        "PUT",
+        "DELETE",
+        "OPTIONS",
+        "PATCH",
+      ].includes(request.method)
+        ? request.method
+        : "OTHER";
+      console.error({
+        event: "worker.unhandled",
+        requestId,
+        route: routeKind(path),
+        method,
+        errorKind: errorKind(error),
+        status: 500,
+      });
       return new Response(
         JSON.stringify({
           ok: false,
+          requestId,
           error: { code: "INTERNAL_ERROR", message: "服务器内部错误" },
         }),
         { status: 500, headers: { "Content-Type": "application/json" } },
