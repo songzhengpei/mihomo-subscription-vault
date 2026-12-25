@@ -3,6 +3,8 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseDocument, stringify } from "yaml";
+import { zstdCompressSync } from "node:zlib";
+import { compileRe2Pattern } from "./re2";
 import {
   removeDirectoryWithRetry,
   sanitizeChildEnvironment,
@@ -449,6 +451,8 @@ export function extractProviderProxyNames(yaml: string): string[] {
   return names;
 }
 
+export { compileRe2Pattern } from "./re2";
+
 /**
  * Layer 2: compile every filter/exclude-filter and verify it really matches at
  * least one node in its own `use` providers (using the snapshots, not guesses).
@@ -504,7 +508,7 @@ export function validateRegexMatches(
     let invalid = false;
     try {
       if (filter !== null && filter.length > 0)
-        includeRegex = new RegExp(filter);
+        includeRegex = compileRe2Pattern(filter);
     } catch {
       invalid = true;
       pushIssue(
@@ -517,7 +521,7 @@ export function validateRegexMatches(
     }
     try {
       if (excludeFilter !== null && excludeFilter.length > 0) {
-        excludeRegex = new RegExp(excludeFilter);
+        excludeRegex = compileRe2Pattern(excludeFilter);
       }
     } catch {
       invalid = true;
@@ -621,6 +625,71 @@ function capOutput(value: string, limit = 12_000): string {
   return value.length > limit ? value.slice(-limit) : value;
 }
 
+export interface EmptyRuleProviderStub {
+  behavior: string;
+  format: "yaml" | "text" | "mrs";
+  extension: "yaml" | "txt" | "mrs";
+  data: Buffer;
+}
+
+function normalizedRuleBehavior(value: unknown): string {
+  return typeof value === "string" && value.trim().length > 0
+    ? value.trim().toLowerCase()
+    : "classical";
+}
+
+/**
+ * Builds a zero-rule stub in the original rule-provider format. MRS is a
+ * zstd-compressed binary header (MRSv1, behavior byte, count=0, extraLen=0),
+ * not plain text with a .mrs suffix.
+ */
+export function buildEmptyRuleProviderStub(
+  formatValue: unknown,
+  behaviorValue: unknown,
+): EmptyRuleProviderStub {
+  const behavior = normalizedRuleBehavior(behaviorValue);
+  const rawFormat =
+    typeof formatValue === "string" && formatValue.trim().length > 0
+      ? formatValue.trim().toLowerCase()
+      : "yaml";
+  if (rawFormat === "mrs") {
+    const behaviorByte =
+      behavior === "domain"
+        ? 0
+        : behavior === "ipcidr"
+          ? 1
+          : behavior === "classical"
+            ? 2
+            : 255;
+    const payload = Buffer.alloc(21);
+    payload.write("MRS", 0, "latin1");
+    payload[3] = 1;
+    payload[4] = behaviorByte;
+    payload.writeBigInt64BE(0n, 5);
+    payload.writeBigInt64BE(0n, 13);
+    return {
+      behavior,
+      format: "mrs",
+      extension: "mrs",
+      data: zstdCompressSync(payload),
+    };
+  }
+  if (rawFormat === "text") {
+    return {
+      behavior,
+      format: "text",
+      extension: "txt",
+      data: Buffer.from("", "utf8"),
+    };
+  }
+  return {
+    behavior,
+    format: "yaml",
+    extension: "yaml",
+    data: Buffer.from("payload: []\n", "utf8"),
+  };
+}
+
 async function writeOfflineTestCopy(
   tempDir: string,
   config: unknown,
@@ -654,6 +723,41 @@ async function writeOfflineTestCopy(
       providers[providerName] = { type: "file", path: relativePath };
     }
     copy = { ...copy, "proxy-providers": providers };
+  }
+  if (isRecord(config["rule-providers"])) {
+    const rules = structuredClone(config["rule-providers"]) as Record<
+      string,
+      unknown
+    >;
+    const rulesDir = join(tempDir, "rules");
+    for (const [index, providerName] of Object.keys(rules).entries()) {
+      const original = rules[providerName];
+      if (
+        !isRecord(original) ||
+        String(original.type).toLowerCase() !== "http"
+      ) {
+        continue;
+      }
+      const stub = buildEmptyRuleProviderStub(
+        original.format,
+        original.behavior,
+      );
+      await mkdir(rulesDir, { recursive: true });
+      const relativePath = `./rules/provider-${index}.${stub.extension}`;
+      await writeFile(
+        join(rulesDir, `provider-${index}.${stub.extension}`),
+        stub.data,
+      );
+      // Keep only local-file fields. url/header/proxy/interval/health-check-like
+      // remote settings cannot survive into this disposable verification copy.
+      rules[providerName] = {
+        type: "file",
+        behavior: stub.behavior,
+        format: stub.format,
+        path: relativePath,
+      };
+    }
+    copy = { ...copy, "rule-providers": rules };
   }
   const mainPath = join(tempDir, "main.yaml");
   await writeFile(mainPath, stringify(copy, { lineWidth: 0 }), "utf8");

@@ -1,5 +1,6 @@
 import type { ProbeObservation, YoutubeFacts } from "../planner";
 import {
+  DESKTOP_BROWSER_USER_AGENT,
   ProbeRequestError,
   isAbortError,
   probeHttpRequest,
@@ -13,6 +14,7 @@ export const YOUTUBE_HEADERS = Object.freeze({
   Cookie: "SOCS=CAI",
   "Accept-Language": "en-US,en;q=0.9",
   Accept: "text/html,application/xhtml+xml",
+  "User-Agent": DESKTOP_BROWSER_USER_AGENT,
 });
 
 export interface YoutubeProbeOptions {
@@ -28,16 +30,63 @@ export interface YoutubeProbeOptions {
 export interface ParsedYoutubeSignals {
   gl: string | null;
   premiumUnavailable: boolean | null;
+  /** Stable evidence codes only; never raw page fragments. */
+  unavailableSignals?: string[];
+  purchaseSignals?: string[];
 }
 
 const GL_PATTERNS = [
-  /"INNERTUBE_CONTEXT_GL"\s*:\s*"([A-Za-z]{2})"/,
-  /"GL"\s*:\s*"([A-Za-z]{2})"/,
+  /\\?"INNERTUBE_CONTEXT_GL\\?"\s*:\s*\\?"([A-Za-z]{2})\\?"/,
+  /\\?"countryCode\\?"\s*:\s*\\?"([A-Za-z]{2})\\?"/,
+  /\\?"GL\\?"\s*:\s*\\?"([A-Za-z]{2})\\?"/,
 ];
 const PREMIUM_PATTERN =
-  /"(?:premiumUnavailable|isPremiumUnavailable)"\s*:\s*(true|false)/i;
+  /\\?"(?:premiumUnavailable|isPremiumUnavailable)\\?"\s*:\s*(true|false)/i;
 const CONSENT_PATTERN =
   /consent\.youtube\.com|consent\.google\.com|Before you continue to YouTube|We use cookies to deliver/i;
+const UNAVAILABLE_PATTERNS: Array<{ pattern: RegExp; code: string }> = [
+  {
+    pattern:
+      /(?:YouTube\s+Premium|Premium)\s+(?:is\s+not|isn['’]t)\s+available\s+in\s+(?:your|this)\s+(?:country|region)/i,
+    code: "premium-unavailable-in-country-or-region",
+  },
+  {
+    pattern: /not\s+available\s+in\s+(?:your|this)\s+(?:country|region)/i,
+    code: "not-available-in-country-or-region",
+  },
+  {
+    pattern: /this\s+offer\s+is\s+not\s+available/i,
+    code: "offer-not-available",
+  },
+];
+const PURCHASE_PATTERNS: Array<{ pattern: RegExp; code: string }> = [
+  { pattern: /get\s+youtube\s+premium/i, code: "get-premium-cta" },
+  { pattern: /start\s+your\s+free\s+trial/i, code: "free-trial-cta" },
+  { pattern: /try\s+it\s+free/i, code: "try-it-free-cta" },
+  { pattern: /watch\s+ad[- ]?free/i, code: "watch-ad-free-cta" },
+  { pattern: /["']?offerParams["']?\s*:/i, code: "offer-params" },
+];
+
+function decodeBasicEntities(value: string): string {
+  return value
+    .replace(/&#(?:39|x27);/gi, "'")
+    .replace(/&rsquo;|&#8217;/gi, "’")
+    .replace(/&quot;/gi, '"')
+    .replace(/&amp;/gi, "&");
+}
+
+function visibleText(html: string): string {
+  return decodeBasicEntities(html.replace(/<[^>]*>/g, " "));
+}
+
+function matchedSignalCodes(
+  text: string,
+  patterns: ReadonlyArray<{ pattern: RegExp; code: string }>,
+): string[] {
+  return patterns
+    .filter(({ pattern }) => pattern.test(text))
+    .map(({ code }) => code);
+}
 
 export function parseYoutubeSignals(html: string): ParsedYoutubeSignals {
   let gl: string | null = null;
@@ -49,14 +98,24 @@ export function parseYoutubeSignals(html: string): ParsedYoutubeSignals {
     }
   }
   const premiumMatch = PREMIUM_PATTERN.exec(html);
+  const text = `${decodeBasicEntities(html)}\n${visibleText(html)}`;
+  const unavailableSignals = matchedSignalCodes(text, UNAVAILABLE_PATTERNS);
+  const purchaseSignals = matchedSignalCodes(text, PURCHASE_PATTERNS);
+  const premiumUnavailable =
+    premiumMatch?.[1] === "true"
+      ? true
+      : premiumMatch?.[1] === "false"
+        ? false
+        : unavailableSignals.length > 0
+          ? true
+          : purchaseSignals.length > 0
+            ? false
+            : null;
   return {
     gl,
-    premiumUnavailable:
-      premiumMatch?.[1] === "true"
-        ? true
-        : premiumMatch?.[1] === "false"
-          ? false
-          : null,
+    premiumUnavailable,
+    ...(unavailableSignals.length > 0 ? { unavailableSignals } : {}),
+    ...(purchaseSignals.length > 0 ? { purchaseSignals } : {}),
   };
 }
 
@@ -98,6 +157,32 @@ export async function probeYoutube(
       truncated: response.truncated,
       bytesRead: response.bytesRead,
     };
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.location;
+      const locationValue = Array.isArray(location)
+        ? location.join(",")
+        : (location ?? "");
+      if (
+        /(?:^|\.)consent\.(?:youtube|google)\.com$/i.test(
+          (() => {
+            try {
+              return new URL(locationValue, "https://www.youtube.com").hostname;
+            } catch {
+              return "";
+            }
+          })(),
+        )
+      ) {
+        return {
+          state: "UNKNOWN",
+          facts: { ...baseFacts, reason: "consent-wall" },
+        };
+      }
+      return {
+        state: "UNKNOWN",
+        facts: { ...baseFacts, reason: `http-${response.status}` },
+      };
+    }
     if (response.status !== 200) {
       return {
         state: "UNKNOWN",
@@ -107,10 +192,7 @@ export async function probeYoutube(
     if (parsed.premiumUnavailable === false) {
       return {
         state: "FAIL",
-        facts: {
-          ...baseFacts,
-          ...(parsed.gl === null ? { reason: "ads-restored-or-no-gl" } : {}),
-        },
+        facts: { ...baseFacts, reason: "premium-purchase-signals" },
       };
     }
     if (parsed.premiumUnavailable === true && parsed.gl !== null) {
@@ -126,9 +208,15 @@ export async function probeYoutube(
       state: "UNKNOWN",
       facts: {
         ...baseFacts,
-        reason: response.truncated
-          ? "truncated-before-fields"
-          : "missing-signals-or-structure-changed",
+        ...(parsed.purchaseSignals === undefined
+          ? {}
+          : { reason: "missing-gl-with-purchase-signals" }),
+        ...(parsed.purchaseSignals === undefined && response.truncated
+          ? { reason: "truncated-before-fields" }
+          : {}),
+        ...(parsed.purchaseSignals === undefined && !response.truncated
+          ? { reason: "missing-signals-or-structure-changed" }
+          : {}),
       },
     };
   } catch (error) {

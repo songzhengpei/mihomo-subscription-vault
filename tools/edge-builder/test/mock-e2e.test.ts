@@ -1,5 +1,4 @@
-import { readFile, readdir, rm } from "node:fs/promises";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,6 +18,7 @@ import {
   allocateLoopbackPorts,
   buildIsolatedMihomoConfig,
   runIsolatedProbes,
+  selectFlowerStagePlans,
   type EngineStartedInfo,
   type MihomoProbeCandidate,
   type NodeProbeContext,
@@ -27,6 +27,14 @@ import {
 } from "../src/mihomo-runner";
 import { serializePlan, buildPlan } from "../src/planner";
 import { createDefaultPolicy, type Policy } from "../src/policy";
+import {
+  CURRENT_PROBE_VERSIONS,
+  DEFAULT_PROBE_TTL_MS,
+  createProbeCacheKey,
+  loadProbeCache,
+  readCachedProbe,
+  writeProbeCacheEntry,
+} from "../src/state";
 
 const MOCK_ENGINE = fileURLToPath(
   new URL("./support/mock-mihomo.mjs", import.meta.url),
@@ -571,5 +579,147 @@ describe("mock-e2e / 88 Flower + 106 IMM isolated two-stage scheduling", () => {
     expect(JSON.stringify(built.config)).not.toContain("proxy-groups");
     // The caller's resolver object is not mutated by AST/JS filtering.
     expect(sample[0]?.node.originalServer).toBe("entry-0.example.invalid");
+  });
+});
+
+describe("mock-e2e / runner cache and Flower regex prefilters", () => {
+  const CACHE_NOW = 1_800_000_000_000;
+
+  it("reuses all cached probes for both stages without starting an engine or calling probeNode", async () => {
+    const sim = buildSimulation();
+    const root = await newTempRoot();
+    const stateDir = join(root, "state");
+    const engineRoot = join(root, "engine");
+    const firstHarness = createHarness({ flower: 1, imm: 1 });
+    const first = await runIsolatedProbes(
+      baseRunnerOptions(sim, engineRoot, firstHarness.probeNode, {
+        cache: { stateDir, mode: "read-write", now: CACHE_NOW },
+      }),
+    );
+    expect(first.engines).toHaveLength(2);
+    const entries = Object.keys((await loadProbeCache(stateDir)).entries);
+    expect(entries.length).toBeGreaterThan(100);
+    const cachePath = join(stateDir, "probe-cache.json");
+    const cacheBefore = await readFile(cachePath, "utf8");
+
+    let probeCalls = 0;
+    const neverProbe: NodeProbeExecutor = async () => {
+      probeCalls += 1;
+      throw new Error("cache hit must not call probeNode");
+    };
+    const second = await runIsolatedProbes(
+      baseRunnerOptions(sim, engineRoot, neverProbe, {
+        mihomoBinary: join(root, "no-mihomo-is-needed"),
+        cache: { stateDir, mode: "read-only", now: CACHE_NOW + 1 },
+        onEngineStarted: () => {
+          throw new Error("all-cached stage must not start an engine");
+        },
+      }),
+    );
+    expect(probeCalls).toBe(0);
+    expect(second.engines).toEqual([]);
+    expect(second.phaseA).toMatchObject({
+      listenerCount: 0,
+      observedMaxActive: 0,
+      probedNodeIds: [],
+    });
+    expect(second.phaseA.cachedNodeIds).toHaveLength(50);
+    expect(second.phaseA.completedNodeIds).toHaveLength(50);
+    expect(second.phaseB).toMatchObject({
+      listenerCount: 0,
+      observedMaxActive: 0,
+      probedNodeIds: [],
+    });
+    expect(second.phaseB.cachedNodeIds).toHaveLength(14);
+    expect(second.phaseB.completedNodeIds).toHaveLength(14);
+    expect(second.immUniqueProbedCount).toBe(0);
+    expect(second.observations).toEqual(first.observations);
+    expect(await readFile(cachePath, "utf8")).toBe(cacheBefore);
+  }, 20_000);
+
+  it("reuses only the cached probe type, still runs the other suites, and does not refresh cached TTL", async () => {
+    const sim = buildSimulation();
+    const root = await newTempRoot();
+    const stateDir = join(root, "state");
+    const engineRoot = join(root, "engine");
+    const cachedNode = sim.nodes.find((node) => node.displayName === "F-000");
+    if (!cachedNode) throw new Error("simulation node missing");
+    const identity = {
+      configFingerprint: cachedNode.configFingerprint,
+      probeVersion: CURRENT_PROBE_VERSIONS.connectivity,
+      probeType: "connectivity" as const,
+    };
+    await writeProbeCacheEntry(
+      stateDir,
+      identity,
+      { state: "PASS", facts: { latencyMs: 777 } },
+      { now: CACHE_NOW },
+    );
+    const harness = createHarness({ flower: 1, imm: 1 });
+    const result = await runIsolatedProbes(
+      baseRunnerOptions(sim, engineRoot, harness.probeNode, {
+        cache: { stateDir, mode: "read-write", now: CACHE_NOW + 5 },
+      }),
+    );
+    const call = harness.calls.find(
+      (entry) => entry.context.node.id === cachedNode.id,
+    );
+    expect(call?.context.cachedProbes).toEqual(["connectivity"]);
+    expect(call?.context.requestedProbes).not.toContain("connectivity");
+    expect(call?.context.suites.connectivity).toBe(false);
+    expect(
+      call?.context.cachedObservations.connectivity?.facts?.latencyMs,
+    ).toBe(777);
+    expect(
+      result.observations.connectivity?.[cachedNode.id]?.facts?.latencyMs,
+    ).toBe(777);
+    const cache = await loadProbeCache(stateDir);
+    const key = createProbeCacheKey(identity);
+    expect(cache.entries[key]?.createdAt).toBe(CACHE_NOW);
+    expect(cache.entries[key]?.expiresAt).toBe(
+      CACHE_NOW + DEFAULT_PROBE_TTL_MS.connectivity,
+    );
+    expect(
+      await readCachedProbe(stateDir, identity, {
+        now: CACHE_NOW + DEFAULT_PROBE_TTL_MS.connectivity,
+      }),
+    ).toBeNull();
+    // The non-cached suites were freshly probed and written with this run's clock.
+    const youtubeKey = createProbeCacheKey({
+      configFingerprint: cachedNode.configFingerprint,
+      probeVersion: CURRENT_PROBE_VERSIONS.youtube,
+      probeType: "youtube",
+    });
+    expect(cache.entries[youtubeKey]?.createdAt).toBe(CACHE_NOW + 5);
+  }, 20_000);
+
+  it("applies Edge 02/03 flowerExcludePatterns before probing and lets exclusion win over exact names", () => {
+    const sim = buildSimulation();
+    const policy = sim.policy;
+    policy.candidates.edge02.flower = ["F-030"];
+    policy.candidates.edge03.flower = ["F-031"];
+    policy.candidates.edge02.flowerExcludePatterns = ["(?i)^f-030$"];
+    policy.candidates.edge03.flowerExcludePatterns = [
+      "(?i)剩余|到期",
+      "^F-031$",
+    ];
+    const plans = selectFlowerStagePlans(policy, sim.nodes);
+    expect(plans.some((plan) => plan.node.displayName === "F-030")).toBe(false);
+    expect(plans.some((plan) => plan.node.displayName === "F-031")).toBe(false);
+
+    // A non-excluded medium node in both edges still gets both suites.
+    policy.candidates.edge02.flower = ["F-040", "F-041"];
+    policy.candidates.edge03.flower = ["F-040", "F-041"];
+    policy.candidates.edge02.flowerExcludePatterns = ["(?i)^f-040$"];
+    policy.candidates.edge03.flowerExcludePatterns = [];
+    const mixed = selectFlowerStagePlans(policy, sim.nodes).find(
+      (plan) => plan.node.displayName === "F-040",
+    );
+    expect(mixed?.suites).toEqual({
+      connectivity: false,
+      youtube: false,
+      ai: true,
+    });
+    expect(mixed?.labels).toEqual(["edge03"]);
   });
 });

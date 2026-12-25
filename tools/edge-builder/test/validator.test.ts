@@ -2,10 +2,13 @@ import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { zstdDecompressSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import { stringify } from "yaml";
 import { buildPlan } from "../src/planner";
 import {
+  buildEmptyRuleProviderStub,
+  compileRe2Pattern,
   validateOfflineConfig,
   validateRegexMatches,
   validateStaticStructure,
@@ -39,6 +42,26 @@ const MOCK_MAIN_SOURCE = [
   "  ImmTelecom:",
   "    type: http",
   "    url: https://mock-provider.example.invalid/imm",
+  "rule-providers:",
+  "  AdsDomain:",
+  "    type: http",
+  "    behavior: domain",
+  "    format: yaml",
+  "    url: https://mock-rules.example.invalid/ads.yaml",
+  "    path: ./ruleset/ads.yaml",
+  "    interval: 86400",
+  "  AdsClassical:",
+  "    type: http",
+  "    behavior: classical",
+  "    format: text",
+  "    url: https://mock-rules.example.invalid/ads.txt",
+  "    path: ./ruleset/ads.txt",
+  "  AdsIp:",
+  "    type: http",
+  "    behavior: ipcidr",
+  "    format: mrs",
+  "    url: https://mock-rules.example.invalid/ads.mrs",
+  "    path: ./ruleset/ads.mrs",
   "proxy-groups:",
   "  - name: Edge 01",
   "    type: select",
@@ -223,6 +246,54 @@ describe("validator / layer 2 actual regex hits", () => {
     expect(missing?.ok).toBe(false);
     expect(missing?.message).toContain("缺少");
   });
+
+  it("converts Go/RE2 leading inline flags instead of reporting EXCLUDE_FILTER_INVALID", () => {
+    const exclude = "(?i)官网|剩余|到期";
+    expect(compileRe2Pattern(exclude).flags).toBe("i");
+    expect(compileRe2Pattern("(?im)^node-").flags).toBe("im");
+    expect(compileRe2Pattern("(?s)a.b").dotAll).toBe(true);
+    const flagged = compileRe2Pattern("(?im)^node-a$");
+    expect(flagged.test("NODE-A\n")).toBe(true);
+    expect(flagged.multiline).toBe(true);
+
+    const config = {
+      "proxy-groups": [
+        {
+          name: "Filtered",
+          type: "select",
+          use: ["P"],
+          filter: "^.*$",
+          "exclude-filter": exclude,
+        },
+      ],
+    };
+    const result = validateRegexMatches(config, {
+      P: ["机场官网导航", "节点剩余流量", "套餐到期提醒", "Keep-Node"],
+    });
+    expect(result.issues).toEqual([]);
+    expect(result.checks[0]).toMatchObject({
+      ok: true,
+      filter: "^.*$",
+      excludeFilter: exclude,
+      matchedNames: ["Keep-Node"],
+    });
+  });
+
+  it("builds format-appropriate empty rule-provider stubs, including zstd-compressed MRS", () => {
+    const yaml = buildEmptyRuleProviderStub("yaml", "domain");
+    expect(yaml.data.toString("utf8")).toBe("payload: []\n");
+    expect(yaml.behavior).toBe("domain");
+    const text = buildEmptyRuleProviderStub("text", "classical");
+    expect(text.data.byteLength).toBe(0);
+    expect(text.format).toBe("text");
+    const mrs = buildEmptyRuleProviderStub("mrs", "ipcidr");
+    expect(mrs.format).toBe("mrs");
+    const header = zstdDecompressSync(mrs.data);
+    expect(header.byteLength).toBe(21);
+    expect([...header.subarray(0, 5)]).toEqual([0x4d, 0x52, 0x53, 0x01, 0x01]);
+    expect(header.readBigInt64BE(5)).toBe(0n);
+    expect(header.readBigInt64BE(13)).toBe(0n);
+  });
 });
 
 describe("validator / layer 3 offline mihomo -t in a disposable temp copy", () => {
@@ -256,6 +327,13 @@ describe("validator / layer 3 offline mihomo -t in a disposable temp copy", () =
         mockCore: boolean;
         providerCount: number;
         providerObservations: Array<{ name: string; count: number }>;
+        ruleProviderObservations: Array<{
+          name: string;
+          type: string;
+          behavior: string;
+          format: string;
+          bytes: number;
+        }>;
         envKeys: string[];
         sensitiveEnvPresent: string[];
         configPathInsideTemp: boolean;
@@ -268,6 +346,30 @@ describe("validator / layer 3 offline mihomo -t in a disposable temp copy", () =
       expect(
         observation.providerObservations.every((item) => item.count > 0),
       ).toBe(true);
+      expect(observation.ruleProviderObservations).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            name: "AdsDomain",
+            type: "file",
+            behavior: "domain",
+            format: "yaml",
+          }),
+          expect.objectContaining({
+            name: "AdsClassical",
+            type: "file",
+            behavior: "classical",
+            format: "text",
+            bytes: 0,
+          }),
+          expect.objectContaining({
+            name: "AdsIp",
+            type: "file",
+            behavior: "ipcidr",
+            format: "mrs",
+          }),
+        ]),
+      );
+      expect(observation.ruleProviderObservations).toHaveLength(3);
       expect(observation.configPathInsideTemp).toBe(true);
       expect(observation.sensitiveEnvPresent).toEqual([]);
       expect(observation.envKeys.map((key) => key.toUpperCase())).not.toContain(
@@ -283,6 +385,7 @@ describe("validator / layer 3 offline mihomo -t in a disposable temp copy", () =
       expect(result.core?.stdout).not.toContain(
         "mock-provider.example.invalid",
       );
+      expect(result.core?.stdout).not.toContain("mock-rules.example.invalid");
       expect(await readdir(root)).toEqual([]);
     } finally {
       if (previous === undefined) delete process.env.VAULT_ADMIN_TOKEN;

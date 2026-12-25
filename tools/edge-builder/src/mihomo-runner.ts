@@ -12,6 +12,7 @@ import {
 } from "./inputs";
 import {
   buildPlan,
+  matchesFlowerExcludePattern,
   type ConnectivityFacts,
   type IpMetaFacts,
   type LastVerifiedState,
@@ -37,6 +38,12 @@ import {
   type AiPurityProbeOptions,
 } from "./probes/ai-purity";
 import type { IpMetaEndpoints } from "./probes/ip-meta";
+import {
+  CURRENT_PROBE_VERSIONS,
+  readCachedProbe,
+  writeProbeCacheEntry,
+  type CachedProbeType,
+} from "./state";
 
 export {
   sanitizeChildEnvironment,
@@ -67,6 +74,7 @@ export class MihomoRunnerError extends Error {
       | "ENGINE_START_FAILED"
       | "ENGINE_NOT_READY"
       | "PROBE_OUTPUT_MISSING"
+      | "CACHE_MISS"
       | "ABORTED",
     message: string,
   ) {
@@ -103,6 +111,9 @@ export interface NodeProbeContext {
   pool: ProviderKey;
   suites: NodeSuites;
   requestedProbes: ProbeId[];
+  /** Probes resolved from state/probe-cache.json and therefore not requested. */
+  cachedProbes: ProbeId[];
+  cachedObservations: CachedNodeObservations;
   labels: readonly string[];
   /** Dedicated loopback HTTP listener bound to this exact node. */
   proxyUrl: string;
@@ -120,6 +131,12 @@ export interface NodeProbeOutput {
   connectivity?: ProbeObservation<ConnectivityFacts>;
   youtube?: ProbeObservation<YoutubeFacts>;
   ai?: AiPurityObservations;
+}
+
+export interface CachedNodeObservations {
+  connectivity?: ProbeObservation<ConnectivityFacts>;
+  youtube?: ProbeObservation<YoutubeFacts>;
+  ai?: Partial<AiPurityObservations>;
 }
 
 type MutablePlannerObservations = {
@@ -194,6 +211,18 @@ export interface RunnerOptions {
   shutdownTimeoutMs?: number;
   signal?: AbortSignal;
   onEngineStarted?: (info: EngineStartedInfo) => void | Promise<void>;
+  /** Persistent observation cache; omitted means caching is disabled. */
+  cache?: RunnerCacheOptions;
+}
+
+export interface RunnerCacheOptions {
+  stateDir: string;
+  /** read-only serves hits without writing; read-write is the default. */
+  mode?: "read-only" | "read-write";
+  /** Clock override for deterministic TTL tests. */
+  now?: number | Date;
+  /** --from-cache: fail instead of probing any missing node/probe. */
+  requireAllCached?: boolean;
 }
 
 export interface StageSummary {
@@ -205,6 +234,8 @@ export interface StageSummary {
   jitterSamplesMs: number[];
   observedMaxActive: number;
   listenerCount: number;
+  cachedNodeIds: NodeId[];
+  probedNodeIds: NodeId[];
 }
 
 export interface PhaseBSummary extends StageSummary {
@@ -549,11 +580,17 @@ function hasSuites(suites: NodeSuites): boolean {
   return suites.connectivity || suites.youtube || suites.ai;
 }
 
-export function requestedProbeIds(suites: NodeSuites): ProbeId[] {
+export function requestedProbeIds(
+  suites: NodeSuites,
+  chatgptEnabled = true,
+): ProbeId[] {
   const ids: ProbeId[] = [];
   if (suites.connectivity) ids.push("connectivity");
   if (suites.youtube) ids.push("youtube");
-  if (suites.ai) ids.push("ipMeta", "google", "gemini", "chatgpt");
+  if (suites.ai) {
+    ids.push("ipMeta", "google", "gemini");
+    if (chatgptEnabled) ids.push("chatgpt");
+  }
   return ids;
 }
 
@@ -571,6 +608,8 @@ export function selectFlowerStagePlans(
   const flower = sortedNodes(
     nodes.filter((node) => node.provider === "flower"),
   );
+  const exclude02 = policy.candidates.edge02.flowerExcludePatterns;
+  const exclude03 = policy.candidates.edge03.flowerExcludePatterns;
   const jobs: NodeProbePlan[] = [];
   for (const node of flower) {
     const suites = emptySuites();
@@ -580,15 +619,17 @@ export function selectFlowerStagePlans(
       labels.push("edge01");
     }
     if (
-      policy.candidates.edge02.flower.length === 0 ||
-      policy.candidates.edge02.flower.includes(node.displayName)
+      (policy.candidates.edge02.flower.length === 0 ||
+        policy.candidates.edge02.flower.includes(node.displayName)) &&
+      !matchesFlowerExcludePattern(exclude02, node.displayName)
     ) {
       suites.youtube = true;
       labels.push("edge02");
     }
     if (
-      policy.candidates.edge03.flower.length === 0 ||
-      policy.candidates.edge03.flower.includes(node.displayName)
+      (policy.candidates.edge03.flower.length === 0 ||
+        policy.candidates.edge03.flower.includes(node.displayName)) &&
+      !matchesFlowerExcludePattern(exclude03, node.displayName)
     ) {
       suites.ai = true;
       labels.push("edge03");
@@ -751,6 +792,7 @@ export function createDefaultProbeNode(
         },
         chatgptEnabled: context.chatgptEnabled,
         blockedCountries: options.blockedCountries,
+        cachedObservations: context.cachedObservations.ai,
       };
       const result = await probeAiPurity(probeOptions);
       output.ai = {
@@ -779,9 +821,10 @@ function mergeProbeOutput(
   observations: MutablePlannerObservations,
   plan: NodeProbePlan,
   output: NodeProbeOutput,
+  suites: NodeSuites = plan.suites,
 ): void {
   const id = plan.node.id;
-  if (plan.suites.connectivity) {
+  if (suites.connectivity) {
     if (!output.connectivity) {
       throw new MihomoRunnerError(
         "PROBE_OUTPUT_MISSING",
@@ -790,7 +833,7 @@ function mergeProbeOutput(
     }
     observations.connectivity[id] = output.connectivity;
   }
-  if (plan.suites.youtube) {
+  if (suites.youtube) {
     if (!output.youtube) {
       throw new MihomoRunnerError(
         "PROBE_OUTPUT_MISSING",
@@ -799,7 +842,7 @@ function mergeProbeOutput(
     }
     observations.youtube[id] = output.youtube;
   }
-  if (plan.suites.ai) {
+  if (suites.ai) {
     if (!output.ai) {
       throw new MihomoRunnerError(
         "PROBE_OUTPUT_MISSING",
@@ -810,21 +853,234 @@ function mergeProbeOutput(
     observations.google[id] = output.ai.google;
     observations.gemini[id] = output.ai.gemini;
     observations.chatgpt[id] = output.ai.chatgpt;
-    const fingerprint = output.ai.ipMeta.facts?.egressFingerprint;
-    const connectivity = observations.connectivity[id];
-    if (
-      connectivity?.state === "PASS" &&
-      typeof fingerprint === "string" &&
-      fingerprint.length > 0 &&
-      !connectivity.facts?.egressFingerprint
-    ) {
-      observations.connectivity[id] = {
-        ...connectivity,
-        facts: {
-          ...(connectivity.facts ?? {}),
-          egressFingerprint: fingerprint,
-        },
-      };
+    attachEgressFingerprint(observations, id);
+  }
+}
+
+function attachEgressFingerprint(
+  observations: MutablePlannerObservations,
+  id: NodeId,
+): void {
+  const fingerprint = observations.ipMeta[id]?.facts?.egressFingerprint;
+  const connectivity = observations.connectivity[id];
+  if (
+    connectivity?.state === "PASS" &&
+    typeof fingerprint === "string" &&
+    fingerprint.length > 0 &&
+    !connectivity.facts?.egressFingerprint
+  ) {
+    observations.connectivity[id] = {
+      ...connectivity,
+      facts: {
+        ...(connectivity.facts ?? {}),
+        egressFingerprint: fingerprint,
+      },
+    };
+  }
+}
+
+type CachedObservationMap = Partial<Record<ProbeId, ProbeObservation<unknown>>>;
+
+interface RunnerCacheAccess {
+  requireAllCached: boolean;
+  read(node: NormalizedNode, probe: ProbeId): Promise<ProbeObservation | null>;
+  write(
+    node: NormalizedNode,
+    probe: ProbeId,
+    observation: ProbeObservation,
+  ): Promise<void>;
+}
+
+function createRunnerCacheAccess(
+  options: RunnerCacheOptions | undefined,
+): RunnerCacheAccess | null {
+  if (!options) return null;
+  if (typeof options.stateDir !== "string" || options.stateDir.length === 0) {
+    throw new MihomoRunnerError("INVALID_OPTIONS", "cache.stateDir 不能为空");
+  }
+  const mode = options.mode ?? "read-write";
+  if (mode !== "read-only" && mode !== "read-write") {
+    throw new MihomoRunnerError("INVALID_OPTIONS", "cache.mode 非法");
+  }
+  const nowOption = options.now === undefined ? {} : { now: options.now };
+  const identity = (node: NormalizedNode, probe: ProbeId) => ({
+    configFingerprint: node.configFingerprint,
+    probeVersion: CURRENT_PROBE_VERSIONS[probe as CachedProbeType],
+    probeType: probe as CachedProbeType,
+  });
+  return {
+    requireAllCached: options.requireAllCached === true,
+    read: async (node, probe) =>
+      readCachedProbe(options.stateDir, identity(node, probe), nowOption),
+    write: async (node, probe, observation) => {
+      if (mode === "read-only") return;
+      await writeProbeCacheEntry(
+        options.stateDir,
+        identity(node, probe),
+        observation,
+        nowOption,
+      );
+    },
+  };
+}
+
+function storeObservation(
+  observations: MutablePlannerObservations,
+  id: NodeId,
+  probe: ProbeId,
+  observation: ProbeObservation,
+): void {
+  switch (probe) {
+    case "connectivity":
+      observations.connectivity[id] =
+        observation as ProbeObservation<ConnectivityFacts>;
+      break;
+    case "youtube":
+      observations.youtube[id] = observation as ProbeObservation<YoutubeFacts>;
+      break;
+    case "ipMeta": {
+      const facts = observation.facts as IpMetaFacts | undefined;
+      observations.ipMeta[id] = { ...observation, facts };
+      break;
+    }
+    case "google":
+    case "gemini":
+    case "chatgpt":
+      observations[probe][id] = observation;
+      break;
+  }
+}
+
+function observationForProbe(
+  observations: MutablePlannerObservations,
+  id: NodeId,
+  probe: ProbeId,
+): ProbeObservation | undefined {
+  switch (probe) {
+    case "connectivity":
+      return observations.connectivity[id] as unknown as
+        ProbeObservation | undefined;
+    case "youtube":
+      return observations.youtube[id] as unknown as
+        ProbeObservation | undefined;
+    case "ipMeta":
+      return observations.ipMeta[id] as unknown as ProbeObservation | undefined;
+    case "google":
+    case "gemini":
+    case "chatgpt":
+      return observations[probe][id];
+  }
+}
+
+function cachedNodeObservations(
+  cached: CachedObservationMap,
+): CachedNodeObservations {
+  const result: CachedNodeObservations = {};
+  if (cached.connectivity) {
+    result.connectivity =
+      cached.connectivity as ProbeObservation<ConnectivityFacts>;
+  }
+  if (cached.youtube) {
+    result.youtube = cached.youtube as ProbeObservation<YoutubeFacts>;
+  }
+  const ai: Partial<AiPurityObservations> = {};
+  if (cached.ipMeta) {
+    ai.ipMeta = cached.ipMeta as ProbeObservation<IpMetaFacts>;
+  }
+  if (cached.google) {
+    ai.google = cached.google as unknown as AiPurityObservations["google"];
+  }
+  if (cached.gemini) {
+    ai.gemini = cached.gemini as unknown as AiPurityObservations["gemini"];
+  }
+  if (cached.chatgpt) {
+    ai.chatgpt = cached.chatgpt as unknown as AiPurityObservations["chatgpt"];
+  }
+  if (Object.keys(ai).length > 0) result.ai = ai;
+  return result;
+}
+
+interface PreparedStagePlan {
+  plan: NodeProbePlan;
+  suites: NodeSuites;
+  cachedObservations: CachedObservationMap;
+  cachedProbeIds: ProbeId[];
+  freshProbeIds: ProbeId[];
+}
+
+async function prepareStagePlans(
+  plans: readonly NodeProbePlan[],
+  chatgptEnabled: boolean,
+  cache: RunnerCacheAccess | null,
+  observations: MutablePlannerObservations,
+): Promise<{ pending: PreparedStagePlan[]; cachedNodeIds: NodeId[] }> {
+  const pending: PreparedStagePlan[] = [];
+  const cachedNodeIds: NodeId[] = [];
+  for (const plan of plans) {
+    const required = requestedProbeIds(plan.suites, chatgptEnabled);
+    const cached: CachedObservationMap = {};
+    if (cache) {
+      for (const probe of required) {
+        const observation = await cache.read(plan.node, probe);
+        if (observation) {
+          cached[probe] = observation as ProbeObservation<unknown>;
+          storeObservation(observations, plan.node.id, probe, observation);
+        }
+      }
+    }
+    const cachedProbeIds = required.filter(
+      (probe) => cached[probe] !== undefined,
+    );
+    const freshProbeIds = required.filter(
+      (probe) => cached[probe] === undefined,
+    );
+    if (cachedProbeIds.length > 0)
+      attachEgressFingerprint(observations, plan.node.id);
+    if (freshProbeIds.length === 0) {
+      cachedNodeIds.push(plan.node.id);
+      continue;
+    }
+    if (cache?.requireAllCached) {
+      throw new MihomoRunnerError(
+        "CACHE_MISS",
+        `缓存缺少 ${plan.node.id} 的未过期观测：${freshProbeIds.join(", ")}`,
+      );
+    }
+    const fresh = new Set(freshProbeIds);
+    pending.push({
+      plan,
+      suites: {
+        connectivity: fresh.has("connectivity"),
+        youtube: fresh.has("youtube"),
+        ai:
+          fresh.has("ipMeta") ||
+          fresh.has("google") ||
+          fresh.has("gemini") ||
+          fresh.has("chatgpt"),
+      },
+      cachedObservations: cached,
+      cachedProbeIds,
+      freshProbeIds,
+    });
+  }
+  return { pending, cachedNodeIds };
+}
+
+async function persistFreshObservations(
+  cache: RunnerCacheAccess | null,
+  pending: readonly PreparedStagePlan[],
+  observations: MutablePlannerObservations,
+): Promise<void> {
+  if (!cache) return;
+  for (const item of pending) {
+    for (const probe of item.freshProbeIds) {
+      const observation = observationForProbe(
+        observations,
+        item.plan.node.id,
+        probe,
+      );
+      if (!observation) continue;
+      await cache.write(item.plan.node, probe, observation);
     }
   }
 }
@@ -1032,6 +1288,7 @@ interface ExecuteStageInput {
   shutdownTimeoutMs: number;
   signal?: AbortSignal;
   observations: MutablePlannerObservations;
+  cache: RunnerCacheAccess | null;
   onEngineStarted?: (info: EngineStartedInfo) => void | Promise<void>;
 }
 
@@ -1044,27 +1301,37 @@ async function executeStage(
   input: ExecuteStageInput,
 ): Promise<StageRunOutcome> {
   const selectedNodeIds = input.plans.map((plan) => plan.node.id);
-  if (input.plans.length === 0) {
+  const prepared = await prepareStagePlans(
+    input.plans,
+    input.chatgptEnabled,
+    input.cache,
+    input.observations,
+  );
+  const pending = prepared.pending;
+  const cachedNodeIds = prepared.cachedNodeIds;
+  if (pending.length === 0) {
     return {
       summary: {
         stage: input.stage,
         pool: input.stage === "A" ? "flower" : "imm",
         concurrency: input.concurrency,
         selectedNodeIds,
-        completedNodeIds: [],
+        completedNodeIds: [...selectedNodeIds],
         jitterSamplesMs: [],
         observedMaxActive: 0,
         listenerCount: 0,
+        cachedNodeIds,
+        probedNodeIds: [],
       },
     };
   }
   const candidates: MihomoProbeCandidate[] = [];
-  for (const plan of input.plans) {
-    const candidate = input.candidatesById.get(plan.node.id);
+  for (const item of pending) {
+    const candidate = input.candidatesById.get(item.plan.node.id);
     if (!candidate) {
       throw new MihomoRunnerError(
         "INVALID_CANDIDATE",
-        `调度候选缺少 proxyConfig：${plan.node.id}`,
+        `调度候选缺少 proxyConfig：${item.plan.node.id}`,
       );
     }
     candidates.push(candidate);
@@ -1091,6 +1358,7 @@ async function executeStage(
 
   const jitterSamplesMs: number[] = [];
   const completed = new Set<NodeId>();
+  for (const id of cachedNodeIds) completed.add(id);
   let cursor = 0;
   let active = 0;
   let observedMaxActive = 0;
@@ -1101,11 +1369,12 @@ async function executeStage(
       while (!controller.signal.aborted) {
         const index = cursor;
         cursor += 1;
-        if (index >= input.plans.length) return;
-        const plan = input.plans[index];
+        if (index >= pending.length) return;
+        const item = pending[index];
+        const plan = item?.plan;
         const candidate = candidates[index];
         const binding = engine.info.listeners[index];
-        if (!plan || !candidate || !binding) {
+        if (!item || !plan || !candidate || !binding) {
           throw new MihomoRunnerError(
             "INVALID_CANDIDATE",
             "调度计划、候选或 listener 索引不一致",
@@ -1132,8 +1401,10 @@ async function executeStage(
             node: plan.node,
             phase: input.stage,
             pool: plan.pool,
-            suites: { ...plan.suites },
-            requestedProbes: requestedProbeIds(plan.suites),
+            suites: { ...item.suites },
+            requestedProbes: [...item.freshProbeIds],
+            cachedProbes: [...item.cachedProbeIds],
+            cachedObservations: cachedNodeObservations(item.cachedObservations),
             labels: [...plan.labels],
             proxyUrl: binding.proxyUrl,
             listenerPort: binding.port,
@@ -1142,7 +1413,7 @@ async function executeStage(
           };
           const output = await input.executeProbe(context);
           throwIfSignalAborted(controller.signal);
-          mergeProbeOutput(input.observations, plan, output);
+          mergeProbeOutput(input.observations, plan, output, item.suites);
           completed.add(plan.node.id);
         } catch (error) {
           if (firstError === undefined) {
@@ -1156,7 +1427,7 @@ async function executeStage(
       }
     };
 
-    const workerCount = Math.min(input.concurrency, input.plans.length);
+    const workerCount = Math.min(input.concurrency, pending.length);
     await Promise.all(Array.from({ length: workerCount }, () => worker()));
     if (firstError !== undefined) throw firstError;
     if (input.signal?.aborted) throw abortReason(input.signal);
@@ -1165,12 +1436,17 @@ async function executeStage(
     await engine.close();
   }
 
+  await persistFreshObservations(input.cache, pending, input.observations);
   const summary: StageSummary = {
     stage: input.stage,
     pool: input.stage === "A" ? "flower" : "imm",
     concurrency: input.concurrency,
     selectedNodeIds,
     completedNodeIds: selectedNodeIds.filter((id) => completed.has(id)),
+    cachedNodeIds,
+    probedNodeIds: pending
+      .map((item) => item.plan.node.id)
+      .filter((id) => completed.has(id)),
     jitterSamplesMs,
     observedMaxActive,
     listenerCount: engine.info.listeners.length,
@@ -1251,6 +1527,7 @@ export async function runIsolatedProbes(
       blockedCountries: options.policy.edge03.excludedRegions,
     });
   const observations = emptyObservations();
+  const cache = createRunnerCacheAccess(options.cache);
 
   let phaseA: StageSummary = {
     stage: "A",
@@ -1261,6 +1538,8 @@ export async function runIsolatedProbes(
     jitterSamplesMs: [],
     observedMaxActive: 0,
     listenerCount: 0,
+    cachedNodeIds: [],
+    probedNodeIds: [],
   };
   const flowerPlans = selectFlowerStagePlans(options.policy, nodes);
   phaseA.selectedNodeIds = flowerPlans.map((plan) => plan.node.id);
@@ -1282,6 +1561,7 @@ export async function runIsolatedProbes(
     shutdownTimeoutMs,
     signal: options.signal,
     observations,
+    cache,
     onEngineStarted: options.onEngineStarted,
   });
   phaseA = stageA.summary;
@@ -1302,6 +1582,8 @@ export async function runIsolatedProbes(
     jitterSamplesMs: [],
     observedMaxActive: 0,
     listenerCount: 0,
+    cachedNodeIds: [],
+    probedNodeIds: [],
     targetCountries: immSelection.targetCountries,
     neededNodeIds: immSelection.neededNodeIds,
     droppedByImmCap: immSelection.droppedByImmCap,
@@ -1324,6 +1606,7 @@ export async function runIsolatedProbes(
     shutdownTimeoutMs,
     signal: options.signal,
     observations,
+    cache,
     onEngineStarted: options.onEngineStarted,
   });
   phaseB = { ...phaseB, ...stageB.summary };
@@ -1335,7 +1618,7 @@ export async function runIsolatedProbes(
     observations,
     phaseA,
     phaseB,
-    immUniqueProbedCount: phaseB.completedNodeIds.length,
+    immUniqueProbedCount: phaseB.probedNodeIds.length,
     engines,
   };
 }

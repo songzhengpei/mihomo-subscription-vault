@@ -27,6 +27,18 @@ describe("policy / defaults, example template and strict validation", () => {
     expect(policy.candidates.flowerLowMultiplier).toHaveLength(4);
     expect(policy.candidates.edge03.immByCountry.US).toHaveLength(2);
     expect(policy.candidates.edge03.immByCountry.SG).toHaveLength(2);
+    expect(
+      policy.candidates.edge02.flowerExcludePatterns.length,
+    ).toBeGreaterThan(0);
+    expect(
+      policy.candidates.edge03.flowerExcludePatterns.length,
+    ).toBeGreaterThan(0);
+    expect(policy.candidates.edge02.flowerExcludePatterns.join("\n")).toContain(
+      "(?i)",
+    );
+    expect(policy.candidates.edge03.flowerExcludePatterns.join("\n")).toContain(
+      "(?i)",
+    );
     expect(policy.edge02.adFreeRegions).toContain("RU");
     expect(policy.edge02.preferredTtfbMs).toBe(400);
     expect(policy.edge02.maxTtfbMs).toBe(1200);
@@ -56,6 +68,8 @@ describe("policy / defaults, example template and strict validation", () => {
     expect(defaults.edge01.immFallbackCount).toBe(4);
     expect(defaults.edge03.leadEgressDomains).toBe(2);
     expect(defaults.probes.claude.enabled).toBe(false);
+    expect(defaults.candidates.edge02.flowerExcludePatterns).toEqual([]);
+    expect(defaults.candidates.edge03.flowerExcludePatterns).toEqual([]);
     expect(defaults.edge03.excludedRegions).toEqual([
       "CN",
       "HK",
@@ -105,6 +119,8 @@ describe("policy / defaults, example template and strict validation", () => {
       { providers: { order: ["flower"] } },
       { circuitBreaker: { maxUnknownRatio: 1.01 } },
       { edge02: { preferredPatterns: ["("] } },
+      { candidates: { edge02: { flowerExcludePatterns: ["("] } } },
+      { candidates: { edge03: { flowerExcludePatterns: ["[unterminated"] } } },
       { edge02: { preferredTtfbMs: 2000, maxTtfbMs: 1200 } },
       { edge03: { maxTiers: 4 } },
       { edge03: { excludedRegions: ["CHN"] } },

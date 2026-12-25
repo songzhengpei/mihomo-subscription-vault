@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { parseDocument } from "yaml";
+import { compileRe2Pattern } from "./re2";
 
 export const EDGE_IDS = ["edge01", "edge02", "edge03"] as const;
 export type EdgeId = (typeof EDGE_IDS)[number];
@@ -99,8 +100,18 @@ export interface Policy {
   candidates: {
     flowerLowMultiplier: string[];
     edge01: { imm: string[] };
-    edge02: { flower: string[]; imm: string[] };
-    edge03: { flower: string[]; immByCountry: Record<string, string[]> };
+    edge02: {
+      flower: string[];
+      /** Display-name regex prefilters; excluded before probing/planning. */
+      flowerExcludePatterns: string[];
+      imm: string[];
+    };
+    edge03: {
+      flower: string[];
+      /** Display-name regex prefilters; excluded before probing/planning. */
+      flowerExcludePatterns: string[];
+      immByCountry: Record<string, string[]>;
+    };
   };
   edge01: {
     immFallbackCount: number;
@@ -180,8 +191,8 @@ export function createDefaultPolicy(): Policy {
     candidates: {
       flowerLowMultiplier: [],
       edge01: { imm: [] },
-      edge02: { flower: [], imm: [] },
-      edge03: { flower: [], immByCountry: {} },
+      edge02: { flower: [], flowerExcludePatterns: [], imm: [] },
+      edge03: { flower: [], flowerExcludePatterns: [], immByCountry: {} },
     },
     edge01: { immFallbackCount: 4, immMaxLatencyMs: null },
     edge02: {
@@ -303,6 +314,18 @@ function stringArray(
     throw new PolicyError(path, "至少需要一项");
   }
   return out;
+}
+
+function regexPatternArray(value: unknown, path: string): string[] {
+  const patterns = stringArray(value, path);
+  for (const [index, pattern] of patterns.entries()) {
+    try {
+      compileRe2Pattern(pattern);
+    } catch {
+      throw new PolicyError(`${path}[${index}]`, "不是合法正则表达式");
+    }
+  }
+  return patterns;
 }
 
 function countryList(value: unknown, path: string): string[] {
@@ -694,8 +717,8 @@ export function parsePolicy(input: unknown): Policy {
   const candidates: Policy["candidates"] = {
     flowerLowMultiplier: [],
     edge01: { imm: [] },
-    edge02: { flower: [], imm: [] },
-    edge03: { flower: [], immByCountry: {} },
+    edge02: { flower: [], flowerExcludePatterns: [], imm: [] },
+    edge03: { flower: [], flowerExcludePatterns: [], immByCountry: {} },
   };
   if (candidatesRaw) {
     checkKeys(
@@ -721,7 +744,11 @@ export function parsePolicy(input: unknown): Policy {
     }
     const e2 = section(candidatesRaw, "edge02", "policy.candidates");
     if (e2) {
-      checkKeys(e2, ["flower", "imm"], "policy.candidates.edge02");
+      checkKeys(
+        e2,
+        ["flower", "flowerExcludePatterns", "imm"],
+        "policy.candidates.edge02",
+      );
       if (e2.flower !== undefined) {
         candidates.edge02.flower = stringArray(
           e2.flower,
@@ -734,14 +761,30 @@ export function parsePolicy(input: unknown): Policy {
           "policy.candidates.edge02.imm",
         );
       }
+      if (e2.flowerExcludePatterns !== undefined) {
+        candidates.edge02.flowerExcludePatterns = regexPatternArray(
+          e2.flowerExcludePatterns,
+          "policy.candidates.edge02.flowerExcludePatterns",
+        );
+      }
     }
     const e3 = section(candidatesRaw, "edge03", "policy.candidates");
     if (e3) {
-      checkKeys(e3, ["flower", "immByCountry"], "policy.candidates.edge03");
+      checkKeys(
+        e3,
+        ["flower", "flowerExcludePatterns", "immByCountry"],
+        "policy.candidates.edge03",
+      );
       if (e3.flower !== undefined) {
         candidates.edge03.flower = stringArray(
           e3.flower,
           "policy.candidates.edge03.flower",
+        );
+      }
+      if (e3.flowerExcludePatterns !== undefined) {
+        candidates.edge03.flowerExcludePatterns = regexPatternArray(
+          e3.flowerExcludePatterns,
+          "policy.candidates.edge03.flowerExcludePatterns",
         );
       }
       if (e3.immByCountry !== undefined) {
@@ -874,20 +917,10 @@ export function parsePolicy(input: unknown): Policy {
     }
     let preferredPatterns = defaults.edge02.preferredPatterns;
     if (edge02Raw.preferredPatterns !== undefined) {
-      preferredPatterns = stringArray(
+      preferredPatterns = regexPatternArray(
         edge02Raw.preferredPatterns,
         "policy.edge02.preferredPatterns",
       );
-      for (const [index, pattern] of preferredPatterns.entries()) {
-        try {
-          new RegExp(pattern);
-        } catch {
-          throw new PolicyError(
-            `policy.edge02.preferredPatterns[${index}]`,
-            "不是合法正则表达式",
-          );
-        }
-      }
     }
     edge02 = {
       adFreeRegions:

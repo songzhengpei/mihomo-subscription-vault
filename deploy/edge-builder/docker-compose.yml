@@ -1,0 +1,42 @@
+services:
+  edge-builder:
+    build:
+      context: ../..
+      dockerfile: deploy/edge-builder/Dockerfile
+      args:
+        MIHOMO_VERSION: "${MIHOMO_VERSION:-v1.19.34}"
+    image: edge-builder:local
+    # iStoreOS direct-egress contract: real UID from EDGE_UID, fixed GID 65534.
+    user: "${EDGE_UID:-1000}:65534"
+    working_dir: /app
+    # Host networking keeps the isolated 127.0.0.1 probe listeners and outbound
+    # traffic in the iStoreOS host namespace for the GID 65534 bypass rule.
+    network_mode: host
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      VAULT_BASE_URL: "${VAULT_BASE_URL:-}"
+      VAULT_DOWNLOAD_TOKEN: "${VAULT_DOWNLOAD_TOKEN:-}"
+      VAULT_ADMIN_TOKEN: "${VAULT_ADMIN_TOKEN:-}"
+      # Read-only/run defaults for the container filesystem. VAULT_BASE_URL and
+      # tokens have no default real value; copy .env.example to .env first.
+      EDGE_PRIVATE_DIR: /app/private
+      EDGE_STATE_DIR: /app/state
+      MIHOMO_BIN: /usr/local/bin/mihomo
+      TZ: "${TZ:-Asia/Shanghai}"
+    volumes:
+      - type: bind
+        source: ../../private
+        target: /app/private
+        read_only: true
+      - type: bind
+        source: ../../state
+        target: /app/state
+    # Safe default: cache-only, zero probes. After explicit Round 4 approval,
+    # override with: docker compose run --rm edge-builder run --probe --require-gid 65534
+    command: ["run", "--from-cache", "--require-gid", "65534"]
+    restart: "no"

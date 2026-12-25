@@ -27,6 +27,7 @@ try {
   if (document.errors.length > 0) throw new Error(document.errors[0].message);
   const config = document.toJS();
   const providers = config["proxy-providers"] ?? {};
+  const ruleProviders = config["rule-providers"] ?? {};
   const resolvedDataDir = resolve(dataDir);
   const providerObservations = [];
   for (const [name, provider] of Object.entries(providers)) {
@@ -67,11 +68,48 @@ try {
       count: value.proxies.length,
     });
   }
+  const ruleProviderObservations = [];
+  for (const [name, provider] of Object.entries(ruleProviders)) {
+    if (
+      !provider ||
+      provider.type !== "file" ||
+      typeof provider.path !== "string" ||
+      !["domain", "ipcidr", "classical"].includes(provider.behavior) ||
+      !["yaml", "text", "mrs"].includes(provider.format) ||
+      "url" in provider
+    ) {
+      throw new Error(
+        `rule-provider ${name} was not redirected to a local empty stub`,
+      );
+    }
+    const path = resolve(resolvedDataDir, provider.path);
+    if (
+      path !== resolvedDataDir &&
+      !path.startsWith(`${resolvedDataDir}${sep}`)
+    ) {
+      throw new Error(`rule-provider ${name} path escaped the temp directory`);
+    }
+    const bytes = await readFile(path);
+    if (bytes.byteLength === 0 && provider.format !== "text") {
+      throw new Error(
+        `rule-provider ${name} produced an empty ${provider.format} stub`,
+      );
+    }
+    ruleProviderObservations.push({
+      name,
+      type: provider.type,
+      behavior: provider.behavior,
+      format: provider.format,
+      bytes: bytes.byteLength,
+      absolutePathInsideTemp: path.startsWith(`${resolvedDataDir}${sep}`),
+    });
+  }
   process.stdout.write(
     `${JSON.stringify({
       mockCore: true,
       providerCount: Object.keys(providers).length,
       providerObservations,
+      ruleProviderObservations,
       envKeys: Object.keys(process.env).sort(),
       sensitiveEnvPresent: [
         "VAULT_ADMIN_TOKEN",

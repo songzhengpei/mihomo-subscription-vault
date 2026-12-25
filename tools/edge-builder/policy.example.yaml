@@ -110,12 +110,26 @@ candidates:
     # Empty list = any Flower node that has a YouTube observation. A non-empty
     # list restricts candidates to those exact displayNames.
     flower: []
+    # Optional regex prefilters on Flower displayName (Go/RE2 (?i) is accepted).
+    # Matches are removed before the runner builds its isolated engine and are
+    # never probed for this edge; exclusion wins over an explicit `flower` name.
+    # First reject subscription information rows, then mainstream ad regions.
+    flowerExcludePatterns:
+      - "(?i)(官网|剩余|到期|过期|流量重置|重置时间|流量|账单|套餐|客服|通知|发布页)"
+      - "(?i)(香港|Hong Kong|HongKong|台湾|Taiwan|日本|Japan|美国|United States|USA|新加坡|Singapore)"
+      - "(?i)(^|[^a-z])(hk|tw|jp|us|sg)([^a-z]|$)"
     imm:
       - imm-entry-a-04
       - imm-entry-b-04
   edge03:
     # Empty list = any Flower node that has a complete purity observation.
     flower: []
+    # Same prefilter mechanism as Edge 02. For AI/Google, skip the hard-excluded
+    # Hong Kong / Russia / China regions plus subscription information rows.
+    flowerExcludePatterns:
+      - "(?i)(官网|剩余|到期|过期|流量重置|重置时间|流量|账单|套餐|客服|通知|发布页)"
+      - "(?i)(香港|Hong Kong|HongKong|澳门|Macau|Macao|俄罗斯|Russia|中国|China)"
+      - "(?i)(^|[^a-z])(hk|mo|ru|cn)([^a-z]|$)"
     # Explicit IMM whitelist by expected country; never a full-provider scan.
     immByCountry:
       US:

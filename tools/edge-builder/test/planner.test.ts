@@ -732,6 +732,33 @@ describe("planner / Edge 02 dynamic TTFB grading", () => {
       ...plan.selections.edge02.flowerBackup,
     ]).not.toContain(fid("F-yt-IT-ads"));
   });
+
+  it("applies Go/RE2 flowerExcludePatterns before Edge 02/03 candidate evaluation", () => {
+    const fixture = healthyFixture();
+    fixture.policy.candidates.edge02.flowerExcludePatterns = [
+      "(?i)^f-yt-ru-fast$",
+      "^F-yt-RU-slow$",
+    ];
+    fixture.policy.candidates.edge03.flowerExcludePatterns = ["(?i)^f-low-01$"];
+    const plan = buildPlan(fixture);
+    expect(plan.selections.edge02.flowerPreferred).not.toContain(
+      fid("F-yt-RU-fast"),
+    );
+    expect(plan.selections.edge02.flowerBackup).toContain(
+      fid("F-yt-CN-backup"),
+    );
+    expect(plan.selections.edge02.flowerBackup).not.toContain(
+      fid("F-yt-RU-slow"),
+    );
+    expect(plan.selections.edge03.tiers[0]?.country).toBe("SG");
+    expect(
+      plan.selections.edge03.tiers.flatMap((tier) => [
+        ...tier.flowerLowMultiplier,
+        ...tier.flowerRegular,
+      ]),
+    ).not.toContain(fid("F-low-01"));
+    expect(plan.status).toBe("ok");
+  });
 });
 
 describe("planner / Edge 03 country ranking, hysteresis and strict same-country tiers", () => {

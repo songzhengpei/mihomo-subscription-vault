@@ -5,6 +5,7 @@ import type {
   ProbeObservation,
 } from "../planner";
 import {
+  DESKTOP_BROWSER_USER_AGENT,
   ProbeRequestError,
   isAbortError,
   probeHttpRequest,
@@ -35,7 +36,13 @@ export interface AiPurityProbeOptions {
   /** Claude is always skipped (zero requests); only ChatGPT can be toggled. */
   chatgptEnabled?: boolean;
   blockedCountries?: readonly string[];
+  /** Valid, non-expired cache entries; reused steps are not requested again. */
+  cachedObservations?: AiPurityCachedObservations;
 }
+
+export type AiPurityCachedObservations = Partial<
+  Pick<AiPurityResult, "ipMeta" | "google" | "gemini" | "chatgpt">
+>;
 
 export type AiStepFacts = {
   status?: number;
@@ -148,6 +155,8 @@ export async function probeGoogle(
       headers: {
         Accept: "text/html,application/xhtml+xml",
         "Accept-Language": "en-US,en;q=0.9",
+        "User-Agent": DESKTOP_BROWSER_USER_AGENT,
+        Cookie: "SOCS=CAI",
       },
       timeoutMs: options.timeoutMs ?? 5000,
       signal: options.signal,
@@ -206,17 +215,60 @@ function geminiBlockReason(text: string): string | null {
   return GEMINI_BODY_BLOCKER.test(text) ? "region-not-supported" : null;
 }
 
-function geminiRedirectBlocked(location: string): boolean {
-  if (!location) return false;
+export interface GeminiRedirectVerdict {
+  state: "PASS" | "FAIL" | "UNKNOWN";
+  reason: string;
+}
+
+/**
+ * Redirects from /app are not uniformly benign. Only the Google account login
+ * and the same-origin /app route are allowlisted; help/FAQ pages and
+ * region-unsupported destinations are explicit failures.
+ */
+export function classifyGeminiRedirect(
+  location: string,
+): GeminiRedirectVerdict {
+  const raw = location.trim();
+  if (!raw) return { state: "UNKNOWN", reason: "missing-redirect-location" };
+  let url: URL;
   try {
-    const decoded = decodeURIComponent(location);
-    const url = new URL(decoded, "https://gemini.google.com");
-    return GEMINI_REDIRECT_BLOCKER.test(
-      `${url.pathname}${url.hash}${url.search}`,
-    );
+    url = new URL(raw, "https://gemini.google.com");
   } catch {
-    return GEMINI_REDIRECT_BLOCKER.test(location);
+    return { state: "UNKNOWN", reason: "invalid-redirect-location" };
   }
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  let path: string;
+  let hash: string;
+  let search: string;
+  try {
+    path = decodeURIComponent(url.pathname);
+    hash = decodeURIComponent(url.hash);
+    search = decodeURIComponent(url.search);
+  } catch {
+    path = url.pathname;
+    hash = url.hash;
+    search = url.search;
+  }
+  if (host === "consent.google.com" || host.endsWith(".consent.google.com")) {
+    return { state: "UNKNOWN", reason: "consent-wall" };
+  }
+  if (
+    host === "support.google.com" ||
+    host.endsWith(".support.google.com") ||
+    /(?:^|\/)faq(?:\/|$)/i.test(path)
+  ) {
+    return { state: "FAIL", reason: "faq-or-support-redirect" };
+  }
+  if (GEMINI_REDIRECT_BLOCKER.test(`${path}${hash}${search}`)) {
+    return { state: "FAIL", reason: "region-not-supported-redirect" };
+  }
+  if (host === "accounts.google.com") {
+    return { state: "PASS", reason: "whitelisted-accounts-redirect" };
+  }
+  if (host === "gemini.google.com" && (path === "/app" || path === "/app/")) {
+    return { state: "PASS", reason: "whitelisted-same-domain-app-redirect" };
+  }
+  return { state: "UNKNOWN", reason: "unexpected-redirect" };
 }
 
 export async function probeGemini(
@@ -236,6 +288,8 @@ export async function probeGemini(
       headers: {
         Accept: "text/html,application/xhtml+xml",
         "Accept-Language": "en-US,en;q=0.9",
+        "User-Agent": DESKTOP_BROWSER_USER_AGENT,
+        Cookie: "SOCS=CAI",
       },
       timeoutMs: options.timeoutMs ?? 5000,
       signal: options.signal,
@@ -244,27 +298,14 @@ export async function probeGemini(
     });
     const status = response.status;
     const location = headerValue(response.headers, "location");
-    const bodyReason = geminiBlockReason(response.body.toString("utf8"));
     if (status >= 300 && status < 400) {
-      if (geminiRedirectBlocked(location)) {
-        return {
-          state: "FAIL",
-          facts: { status, reason: "region-not-supported-redirect" },
-        };
-      }
-      if (bodyReason)
-        return { state: "FAIL", facts: { status, reason: bodyReason } };
-      if (status === 304 || (status >= 301 && status <= 308)) {
-        return {
-          state: "PASS",
-          facts: { status, reason: "non-blocking-redirect" },
-        };
-      }
+      const verdict = classifyGeminiRedirect(location);
       return {
-        state: "UNKNOWN",
-        facts: { status, reason: "unexpected-redirect" },
+        state: verdict.state,
+        facts: { status, reason: verdict.reason },
       };
     }
+    const bodyReason = geminiBlockReason(response.body.toString("utf8"));
     if (bodyReason)
       return { state: "FAIL", facts: { status, reason: bodyReason } };
     if (status >= 200 && status < 300) {
@@ -318,6 +359,7 @@ export async function probeChatGPT(
       headers: {
         Accept: "text/html,application/xhtml+xml",
         "Accept-Language": "en-US,en;q=0.9",
+        "User-Agent": DESKTOP_BROWSER_USER_AGENT,
       },
       timeoutMs: options.timeoutMs ?? 5000,
       signal: options.signal,
@@ -389,13 +431,16 @@ export async function probeAiPurity(
       .map((country) => normalizeCountryCode(country))
       .filter((country): country is string => country !== null),
   );
-  const ipMeta = await probeIpMeta({
-    endpoints: options.endpoints?.ipMeta,
-    timeoutMs: options.timeoutMs,
-    signal: options.signal,
-    httpClient: options.httpClient,
-    proxyUrl: options.proxyUrl,
-  });
+  const cached = options.cachedObservations ?? {};
+  const ipMeta =
+    cached.ipMeta ??
+    (await probeIpMeta({
+      endpoints: options.endpoints?.ipMeta,
+      timeoutMs: options.timeoutMs,
+      signal: options.signal,
+      httpClient: options.httpClient,
+      proxyUrl: options.proxyUrl,
+    }));
   const metaFacts = ipMeta.facts;
   const base = {
     country: textOrNull(metaFacts?.country),
@@ -439,13 +484,15 @@ export async function probeAiPurity(
     });
   }
 
-  const google = await probeGoogle({
-    url: options.endpoints?.google,
-    timeoutMs: options.timeoutMs,
-    signal: options.signal,
-    httpClient: options.httpClient,
-    proxyUrl: options.proxyUrl,
-  });
+  const google =
+    cached.google ??
+    (await probeGoogle({
+      url: options.endpoints?.google,
+      timeoutMs: options.timeoutMs,
+      signal: options.signal,
+      httpClient: options.httpClient,
+      proxyUrl: options.proxyUrl,
+    }));
   const googleSkipped = (
     state: ObservationState,
     reason: string,
@@ -467,13 +514,15 @@ export async function probeAiPurity(
     );
   }
 
-  const gemini = await probeGemini({
-    url: options.endpoints?.gemini,
-    timeoutMs: options.timeoutMs,
-    signal: options.signal,
-    httpClient: options.httpClient,
-    proxyUrl: options.proxyUrl,
-  });
+  const gemini =
+    cached.gemini ??
+    (await probeGemini({
+      url: options.endpoints?.gemini,
+      timeoutMs: options.timeoutMs,
+      signal: options.signal,
+      httpClient: options.httpClient,
+      proxyUrl: options.proxyUrl,
+    }));
   const geminiSkipped = (
     state: ObservationState,
     reason: string,
@@ -514,13 +563,15 @@ export async function probeAiPurity(
     };
   }
 
-  const chatgpt = await probeChatGPT({
-    url: options.endpoints?.chatgpt,
-    timeoutMs: options.timeoutMs,
-    signal: options.signal,
-    httpClient: options.httpClient,
-    proxyUrl: options.proxyUrl,
-  });
+  const chatgpt =
+    cached.chatgpt ??
+    (await probeChatGPT({
+      url: options.endpoints?.chatgpt,
+      timeoutMs: options.timeoutMs,
+      signal: options.signal,
+      httpClient: options.httpClient,
+      proxyUrl: options.proxyUrl,
+    }));
   if (chatgpt.state !== "PASS") {
     return {
       state: chatgpt.state,

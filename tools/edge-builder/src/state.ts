@@ -26,6 +26,7 @@ import type {
 export const RUN_LOCK_FILE = "run.lock";
 export const PROBE_CACHE_FILE = "probe-cache.json";
 export const LAST_VERIFIED_FILE = "last-verified.json";
+export const PUBLISH_RECEIPT_FILE = "publish-receipt.json";
 export const RUNS_DIR = "runs";
 
 export class StateError extends Error {
@@ -598,12 +599,19 @@ export async function readCachedProbe<TFacts = Record<string, unknown>>(
 // ---------------------------------------------------------------------------
 
 function isLastVerifiedState(value: unknown): value is LastVerifiedState {
+  const stringMap = (map: unknown): boolean =>
+    map === undefined ||
+    (isRecord(map) &&
+      Object.values(map).every((entry) => typeof entry === "string"));
   return (
     isRecord(value) &&
     value.schemaVersion === 1 &&
     isRecord(value.selections) &&
     (value.verifiedAt === undefined || typeof value.verifiedAt === "string") &&
-    (value.mainVersion === undefined || typeof value.mainVersion === "string")
+    (value.mainVersion === undefined ||
+      typeof value.mainVersion === "string") &&
+    stringMap(value.nodeFingerprints) &&
+    stringMap(value.nodeIngressIds)
   );
 }
 
@@ -667,6 +675,11 @@ export interface RunManifestArtifact {
   bytes: number;
 }
 
+export interface RunValidationSummary {
+  ok: boolean;
+  issueCount: number;
+}
+
 export interface RunManifest {
   schemaVersion: 1;
   kind: "edge-builder-run-manifest";
@@ -677,6 +690,11 @@ export interface RunManifest {
   planStatus: PlanStatus;
   inputDigests: RunInputDigests;
   artifacts: RunManifestArtifact[];
+  /** Present on Round 3 runs and required by publisher. */
+  validation?: RunValidationSummary;
+  /** Selected node baselines used by pure-offline drift inspection. */
+  selectedNodeFingerprints?: Record<string, string>;
+  selectedNodeIngressIds?: Record<string, string>;
 }
 
 export interface RunArtifactInput {
@@ -693,6 +711,9 @@ export interface WriteRunArtifactsInput {
   planStatus: PlanStatus;
   inputDigests: RunInputDigests;
   artifacts: readonly RunArtifactInput[];
+  validation?: RunValidationSummary;
+  selectedNodeFingerprints?: Record<string, string>;
+  selectedNodeIngressIds?: Record<string, string>;
 }
 
 export function createRunId(now: Date = new Date()): string {
@@ -789,6 +810,36 @@ function validateRunManifest(
     );
   }
   const seenArtifactPaths = new Set<string>();
+  if (value.validation !== undefined) {
+    if (
+      !isRecord(value.validation) ||
+      typeof value.validation.ok !== "boolean" ||
+      typeof value.validation.issueCount !== "number" ||
+      !Number.isInteger(value.validation.issueCount) ||
+      value.validation.issueCount < 0
+    ) {
+      throw new StateError(
+        "run manifest validation 结构非法",
+        "MANIFEST_CORRUPT",
+      );
+    }
+  }
+  for (const field of [
+    "selectedNodeFingerprints",
+    "selectedNodeIngressIds",
+  ] as const) {
+    const map = value[field];
+    if (
+      map !== undefined &&
+      (!isRecord(map) ||
+        !Object.values(map).every((entry) => typeof entry === "string"))
+    ) {
+      throw new StateError(
+        `run manifest ${field} 结构非法`,
+        "MANIFEST_CORRUPT",
+      );
+    }
+  }
   for (const item of value.artifacts) {
     if (
       !isRecord(item) ||
@@ -856,6 +907,26 @@ export async function writeRunArtifacts(
   if (!["ok", "degraded", "blocked"].includes(input.planStatus)) {
     throw new StateError("planStatus 非法", "MANIFEST_INVALID");
   }
+  if (
+    input.validation !== undefined &&
+    (typeof input.validation.ok !== "boolean" ||
+      !Number.isInteger(input.validation.issueCount) ||
+      input.validation.issueCount < 0)
+  ) {
+    throw new StateError("validation 摘要非法", "MANIFEST_INVALID");
+  }
+  for (const field of [
+    "selectedNodeFingerprints",
+    "selectedNodeIngressIds",
+  ] as const) {
+    const map = input[field];
+    if (
+      map !== undefined &&
+      !Object.values(map).every((entry) => typeof entry === "string")
+    ) {
+      throw new StateError(`${field} 结构非法`, "MANIFEST_INVALID");
+    }
+  }
   const artifacts = [...input.artifacts].sort((a, b) =>
     a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
   );
@@ -910,6 +981,21 @@ export async function writeRunArtifacts(
     planStatus: input.planStatus,
     inputDigests: structuredClone(input.inputDigests),
     artifacts: manifestArtifacts,
+    ...(input.validation === undefined
+      ? {}
+      : { validation: structuredClone(input.validation) }),
+    ...(input.selectedNodeFingerprints === undefined
+      ? {}
+      : {
+          selectedNodeFingerprints: structuredClone(
+            input.selectedNodeFingerprints,
+          ),
+        }),
+    ...(input.selectedNodeIngressIds === undefined
+      ? {}
+      : {
+          selectedNodeIngressIds: structuredClone(input.selectedNodeIngressIds),
+        }),
   };
 
   const staging = await mkdtemp(join(runsDir, ".staging-"));
@@ -1040,4 +1126,83 @@ export async function verifyRunArtifacts(
     }
   }
   return { ok: issues.length === 0, issues };
+}
+
+// ---------------------------------------------------------------------------
+// publish-receipt.json: written only after publish response + readback pass
+// ---------------------------------------------------------------------------
+
+export interface PublishReceipt {
+  schemaVersion: 1;
+  kind: "edge-builder-publish-receipt";
+  runId: string;
+  baselineMainVersion: string;
+  publishedVersionId: string;
+  acceptedAt: string;
+  mainGeneratedSha256: string;
+  readbackSha256: string;
+  dependencyDigests: Record<ProviderKey, string>;
+  mainConfigSyncStatus: string | null;
+  readbackVerified: true;
+}
+
+function isPublishReceipt(value: unknown): value is PublishReceipt {
+  return (
+    isRecord(value) &&
+    value.schemaVersion === 1 &&
+    value.kind === "edge-builder-publish-receipt" &&
+    typeof value.runId === "string" &&
+    typeof value.baselineMainVersion === "string" &&
+    typeof value.publishedVersionId === "string" &&
+    typeof value.acceptedAt === "string" &&
+    typeof value.mainGeneratedSha256 === "string" &&
+    /^[0-9a-f]{64}$/.test(value.mainGeneratedSha256) &&
+    typeof value.readbackSha256 === "string" &&
+    /^[0-9a-f]{64}$/.test(value.readbackSha256) &&
+    isRecord(value.dependencyDigests) &&
+    typeof value.dependencyDigests.flower === "string" &&
+    typeof value.dependencyDigests.imm === "string" &&
+    (value.mainConfigSyncStatus === null ||
+      typeof value.mainConfigSyncStatus === "string") &&
+    value.readbackVerified === true
+  );
+}
+
+export async function writePublishReceipt(
+  stateDir: string,
+  receipt: PublishReceipt,
+): Promise<void> {
+  if (!isPublishReceipt(receipt)) {
+    throw new StateError("publish receipt 结构非法", "PUBLISH_RECEIPT_INVALID");
+  }
+  await writeJsonAtomic(resolve(stateDir), PUBLISH_RECEIPT_FILE, receipt);
+}
+
+export async function readPublishReceipt(
+  stateDir: string,
+): Promise<PublishReceipt | null> {
+  const filePath = join(resolve(stateDir), PUBLISH_RECEIPT_FILE);
+  let text: string;
+  try {
+    text = await readFile(filePath, "utf8");
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return null;
+    throw error;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new StateError(
+      "publish-receipt.json 不是合法 JSON",
+      "PUBLISH_RECEIPT_CORRUPT",
+    );
+  }
+  if (!isPublishReceipt(parsed)) {
+    throw new StateError(
+      "publish-receipt.json 结构非法",
+      "PUBLISH_RECEIPT_CORRUPT",
+    );
+  }
+  return parsed;
 }

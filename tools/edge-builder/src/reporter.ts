@@ -1,6 +1,7 @@
 import { parseNodeId, type NormalizedNode } from "./inputs";
 import {
   PROBE_IDS,
+  matchesFlowerExcludePattern,
   type HysteresisReason,
   type ObservationState,
   type Plan,
@@ -398,6 +399,14 @@ function edge01EliminationReasons(context: ReasonContext): string[] {
 function edge02EliminationReasons(context: ReasonContext): string[] {
   const { policy, plan, observations, index, node } = context;
   const allow = policy.candidates.edge02;
+  if (
+    node.provider === "flower" &&
+    matchesFlowerExcludePattern(allow.flowerExcludePatterns, node.displayName)
+  ) {
+    return index.edge02.has(node.id)
+      ? []
+      : ["E02：命中 flowerExcludePatterns 预筛"];
+  }
   let candidate: boolean;
   if (node.provider === "flower") {
     candidate =
@@ -440,6 +449,14 @@ function edge02EliminationReasons(context: ReasonContext): string[] {
 function edge03EliminationReasons(context: ReasonContext): string[] {
   const { policy, plan, observations, index, node } = context;
   const allow = policy.candidates.edge03;
+  if (
+    node.provider === "flower" &&
+    matchesFlowerExcludePattern(allow.flowerExcludePatterns, node.displayName)
+  ) {
+    return index.edge03.has(node.id)
+      ? []
+      : ["E03：命中 flowerExcludePatterns 预筛"];
+  }
   let candidate: boolean;
   if (node.provider === "flower") {
     candidate =

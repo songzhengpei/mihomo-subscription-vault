@@ -6,6 +6,7 @@ import http, {
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  classifyGeminiRedirect,
   probeAiPurity,
   type AiPurityProbeOptions,
 } from "../src/probes/ai-purity";
@@ -168,6 +169,10 @@ describe("probeYouTube / single streamed request", () => {
       expect(server.requests[0]?.headers["accept-language"]).toBe(
         "en-US,en;q=0.9",
       );
+      expect(server.requests[0]?.headers["user-agent"]).toContain(
+        "Mozilla/5.0",
+      );
+      expect(server.requests[0]?.headers["user-agent"]).toContain("Chrome/");
     } finally {
       if (timer) clearInterval(timer);
     }
@@ -187,6 +192,102 @@ describe("probeYouTube / single streamed request", () => {
       premiumUnavailable: false,
       status: 200,
     });
+  });
+
+  it("parses real-style Premium unavailable HTML using countryCode/GL and visible text", async () => {
+    const html = [
+      "<!doctype html><html><head><script>var ytcfg = {",
+      '  "INNERTUBE_CONTEXT_GL": "DE", "countryCode": "DE", "GL": "DE",',
+      '  "XSSI": "ignored" }; </script></head><body>',
+      '<div class="offer"><h1>YouTube Premium is not available in your country</h1>',
+      "<p>Premium isn&#39;t available in your region either.</p></div></body></html>",
+    ].join("");
+    const server = await serve((_req, res) => {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(html);
+    });
+    const result = await probeYoutube({ url: `${server.baseUrl}/premium` });
+    expect(result.state).toBe("PASS");
+    expect(result.facts).toMatchObject({
+      gl: "DE",
+      premiumUnavailable: true,
+      status: 200,
+    });
+    const parsed = parseYoutubeSignals(html);
+    expect(parsed.gl).toBe("DE");
+    expect(parsed.unavailableSignals).toContain(
+      "premium-unavailable-in-country-or-region",
+    );
+  });
+
+  it("recognizes real Premium purchase CTAs/offerParams as FAIL with a non-empty gl", async () => {
+    const html = [
+      "<html><script>ytcfg.set({",
+      '"countryCode":"IT","GL":"IT","offerParams":{"offerId":"mock"}});</script>',
+      "<main><h1>Get YouTube Premium</h1><p>Try it free. Start your free trial.</p>",
+      "<li>Watch ad-free</li></main></html>",
+    ].join("");
+    const server = await serve((_req, res) => {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(html);
+    });
+    const result = await probeYoutube({ url: `${server.baseUrl}/premium` });
+    expect(result.state).toBe("FAIL");
+    expect(result.facts).toMatchObject({
+      gl: "IT",
+      premiumUnavailable: false,
+      reason: "premium-purchase-signals",
+    });
+    expect(parseYoutubeSignals(html).purchaseSignals).toEqual(
+      expect.arrayContaining([
+        "get-premium-cta",
+        "free-trial-cta",
+        "try-it-free-cta",
+        "watch-ad-free-cta",
+        "offer-params",
+      ]),
+    );
+  });
+
+  it("does not misclassify affirmative 'YouTube Premium is available in your country' as unavailable", async () => {
+    const html = [
+      '<html><script>ytcfg.set({"INNERTUBE_CONTEXT_GL":"US"});</script>',
+      "<body><p>YouTube Premium is available in your country.</p>",
+      "<button>Get YouTube Premium</button></body></html>",
+    ].join("");
+    const parsed = parseYoutubeSignals(html);
+    expect(parsed.unavailableSignals).toBeUndefined();
+    expect(parsed.premiumUnavailable).toBe(false);
+    const server = await serve((_req, res) => {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(html);
+    });
+    const result = await probeYoutube({ url: `${server.baseUrl}/premium` });
+    expect(result.state).toBe("FAIL");
+    expect(result.facts).toMatchObject({
+      gl: "US",
+      premiumUnavailable: false,
+    });
+  });
+
+  it("recognizes a relative consent redirect Location as UNKNOWN consent-wall without following it", async () => {
+    const server = await serve((_req, res) => {
+      res.writeHead(302, {
+        location:
+          "https://consent.youtube.com/m?continue=https%3A%2F%2Fwww.youtube.com%2Fpremium",
+      });
+      res.end();
+    });
+    const result = await probeYoutube({
+      url: `${server.baseUrl}/premium`,
+      timeoutMs: 1000,
+    });
+    expect(result.state).toBe("UNKNOWN");
+    expect(result.facts).toMatchObject({
+      status: 302,
+      reason: "consent-wall",
+    });
+    expect(server.requests).toHaveLength(1);
   });
 
   it("classifies a consent wall without signals as UNKNOWN, not as restored ads", async () => {
@@ -290,6 +391,84 @@ describe("probeIpMeta / three-level failover and privacy", () => {
     expect(server.requests.map((request) => pathName(request.url))).toEqual([
       "/ipapi",
     ]);
+  });
+
+  it("parses the real api.ipapi.is company/asn shape, labeled scores, is_datacenter and type fallback", async () => {
+    let payload: Record<string, unknown> = {
+      ip: "107.174.138.172",
+      is_datacenter: true,
+      company: {
+        name: "VPS ACE",
+        abuser_score: "0.1016 (High)",
+        type: "business",
+      },
+      asn: {
+        abuser_score: "0.0374 (High)",
+        type: "hosting",
+      },
+      location: { country_code: "US" },
+    };
+    const server = await serve((req, res) => {
+      if (pathName(req.url ?? "") === "/ipapi") sendJson(res, 200, payload);
+      else sendJson(res, 200, {});
+    });
+    const options = {
+      endpoints: endpoints(server.baseUrl),
+      timeoutMs: 500,
+    };
+    const real = await probeIpMeta(options);
+    expect(real.state).toBe("PASS");
+    expect(real.facts).toMatchObject({
+      country: "US",
+      hosting: true,
+      abuserScore: 0.1016,
+      source: "ipapi.is",
+      degraded: false,
+    });
+    expect(JSON.stringify(real)).not.toContain("107.174.138.172");
+
+    // No direct hosting flag: company.type isp -> false. Nested asn score is
+    // used when company has none.
+    payload = {
+      ip: "198.51.100.77",
+      company: { abuser_score: "not available", type: "isp" },
+      asn: { abuser_score: "0.0012 (Low)", type: "hosting" },
+      location: { country_code: "FR" },
+    };
+    const isp = await probeIpMeta(options);
+    expect(isp.facts).toMatchObject({
+      hosting: false,
+      abuserScore: 0.0012,
+    });
+
+    // A "business" company type is neutral; fall through to asn.type.
+    payload = {
+      ip: "203.0.113.77",
+      company: { type: "business" },
+      asn: { type: "hosting" },
+      is_hosting: false,
+      hosting: true,
+      location: { country_code: "NL" },
+    };
+    const directWins = await probeIpMeta(options);
+    expect(directWins.facts?.hosting).toBe(false);
+    delete payload.is_hosting;
+    delete payload.hosting;
+    const asnFallback = await probeIpMeta(options);
+    expect(asnFallback.facts?.hosting).toBe(true);
+
+    // Legacy/top-level score fallback still gets its numeric prefix parsed.
+    payload = {
+      ip: "203.0.113.78",
+      is_hosting: false,
+      abuser_score: "0.004 (Low)",
+      location: { country_code: "JP" },
+    };
+    const topLevel = await probeIpMeta(options);
+    expect(topLevel.facts).toMatchObject({
+      hosting: false,
+      abuserScore: 0.004,
+    });
   });
 
   it("degrades to ipinfo.io on primary 429 and stops before Cloudflare trace", async () => {
@@ -517,7 +696,7 @@ describe("probeAiPurity / orthogonal serial early-stop pipeline", () => {
     expect(result.google.state).toBe("PASS");
     expect(result.gemini).toMatchObject({
       state: "FAIL",
-      facts: { reason: "region-not-supported-redirect", status: 302 },
+      facts: { reason: "faq-or-support-redirect", status: 302 },
     });
     expect(result.chatgpt.state).toBe("SKIPPED");
     expect(env.hit("/ipapi")).toBe(1);
@@ -525,6 +704,61 @@ describe("probeAiPurity / orthogonal serial early-stop pipeline", () => {
     expect(env.hit("/app")).toBe(1);
     expect(env.hit("/")).toBe(0);
     expect(result.claude.state).toBe("SKIPPED");
+  });
+
+  it("allowlists only Gemini account/same-app redirects and rejects /faq, support.google.com and unknown targets", () => {
+    expect(
+      classifyGeminiRedirect(
+        "https://gemini.google.com/faq#country-not-supported",
+      ),
+    ).toEqual({ state: "FAIL", reason: "faq-or-support-redirect" });
+    expect(
+      classifyGeminiRedirect("https://support.google.com/gemini/answer/1"),
+    ).toEqual({ state: "FAIL", reason: "faq-or-support-redirect" });
+    expect(
+      classifyGeminiRedirect("https://gemini.google.com/faq/view?hl=en"),
+    ).toEqual({ state: "FAIL", reason: "faq-or-support-redirect" });
+    expect(
+      classifyGeminiRedirect("https://consent.google.com/m?continue=x"),
+    ).toEqual({ state: "UNKNOWN", reason: "consent-wall" });
+    expect(
+      classifyGeminiRedirect(
+        "https://accounts.google.com/ServiceLogin?continue=x",
+      ),
+    ).toEqual({ state: "PASS", reason: "whitelisted-accounts-redirect" });
+    expect(classifyGeminiRedirect("/app?hl=en")).toEqual({
+      state: "PASS",
+      reason: "whitelisted-same-domain-app-redirect",
+    });
+    expect(
+      classifyGeminiRedirect("https://gemini.google.com/app/login"),
+    ).toEqual({
+      state: "UNKNOWN",
+      reason: "unexpected-redirect",
+    });
+    expect(classifyGeminiRedirect("https://example.invalid/app")).toEqual({
+      state: "UNKNOWN",
+      reason: "unexpected-redirect",
+    });
+    expect(classifyGeminiRedirect("")).toEqual({
+      state: "UNKNOWN",
+      reason: "missing-redirect-location",
+    });
+  });
+
+  it("sends the desktop UA to all AI steps and SOCS=CAI only to Google/Gemini", async () => {
+    const env = await aiServer();
+    const result = await probeAiPurity(env.options);
+    expect(result.state).toBe("PASS");
+    const byPath = (path: string) =>
+      env.server.requests.find((request) => pathName(request.url) === path)
+        ?.headers;
+    for (const path of ["/search", "/app", "/"]) {
+      expect(byPath(path)?.["user-agent"]).toContain("Mozilla/5.0");
+    }
+    expect(byPath("/search")?.cookie).toBe("SOCS=CAI");
+    expect(byPath("/app")?.cookie).toBe("SOCS=CAI");
+    expect(byPath("/")?.cookie).toBeUndefined();
   });
 
   it("fails on ChatGPT cf-mitigated: challenge after the earlier steps pass", async () => {
@@ -579,5 +813,31 @@ describe("probeAiPurity / orthogonal serial early-stop pipeline", () => {
     });
     expect(env.hit("/")).toBe(0);
     expect(result.claude.state).toBe("SKIPPED");
+  });
+
+  it("reuses injected per-step cache entries without requesting those probes again", async () => {
+    const env = await aiServer();
+    const cachedIpMeta = {
+      state: "PASS" as const,
+      facts: { country: "US", egressFingerprint: "cached-fp", hosting: false },
+    };
+    const cachedGemini = {
+      state: "PASS" as const,
+      facts: { status: 200, reason: "ok" },
+    };
+    const result = await probeAiPurity({
+      ...env.options,
+      cachedObservations: {
+        ipMeta: cachedIpMeta,
+        gemini: cachedGemini,
+      },
+    });
+    expect(result.state).toBe("PASS");
+    expect(result.ipMeta).toBe(cachedIpMeta);
+    expect(result.gemini).toBe(cachedGemini);
+    expect(env.hit("/ipapi")).toBe(0);
+    expect(env.hit("/app")).toBe(0);
+    expect(env.hit("/search")).toBe(1);
+    expect(env.hit("/")).toBe(1);
   });
 });

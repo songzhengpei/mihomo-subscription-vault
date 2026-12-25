@@ -7,6 +7,7 @@ import {
   type Policy,
   type ProviderKey,
 } from "./policy";
+import { compileRe2Pattern } from "./re2";
 
 // ---------------------------------------------------------------------------
 // Four-state probe observations
@@ -130,6 +131,10 @@ export interface LastVerifiedState {
     edge02?: Edge02Selection;
     edge03?: Edge03Selection;
   };
+  /** Baseline node fingerprints for offline inspect (best-effort metadata). */
+  nodeFingerprints?: Record<string, string>;
+  /** Baseline IMM ingress ids for dual-ingress coverage drift checks. */
+  nodeIngressIds?: Record<string, string>;
 }
 
 // ---------------------------------------------------------------------------
@@ -387,6 +392,16 @@ export function escapeFilterLiteral(value: string): string {
 /** Exact-match filter preserving the caller's array order. */
 export function nodeFilterRegex(displayNames: readonly string[]): string {
   return `^(?:${displayNames.map(escapeFilterLiteral).join("|")})$`;
+}
+
+/** True when an Edge 02/03 Flower displayName matches a configured prefilter. */
+export function matchesFlowerExcludePattern(
+  patterns: readonly string[],
+  displayName: string,
+): boolean {
+  return patterns.some((pattern) =>
+    compileRe2Pattern(pattern).test(displayName),
+  );
 }
 
 /** A name is in the reserved generated namespace for exactly one edge. */
@@ -1159,6 +1174,7 @@ function computeFreshEdge02(
   observations: PlannerObservations,
 ): FreshEdge02 {
   const allowFlower = policy.candidates.edge02.flower;
+  const excludeFlower = policy.candidates.edge02.flowerExcludePatterns;
   const allowImm = policy.candidates.edge02.imm;
   let missingFlower = 0;
   let missingImm = 0;
@@ -1172,7 +1188,10 @@ function computeFreshEdge02(
         missingFlower += 1;
         continue;
       }
-      if (!seen.has(node.displayName)) {
+      if (
+        !seen.has(node.displayName) &&
+        !matchesFlowerExcludePattern(excludeFlower, node.displayName)
+      ) {
         seen.add(node.displayName);
         selected.push(node);
       }
@@ -1181,7 +1200,9 @@ function computeFreshEdge02(
       (a, b) => a.sourceOrder - b.sourceOrder || asciiCompare(a.id, b.id),
     );
   } else {
-    flowerCandidates = [...lists.flower];
+    flowerCandidates = lists.flower.filter(
+      (node) => !matchesFlowerExcludePattern(excludeFlower, node.displayName),
+    );
   }
   const immCandidates: NormalizedNode[] = [];
   {
@@ -1205,8 +1226,8 @@ function computeFreshEdge02(
   // The optional temp preference is compiled once and only consulted after
   // every admission gate has passed. With the default empty list, admission
   // and tiering are a pure function of measured TTFB and the policy whitelist.
-  const matchers = policy.edge02.preferredPatterns.map(
-    (pattern) => new RegExp(pattern),
+  const matchers = policy.edge02.preferredPatterns.map((pattern) =>
+    compileRe2Pattern(pattern),
   );
 
   const flowerPreferred: NodeId[] = [];
@@ -1244,8 +1265,8 @@ function buildEdge02Plan(
   nodeIndex: ReadonlyMap<NodeId, NormalizedNode>,
   frozen: boolean,
 ): Edge02Plan {
-  const matchers = policy.edge02.preferredPatterns.map(
-    (pattern) => new RegExp(pattern),
+  const matchers = policy.edge02.preferredPatterns.map((pattern) =>
+    compileRe2Pattern(pattern),
   );
   let minTtfb: number | null = null;
   let maxTtfb: number | null = null;
@@ -1403,6 +1424,7 @@ function computeFreshEdge03(
   lastVerified: LastVerifiedState | null,
 ): FreshEdge03 {
   const allowFlower = policy.candidates.edge03.flower;
+  const excludeFlower = policy.candidates.edge03.flowerExcludePatterns;
   let missingFlower = 0;
   let flowerCandidates: NormalizedNode[];
   if (allowFlower.length > 0) {
@@ -1414,7 +1436,10 @@ function computeFreshEdge03(
         missingFlower += 1;
         continue;
       }
-      if (!seen.has(node.displayName)) {
+      if (
+        !seen.has(node.displayName) &&
+        !matchesFlowerExcludePattern(excludeFlower, node.displayName)
+      ) {
         seen.add(node.displayName);
         selected.push(node);
       }
@@ -1423,7 +1448,9 @@ function computeFreshEdge03(
       (a, b) => a.sourceOrder - b.sourceOrder || asciiCompare(a.id, b.id),
     );
   } else {
-    flowerCandidates = [...lists.flower];
+    flowerCandidates = lists.flower.filter(
+      (node) => !matchesFlowerExcludePattern(excludeFlower, node.displayName),
+    );
   }
 
   let missingImm = 0;

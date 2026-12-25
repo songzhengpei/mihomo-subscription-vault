@@ -60,9 +60,20 @@ function scoreOrNull(value: unknown): number | null {
     return Number.isFinite(value) && value >= 0 ? value : null;
   }
   if (typeof value === "string" && value.trim().length > 0) {
-    const parsed = Number(value);
+    // api.ipapi.is returns labeled strings such as "0.0012 (Low)".
+    const leadingNumber = /^\s*(\d+(?:\.\d+)?)/.exec(value)?.[1];
+    if (leadingNumber === undefined) return null;
+    const parsed = Number(leadingNumber);
     return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
   }
+  return null;
+}
+
+function hostingFromType(value: unknown): boolean | null {
+  if (typeof value !== "string") return null;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "hosting") return true;
+  if (normalized === "isp") return false;
   return null;
 }
 
@@ -92,10 +103,19 @@ function parseIpapi(body: string): ParsedSource | null {
     typeof rawCountry === "string" ? normalizeCountryCode(rawCountry) : null;
   if (!ip || !country) return null;
   const hosting =
+    booleanOrNull(value.is_datacenter) ??
     booleanOrNull(value.is_hosting) ??
     booleanOrNull(value.hosting) ??
-    booleanOrNull(value.is_datacenter);
-  const abuserScore = scoreOrNull(value.abuser_score ?? value.abuserScore);
+    hostingFromType(isRecord(value.company) ? value.company.type : undefined) ??
+    hostingFromType(isRecord(value.asn) ? value.asn.type : undefined);
+  // api.ipapi.is exposes scores on company/asn in the real response. Older or
+  // alternate payloads may have a top-level score, so keep that as fallback.
+  const abuserScore =
+    scoreOrNull(
+      isRecord(value.company) ? value.company.abuser_score : undefined,
+    ) ??
+    scoreOrNull(isRecord(value.asn) ? value.asn.abuser_score : undefined) ??
+    scoreOrNull(value.abuser_score ?? value.abuserScore);
   return { ip, country, hosting, abuserScore };
 }
 
