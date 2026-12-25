@@ -217,13 +217,15 @@ async function issueRequest(
 
   if (proxy && target.protocol === "https:") {
     const tlsSocket = await openConnectTunnel(proxy, target, signal);
+    // Do NOT pass `agent: false` alongside `createConnection`: in Node.js
+    // `http.request`, `agent: false` instantiates a default Agent that ignores
+    // `createConnection` and opens a direct plaintext TCP connection to port 443.
     const request = http.request({
       hostname: target.hostname,
       port: Number(target.port || "443"),
       method: options.method ?? "GET",
       path: `${target.pathname}${target.search}`,
       headers: headersWithHost(headers, target.host),
-      agent: false,
       createConnection: () => tlsSocket,
     } as RequestOptions);
     onRequest(request);
