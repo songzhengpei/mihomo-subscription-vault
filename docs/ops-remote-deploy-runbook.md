@@ -40,15 +40,15 @@ Cloudflare Worker（统一订阅中心，/admin「节点优选」标签页 + /ap
 
 ---
 
-## 2. 远程 Agent / 运维通过临时 SSH 接入 iStoreOS 的标准流程
+## 2. 远程 Agent / 运维通过 SSH + Cloudflare Tunnel 长期维护 iStoreOS
 
-不要把家里路由器的 root 密码、个人 SSH 私钥或公网 22 端口交给云端。正确做法是**复用现有的 `cloudflared` 隧道开一条用完即删的临时 SSH 路由 + 临时公钥授权**：
+不要在路由器上开放公网 22 端口或传递 root 密码。我们的标准运维方式是**复用现有的 `cloudflared` 隧道长期维护一条受控 SSH 路由 + 专用 `ssh-ed25519` 公钥授权**，后续任何时候需要升级容器、排查日志或热修复都可以直接接管。
 
 ### 2.1 授权端（iStoreOS Dropbear 踩坑）
 
 - **踩坑点 3（OpenWrt / iStoreOS 用的是 Dropbear，不是 OpenSSH）**：
   - SSH 公钥文件位置是 `/etc/dropbear/authorized_keys`，而不是 `~/.ssh/authorized_keys`。
-  - 最省事的方式：在 iStoreOS 网页后台打开 **系统 → 管理权 → SSH 密钥**，直接粘贴**临时生成的 `ssh-ed25519` 公钥**并保存，系统会自动写入正确位置与权限。
+  - 最省事的方式：在 iStoreOS 网页后台打开 **系统 → 管理权 → SSH 密钥**，粘贴专用运维公钥（`ssh-ed25519 ...`）并保存，系统会自动写入正确位置与权限。
 
 ### 2.2 隧道端（Cloudflare Zero Trust 新版界面字段变化）
 
@@ -56,23 +56,23 @@ Cloudflare Worker（统一订阅中心，/admin「节点优选」标签页 + /ap
   1. 进入 Cloudflare Zero Trust → **Networks → Tunnels** → 点进正在运行的隧道（如 `mihomo-subscription-relay`）。
   2. 点击左下角 **`+ 添加路由`**（或顶部 **`路由`** 标签页）→ 选择 **添加已发布应用程序（Public Hostname）**。
   3. 填写方式：
-     - **子域名**：填一个临时前缀，例如 `ssh-home`
+     - **子域名**：填固定运维前缀，例如 `ssh-home`
      - **域**：选择托管在当前 Cloudflare 账号下的域名（如 `<your-domain>`）
      - **路径（optional）**：**留空**
      - **Service URL**：新版没有单独的 Type 下拉框，必须直接填写带协议的完整值 **`ssh://127.0.0.1:22`**
      - **其他应用程序设置**：保持默认即可，点击保存。
-  4. 如需长期保留，建议套一层 Cloudflare Access Service Token；如仅用于一次性部署，**部署验收后立刻删除该路由即可**。
+  4. 该路由与公钥作为长期运维通道保留；如需进一步收紧公网暴露面，可随时在该域名上叠加一层 Cloudflare Access Service Token，并在 iStoreOS 上关闭 SSH 密码登录（仅允许公钥登录）。
 
-### 2.3 客户端连接（跨国链路超时踩坑）
+### 2.3 客户端连接（跨国链路超时与偶发断连踩坑）
 
-- **踩坑点 5（跨国经过 Cloudflare Tunnel 首次 SSH 握手易在 10 秒内超时）**：
-  - 远端云主机经 Cloudflare Edge 回连国内家庭宽带时，初次 `cloudflared access ssh` 握手与密钥交换可能需要 15–25 秒，默认的短超时会误判卡死。
+- **踩坑点 5（跨国经过 Cloudflare Tunnel 首次 SSH 握手易超时 & 偶发 WebSocket 握手失败）**：
+  - 远端云主机经 Cloudflare Edge 回连国内家庭宽带时，初次 `cloudflared access ssh` 握手与密钥交换可能需要 15–25 秒，默认的短超时会误判卡死；长连接或连续发包时也可能偶发一次 `websocket: bad handshake`，自动重试 1 次即可恢复。
   - 在 `~/.ssh/config` 中统一配置合理超时与心跳：
     ```sshconfig
     Host istoreos
       HostName ssh-home.<your-domain>
       User root
-      IdentityFile ~/.ssh/<temp-ed25519-key>
+      IdentityFile ~/.ssh/<deploy-ed25519-key>
       IdentitiesOnly yes
       StrictHostKeyChecking accept-new
       BatchMode yes
@@ -83,44 +83,50 @@ Cloudflare Worker（统一订阅中心，/admin「节点优选」标签页 + /ap
     ```
   - 首次 `known_hosts` 写入后，常规命令通常可在数秒内稳定返回。
 
-### 2.4 用完必做的安全清理（30 秒收尾）
+### 2.4 长期运维安全基线
 
-1. Cloudflare Zero Trust → 隧道的 **路由** 页面 → 删除 `ssh-home.<your-domain>` 路由。
-2. iStoreOS 后台 → **系统 → 管理权 → SSH 密钥** → 删除那一行临时公钥并保存。
-3. 云端临时会话中销毁临时私钥（如仍活跃）。
+1. **私钥绝不入库**：运维私钥仅保存在受控环境（或加密凭据库）中，严禁提交到公开仓库或粘贴进聊天记录。
+2. **公钥可随时轮换**：若怀疑私钥泄露，直接到 iStoreOS **系统 → 管理权 → SSH 密钥** 替换该行公钥即可立刻吊销旧密钥。
+3. **路由器侧零密码暴露**：建议仅保留密钥登录，并配合 Cloudflare Tunnel 避免直接暴露公网 IP 与 22 端口。
 
 ---
 
 ## 3. Cloudflare 生产部署与公开仓库安全要点
 
-### 3.1 移动端传 Token 的正确渠道
+### 3.1 移动端传 Token 的正确渠道与权限踩坑
 
 - **踩坑点 6（手机端可能不渲染内嵌凭证卡片）**：
   - 无论在何种客户端，**永远不要把 Cloudflare API Token 直接粘贴到聊天消息里**。
   - 通用且永久有效的做法：直接打开 GitHub 仓库的 Actions Secrets 页面：
     `https://github.com/<owner>/<repo>/settings/secrets/actions`
-  - 新建 Repository Secret：`CLOUDFLARE_API_TOKEN`。
-- 创建 Token 入口：`https://dash.cloudflare.com/profile/api-tokens`
-  - 所需最小权限：
-    - `Account → Workers Scripts: Edit`
+  - 新建 Repository Secret：`CLOUDFLARE_API_TOKEN`（以及与路由器 `.env` 同步的 `EDGE_CONSOLE_TOKEN`）。
+- **踩坑点 7（自定义 Token 漏勾 Account 权限或 Account Resources 会报 `403` / `/accounts` 返回空）**：
+  - 创建/编辑 Token 入口：`https://dash.cloudflare.com/profile/api-tokens`
+  - 必须同时勾选 **Account 级权限** 与 **Account Resources（Include → 你的账号 / All accounts）**：
+    - `Account → Account Settings: Read`（缺失时 `/accounts` 会返回空数组，本仓库 `scripts/deploy-production-ci.mjs` 已内置 `/zones` 与 `/memberships` 回退，但仍建议勾选）
+    - `Account → Workers Scripts: Edit`（缺失时读 Worker settings 会报 `403: No access to the specified resource`）
     - `Account → Workers R2 Storage: Read`
     - `Account → Cloudflare Tunnel: Read`
     - `Account → Workers VPC: Edit`（用于创建/查询 `EDGE_CONSOLE` VPC Service）
     - `Zone → Workers Routes: Edit`
+  - **小技巧**：原地点击 Token 的 `Edit → Update Token` 补齐权限后，Token 字符串保持不变，**无需重新修改 GitHub Secrets**。
 
-### 3.2 公开仓库（Public Repository）的 CI/CD 红线
+### 3.2 公开仓库（Public Repository）的 CI/CD 红线与 Wrangler 路径踩坑
 
 如果仓库是 **Public 公开仓库**，GitHub Actions 日志对所有人可见，自动化发布必须遵守：
 
-1. **绝不对 `pull_request` 暴露 Secrets**：发布 workflow 只能由 `push` 到 `main` 或仓库所有者手动 `workflow_dispatch` 触发。
-2. **禁止日志泄露生产标识**：不要把真实 R2 桶名、`UPSTREAM_RELAY` / `EDGE_CONSOLE` 的 `service_id`、自定义域名或 `wrangler.production.jsonc` 全文打印到标准输出。
-3. **动态读取生产绑定避免手抄配置**：发布脚本可在运行器内存中调用 Cloudflare API 读取现有生产 Worker 的绑定列表（保留原 R2 桶与 `UPSTREAM_RELAY`），按需合并新的 `EDGE_CONSOLE` 绑定后生成临时配置并执行 `npx wrangler deploy`，跑完即销毁临时文件。
+1. **绝不对 `pull_request` 暴露 Secrets**：`.github/workflows/deploy-production.yml` 仅通过 `workflow_dispatch` 触发，并限制 `github.repository == '<owner>/<repo>'`。
+2. **禁止日志泄露生产标识**：`scripts/deploy-production-ci.mjs` 会对动态获取的 `accountId`、`bucket_name`、`service_id`、`tunnelId`、`hostname`、`EDGE_CONSOLE_TOKEN` 全部注册 `::add-mask::`，不把任何生产标识打印到公开日志。
+3. **动态读取生产绑定避免手抄配置**：脚本在运行器内自动拉取现有生产 Worker 绑定（保留原 R2 桶与 `UPSTREAM_RELAY`）、按需创建/复用 `EDGE_CONSOLE` VPC Service（`127.0.0.1:8789`），生成临时配置完成部署后立即删除。
+4. **踩坑点 8（Wrangler 临时配置必须放在仓库根目录）**：
+   - Wrangler 会按 `--config` 文件所在目录解析 `"main": "src/index.ts"`。若把临时配置放进 `.wrangler/` 子目录，会报错 `The entry-point file at "src/index.ts" was not found`。
+   - 必须把临时配置生成在仓库根目录（如 `.wrangler.production.ci.json`），并在 `finally` 中立即清理。
 
 ---
 
 ## 4. Worker 代理长耗时操作防超时
 
-- **踩坑点 7（`publish` 同步执行易触发 Worker / VPC 超时）**：
+- **踩坑点 9（`publish` 同步执行易触发 Worker / VPC 超时）**：
   - `edge-builder publish --run <runId>` 需要上传主配置、触发 `imm-main-sync` 并做读回验收，整个链路可能超过 10 秒。
   - **解法**：
     - `edge-console` 的 `POST /api/runs/:runId/publish?async=1` 立即返回 `202 Accepted` 并在后台执行发布与读回验收；
@@ -129,10 +135,11 @@ Cloudflare Worker（统一订阅中心，/admin「节点优选」标签页 + /ap
 
 ---
 
-## 5. 新环境 5 分钟重建检查清单
+## 5. 新环境 5 分钟重建与日常维护检查清单
 
 - [ ] **iStoreOS 端**：
   - [ ] 确认 `mihomo-subscription-relay`（`127.0.0.1:8788`）与 `mihomo-subscription-relay-tunnel` 均处于 `Up` / 健康状态
+  - [ ] 确认长期运维 SSH 路由（`ssh://127.0.0.1:22`）与 iStoreOS 公钥可用
   - [ ] 确认 `/mnt/mydisk/edge-builder/deploy/edge-builder/.env` 中已设置：
     - `EDGE_CONSOLE_HOST=127.0.0.1`
     - `EDGE_CONSOLE_PORT=8789`
@@ -140,8 +147,6 @@ Cloudflare Worker（统一订阅中心，/admin「节点优选」标签页 + /ap
   - [ ] 执行 `sh /mnt/mydisk/edge-builder/deploy/edge-builder/start-console.sh --build`
   - [ ] 本机验证：`curl -fsS http://127.0.0.1:8789/api/health` 返回 `{"ok":true,"authRequired":true}`
 - [ ] **Cloudflare 端**：
-  - [ ] 复用现有隧道 ID 创建 Workers VPC Service（目标 `127.0.0.1:8789`），绑定为 `EDGE_CONSOLE`
-  - [ ] 在 Worker 生产 Secrets 中写入 `EDGE_CONSOLE_TOKEN`（与路由器 `.env` 中 `EDGE_CONSOLE_PASSCODE` 完全一致）
-  - [ ] 部署最新代码并打开统一订阅中心 → **「节点优选」**标签页验收连通性与发布审批流程
-- [ ] **安全收尾**：
-  - [ ] 如开启过临时 SSH 路由，确认已从 Cloudflare Tunnel 删除路由并从 iStoreOS 删除临时公钥
+  - [ ] GitHub Repository Secrets 已配置 `CLOUDFLARE_API_TOKEN`（含 Account 级权限）与 `EDGE_CONSOLE_TOKEN`（与路由器 `.env` 中 `EDGE_CONSOLE_PASSCODE` 一致）
+  - [ ] 触发 `.github/workflows/deploy-production.yml` 自动同步 `EDGE_CONSOLE` VPC Service、密钥与生产 Worker
+  - [ ] 打开统一订阅中心 → **「节点优选」**标签页验收连通性与发布审批流程
