@@ -276,4 +276,38 @@ describe("reporter / evidence-preserving Markdown with strict secret redaction",
     expect(report).toContain("youtube=FAIL");
     expect(report).toContain("未入选：E02：youtube=FAIL");
   });
+
+  it("renders Edge 02 fallbackToEdge01 targets and degraded zero-node alert cleanly", () => {
+    const normal = healthyFixture();
+    normal.policy.edge02.fallbackToEdge01 = true;
+    const normalPlan = buildPlan(normal);
+    const normalReport = renderReport({
+      plan: normalPlan,
+      policy: normal.policy,
+      nodes: normal.nodes,
+      observations: normal.observations,
+    });
+    expect(normalReport).toContain("主力兜底 fallbackToEdge01：已启用");
+    expect(normalReport).toContain("`⚡ E01 · 自动主力`");
+    expect(normalReport).toContain("末尾兜底 `Edge 01`");
+
+    const degraded = healthyFixture();
+    degraded.policy.edge02.fallbackToEdge01 = true;
+    const yt = degraded.observations.youtube as unknown as Record<
+      string,
+      ProbeObservation<Record<string, unknown>>
+    >;
+    for (const key of Object.keys(yt)) yt[key] = { state: "FAIL" };
+    const degradedPlan = buildPlan(degraded);
+    const degradedReport = renderReport({
+      plan: degradedPlan,
+      policy: degraded.policy,
+      nodes: degraded.nodes,
+      observations: degraded.observations,
+    });
+    expect(degradedReport).toContain("DEGRADED");
+    expect(degradedReport).toContain("E02_DEGRADED_TO_EDGE01");
+    expect(degradedReport).toContain("已触发零去广告节点降级");
+    expect(degradedReport).toContain("`⚡ E02 · 自动去广告` → `⚡ E01 · 自动主力`");
+  });
 });

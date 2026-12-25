@@ -162,6 +162,12 @@ edge02:
   # Optional temporary preference only. Leave empty for pure TTFB grading.
   # A match can promote an already-eligible node to "优选", never bypass a gate.
   preferredPatterns: []
+  # Plan B: when true (default false), append Edge 01's automatic group to
+  # `⚡ E02 · 自动去广告` and `Edge 01` to outer `Edge 02`. If probes are healthy
+  # (not tripped) yet 0 ad-free nodes exist, Edge 02 degrades gracefully to
+  # Edge 01 with WARNING E02_DEGRADED_TO_EDGE01 instead of blocking publish.
+  # Circuit-breaker trips without last-verified still strictly fail-closed.
+  fallbackToEdge01: true
 
 edge03:
   # Hard early-stop countries from the purity probe; planner double-checks it.

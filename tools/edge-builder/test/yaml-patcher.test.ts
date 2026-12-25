@@ -515,4 +515,55 @@ describe("yaml-patcher / lossless, controlled, idempotent AST patch", () => {
     ).toBe(true);
     expect(result.yaml).toBe(patchMainYaml(MAIN_SOURCE, plan).yaml);
   });
+
+  it("renders Edge 02 fallbackToEdge01 for both normal and degraded zero-ad-free plans", () => {
+    const normal = healthyFixture();
+    normal.policy.edge02.fallbackToEdge01 = true;
+    normal.existing = extractExistingTopology(
+      parseMainSource(MAIN_SOURCE),
+      normal.policy,
+    );
+    const normalPlan = buildPlan(normal);
+    const normalPatched = patchMainYaml(MAIN_SOURCE, normalPlan);
+    const normalGroups = parsedGroups(normalPatched.yaml);
+    expect(normalGroups.get("⚡ E02 · 自动去广告")?.proxies).toEqual([
+      "E02 · Flower 去广告优选",
+      "E02 · Flower 去广告备选",
+      "E02 · IMM 去广告兜底",
+      "⚡ E01 · 自动主力",
+    ]);
+    expect(normalGroups.get("Edge 02")?.proxies).toEqual([
+      "⚡ E02 · 自动去广告",
+      "E02 · Flower 去广告优选",
+      "E02 · Flower 去广告备选",
+      "E02 · IMM 去广告兜底",
+      "Edge 01",
+    ]);
+
+    const degraded = healthyFixture();
+    degraded.policy.edge02.fallbackToEdge01 = true;
+    const yt = degraded.observations.youtube as unknown as Record<
+      string,
+      ProbeObservation<Record<string, unknown>>
+    >;
+    for (const key of Object.keys(yt)) yt[key] = { state: "FAIL" };
+    degraded.existing = extractExistingTopology(
+      parseMainSource(MAIN_SOURCE),
+      degraded.policy,
+    );
+    const degradedPlan = buildPlan(degraded);
+    expect(degradedPlan.status).toBe("degraded");
+    const degradedPatched = patchMainYaml(MAIN_SOURCE, degradedPlan);
+    const degradedGroups = parsedGroups(degradedPatched.yaml);
+    expect(degradedGroups.get("⚡ E02 · 自动去广告")?.proxies).toEqual([
+      "⚡ E01 · 自动主力",
+    ]);
+    expect(degradedGroups.get("Edge 02")?.proxies).toEqual([
+      "⚡ E02 · 自动去广告",
+      "Edge 01",
+    ]);
+    expect(degradedPatched.yaml).toBe(
+      patchMainYaml(degradedPatched.yaml, degradedPlan).yaml,
+    );
+  });
 });

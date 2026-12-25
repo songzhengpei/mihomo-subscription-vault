@@ -735,8 +735,13 @@ export function renderReport(options: RenderReportOptions): string {
   push(
     `| Edge 01 | ${tableCell(e1.groupNames.outer)} | ${e1.effectiveNodes} | ${e1.frozen ? "是" : "否"} | Flower 低倍率 ${e1.counts.flowerLowMultiplier} / IMM 精选 ${e1.counts.immFallback}；保留地区组 ${e1.preservedGroups.length} |`,
   );
+  const e2SummarySuffix = e2.degradedToEdge01
+    ? `；已降级兜底至 ${e1.groupNames.outer}`
+    : e2.fallbackToEdge01 && e2.effectiveNodes > 0 && e1.effectiveNodes > 0
+      ? `；末尾兜底 ${e1.groupNames.outer}`
+      : "";
   push(
-    `| Edge 02 | ${tableCell(e2.groupNames.outer)} | ${e2.effectiveNodes} | ${e2.frozen ? "是" : "否"} | 优选 ${e2.counts.flowerPreferred} / 备选 ${e2.counts.flowerBackup} / IMM ${e2.counts.immFallback}；TTFB ${ttfbRange} |`,
+    `| Edge 02 | ${tableCell(e2.groupNames.outer)} | ${e2.effectiveNodes} | ${e2.frozen ? "是" : "否"} | 优选 ${e2.counts.flowerPreferred} / 备选 ${e2.counts.flowerBackup} / IMM ${e2.counts.immFallback}；TTFB ${ttfbRange}${tableCell(e2SummarySuffix)} |`,
   );
   push(
     `| Edge 03 | ${tableCell(e3.groupNames.outer)} | ${e3.effectiveNodes} | ${e3.frozen ? "是" : "否"} | ${tableCell(e3TierSummary)} |`,
@@ -796,12 +801,23 @@ export function renderReport(options: RenderReportOptions): string {
   // Edge 02
   // -------------------------------------------------------------------------
   const sel2 = plan.selections.edge02;
+  const e2AutoGroup = plan.groups.find(
+    (group) => group.name === e2.groupNames.auto,
+  );
+  const e2AutoChildren = e2AutoGroup?.proxies ?? [];
+  const e2OuterGroup = plan.groups.find(
+    (group) => group.name === e2.groupNames.outer,
+  );
+  const e2OuterChildren = e2OuterGroup?.proxies ?? [];
   const patternsActive = plan.alerts.some(
     (alert) => alert.code === "E02_PREFERRED_PATTERNS_ACTIVE",
   );
   push("### Edge 02 · YouTube 去广告（动态 TTFB 分级）", "");
   push(
     `- 动态阈值：优选 TTFB ≤ ${e2.thresholds.preferredTtfbMs} ms；备选 ${e2.thresholds.preferredTtfbMs} < TTFB ≤ ${e2.thresholds.maxTtfbMs} ms；> ${e2.thresholds.maxTtfbMs} ms 淘汰。没有国家优先级硬编码。`,
+  );
+  push(
+    `- ${inlineCode(e2.groupNames.auto)}（${groupInfo(plan, e2.groupNames.auto)}）：fallback 子项 ${e2AutoChildren.map((name) => inlineCode(name)).join(" → ") || "（无）"}。`,
   );
   push(
     `- ${inlineCode(e2.groupNames.flowerPreferred)}（${groupInfo(plan, e2.groupNames.flowerPreferred)}）：${e2.counts.flowerPreferred} 个 → ${nodeList(plan, sel2.flowerPreferred, nodeById)}`,
@@ -812,6 +828,24 @@ export function renderReport(options: RenderReportOptions): string {
   push(
     `- ${inlineCode(e2.groupNames.immFallback)}（${groupInfo(plan, e2.groupNames.immFallback)}）：${e2.counts.immFallback} 个 → ${nodeList(plan, sel2.immFallback, nodeById)}`,
   );
+  if (e2.fallbackToEdge01) {
+    if (e2.degradedToEdge01) {
+      push(
+        `- 主力兜底 fallbackToEdge01：已启用（**已触发零去广告节点降级** ` +
+          `${inlineCode("E02_DEGRADED_TO_EDGE01")}）；自动组 ${inlineCode(e2.groupNames.auto)} → ${inlineCode(e1.groupNames.auto)}，外层 ${inlineCode(e2.groupNames.outer)} 子项 ${e2OuterChildren.map((name) => inlineCode(name)).join(" / ") || "（无）"}。`,
+      );
+    } else if (e2.effectiveNodes > 0 && e1.effectiveNodes > 0) {
+      push(
+        `- 主力兜底 fallbackToEdge01：已启用；自动组 ${inlineCode(e2.groupNames.auto)} 末尾兜底 ${inlineCode(e1.groupNames.auto)}，外层 ${inlineCode(e2.groupNames.outer)} 末尾兜底 ${inlineCode(e1.groupNames.outer)}。`,
+      );
+    } else {
+      push(
+        `- 主力兜底 fallbackToEdge01：已启用（本轮未附加：Edge 02 处于冻结/Fail-Closed 或 Edge 01 无有效节点）。`,
+      );
+    }
+  } else {
+    push("- 主力兜底 fallbackToEdge01：未启用（默认 false）。");
+  }
   push(
     `- 当前选择实测 TTFB 范围：${ttfbRange}；优选类型 ${inlineCode(e2.preferredType)}，tolerance ${e2.toleranceMs} ms。`,
   );

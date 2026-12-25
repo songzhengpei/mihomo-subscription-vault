@@ -54,7 +54,7 @@ node node_modules/vitest/vitest.mjs run --config tools/edge-builder/vitest.confi
 ## Round 1 源码 Review 收口
 
 - [yaml-patcher.ts](src/yaml-patcher.ts)：三个外层根组只保留模板拥有的非冲突字段 `icon`、`exclude-type`、`disable-udp`、`interface-name`、`routing-mark`；Edge 01 额外保留 `exclude-filter`。旧外层 `url` / `interval` / `timeout` / `tolerance` / `lazy` / `filter`、Edge 02/03 旧 `use` 与其他未声明字段仍全部清理；隐藏子组仍全量重建。
-- [planner.ts](src/planner.ts)：`CountryRankingEntry` 增加 `residentialFlower`（高纯净 Flower 中 `hosting === false` 数量，降序）与 `avgAbuserScore`（非降级有效分均值，升序，无有效分排在后面），顺序为 `flowerHealthy` → `distinctFlowerEgress` → `residentialFlower` → `avgAbuserScore` → ASCII 国家码。
+- [planner.ts](src/planner.ts)：`CountryRankingEntry` 增加 `residentialFlower`（高纯净 Flower 中 `hosting === false` 数量，降序）与 `avgAbuserScore`（非降级有效分均值，升序，无有效分排在后面），顺序为 `flowerHealthy` → `distinctFlowerEgress` → `residentialFlower` → `avgAbuserScore` → ASCII 国家码。新增可选 `policy.edge02.fallbackToEdge01`（默认 `false`）：开启且 `Edge 01` 有效时，在 `⚡ E02 · 自动去广告` 末尾追加 `⚡ E01 · 自动主力`、外层 `Edge 02` 末尾追加 `Edge 01`；若探针未熔断但实测 0 个可用去广告节点，不阻断发布而是标为 `degraded` 并记录 `E02_DEGRADED_TO_EDGE01` 告警（熔断且无 `last-verified` 时仍严格 Fail-Closed）。
 - Edge 01 候选或任一组已选 IMM 节点存在 `ingressId=unknown` → `INGRESS_UNKNOWN` 为 warning；仅未入候选的非 Edge 01 库存 unknown → 同一代码降为 info。
 - `decidePrimary` 的 `previous-below-min-depth` 分支中若 `top === previous`，现在 `keptPrevious=true`。
 - [reporter.ts](src/reporter.ts)：无 `ipMeta.country` 时，节点表的“国家码”列回退展示 `YT:<gl>`（例如 `YT:RU` / `YT:IT`）；国家排名行增加住宅型数量与平均 abuserScore。

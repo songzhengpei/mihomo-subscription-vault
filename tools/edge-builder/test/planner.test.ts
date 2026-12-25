@@ -1382,4 +1382,97 @@ describe("planner / Edge 03 country ranking, hysteresis and strict same-country 
       iid("I-ai-JP-03"),
     ]);
   });
+
+  it("supports edge02.fallbackToEdge01 for normal fallback, non-frozen zero-node degradation, and strict breaker fail-closed", () => {
+    // 1) Default false keeps original Edge 02 behavior (no Edge 01 references).
+    const defaultPlan = buildPlan(healthyFixture());
+    expect(defaultPlan.edges.edge02.fallbackToEdge01).toBe(false);
+    expect(defaultPlan.edges.edge02.degradedToEdge01).toBe(false);
+    expect(group(defaultPlan, defaultPlan.edges.edge02.groupNames.auto).proxies).not.toContain(
+      defaultPlan.edges.edge01.groupNames.auto,
+    );
+    expect(group(defaultPlan, defaultPlan.edges.edge02.groupNames.outer).proxies).not.toContain(
+      defaultPlan.edges.edge01.groupNames.outer,
+    );
+
+    // 2) fallbackToEdge01=true + healthy ad-free nodes -> appends E01 auto & outer.
+    const withFallback = healthyFixture();
+    withFallback.policy.edge02.fallbackToEdge01 = true;
+    const planWithFallback = buildPlan(withFallback);
+    expect(planWithFallback.status).toBe("ok");
+    expect(planWithFallback.edges.edge02.fallbackToEdge01).toBe(true);
+    expect(planWithFallback.edges.edge02.degradedToEdge01).toBe(false);
+    expect(
+      group(planWithFallback, planWithFallback.edges.edge02.groupNames.auto)
+        .proxies,
+    ).toEqual([
+      planWithFallback.edges.edge02.groupNames.flowerPreferred,
+      planWithFallback.edges.edge02.groupNames.flowerBackup,
+      planWithFallback.edges.edge02.groupNames.immFallback,
+      planWithFallback.edges.edge01.groupNames.auto,
+    ]);
+    expect(
+      group(planWithFallback, planWithFallback.edges.edge02.groupNames.outer)
+        .proxies,
+    ).toEqual([
+      planWithFallback.edges.edge02.groupNames.auto,
+      planWithFallback.edges.edge02.groupNames.flowerPreferred,
+      planWithFallback.edges.edge02.groupNames.flowerBackup,
+      planWithFallback.edges.edge02.groupNames.immFallback,
+      planWithFallback.edges.edge01.groupNames.outer,
+    ]);
+
+    // 3) fallbackToEdge01=true + 0 ad-free nodes (all FAIL, not tripped) -> degraded, not blocked.
+    const zeroAdFree = healthyFixture();
+    zeroAdFree.policy.edge02.fallbackToEdge01 = true;
+    const ytAllFail = mutableObs(zeroAdFree).youtube;
+    for (const key of Object.keys(ytAllFail)) {
+      ytAllFail[key] = probe("FAIL");
+    }
+    const degradedPlan = buildPlan(zeroAdFree);
+    expect(degradedPlan.status).toBe("degraded");
+    expect(degradedPlan.guard.status).toBe("clear");
+    expect(degradedPlan.guard.failClosedEdges).toEqual([]);
+    expect(degradedPlan.edges.edge02.effectiveNodes).toBe(0);
+    expect(degradedPlan.edges.edge02.degradedToEdge01).toBe(true);
+    expect(degradedPlan.alerts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: "E02_DEGRADED_TO_EDGE01",
+          severity: "warning",
+          edge: "edge02",
+        }),
+      ]),
+    );
+    expect(degradedPlan.alerts.map((a) => a.code)).not.toContain(
+      "EDGE_FAIL_CLOSED",
+    );
+    expect(
+      group(degradedPlan, degradedPlan.edges.edge02.groupNames.auto).proxies,
+    ).toEqual([degradedPlan.edges.edge01.groupNames.auto]);
+    expect(
+      group(degradedPlan, degradedPlan.edges.edge02.groupNames.outer).proxies,
+    ).toEqual([
+      degradedPlan.edges.edge02.groupNames.auto,
+      degradedPlan.edges.edge01.groupNames.outer,
+    ]);
+
+    // 4) fallbackToEdge01=true + breaker tripped (>50% UNKNOWN) without last-verified -> still strict Fail-Closed.
+    const tripped = healthyFixture();
+    tripped.policy.edge02.fallbackToEdge01 = true;
+    const ytUnknown = mutableObs(tripped).youtube;
+    for (const key of Object.keys(ytUnknown)) {
+      ytUnknown[key] = probe("UNKNOWN");
+    }
+    const blockedPlan = buildPlan(tripped);
+    expect(blockedPlan.status).toBe("blocked");
+    expect(blockedPlan.guard.status).toBe("blocked");
+    expect(blockedPlan.guard.frozenEdges).toEqual(["edge02"]);
+    expect(blockedPlan.guard.failClosedEdges).toEqual(["edge02"]);
+    expect(blockedPlan.edges.edge02.degradedToEdge01).toBe(false);
+    expect(blockedPlan.alerts.map((a) => a.code)).toContain("EDGE_FAIL_CLOSED");
+    expect(blockedPlan.alerts.map((a) => a.code)).not.toContain(
+      "E02_DEGRADED_TO_EDGE01",
+    );
+  });
 });

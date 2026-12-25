@@ -132,6 +132,8 @@ export interface Policy {
     toleranceMs: number;
     /** Optional, default-empty temp preference; matched eligible nodes are promoted. */
     preferredPatterns: string[];
+    /** Append Edge 01 auto/outer group as final fallback (and allow non-frozen zero-node degradation). */
+    fallbackToEdge01: boolean;
   };
   edge03: {
     excludedRegions: string[];
@@ -216,6 +218,7 @@ export function createDefaultPolicy(): Policy {
       preferredType: "url-test",
       toleranceMs: 80,
       preferredPatterns: [],
+      fallbackToEdge01: false,
     },
     edge03: {
       excludedRegions: [...DEFAULT_EXCLUDED_REGIONS],
@@ -943,6 +946,7 @@ export function parsePolicy(input: unknown): Policy {
         "preferredType",
         "toleranceMs",
         "preferredPatterns",
+        "fallbackToEdge01",
       ],
       "policy.edge02",
     );
@@ -1002,6 +1006,13 @@ export function parsePolicy(input: unknown): Policy {
               max: 60000,
             }),
       preferredPatterns,
+      fallbackToEdge01:
+        edge02Raw.fallbackToEdge01 === undefined
+          ? defaults.edge02.fallbackToEdge01
+          : booleanValue(
+              edge02Raw.fallbackToEdge01,
+              "policy.edge02.fallbackToEdge01",
+            ),
     };
   }
 

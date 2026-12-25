@@ -247,6 +247,8 @@ export interface Edge02Plan {
   thresholds: { preferredTtfbMs: number; maxTtfbMs: number };
   ttfb: { minMs: number | null; maxMs: number | null };
   preferredPatternMatches: number;
+  fallbackToEdge01: boolean;
+  degradedToEdge01: boolean;
 }
 
 export interface CountryRankingEntry {
@@ -669,6 +671,13 @@ export function buildPlan(input: PlannerInput): Plan {
     ]),
   );
 
+  const edge02FallbackAvailable =
+    policy.edge02.fallbackToEdge01 && effective01 > 0;
+  const edge02DegradedToEdge01 =
+    edge02FallbackAvailable && effective02 === 0 && !frozenSet.has("edge02");
+  const attachEdge01FallbackToEdge02 =
+    edge02FallbackAvailable && (effective02 > 0 || edge02DegradedToEdge01);
+
   const failClosedSet = new Set<EdgeId>();
   const effectiveByEdge: Record<EdgeId, number> = {
     edge01: effective01,
@@ -677,6 +686,15 @@ export function buildPlan(input: PlannerInput): Plan {
   };
   for (const edge of EDGE_IDS) {
     if (effectiveByEdge[edge] === 0) {
+      if (edge === "edge02" && edge02DegradedToEdge01) {
+        addAlert(
+          "warning",
+          "E02_DEGRADED_TO_EDGE01",
+          `Edge 02 本轮未检出可用去广告节点（探针未熔断），已按 fallbackToEdge01 降级兜底至 ${policy.naming.edge01.auto} / ${policy.managed.groups.edge01}。`,
+          "edge02",
+        );
+        continue;
+      }
       failClosedSet.add(edge);
       addAlert(
         "error",
@@ -756,6 +774,7 @@ export function buildPlan(input: PlannerInput): Plan {
     observations,
     nodeIndex,
     frozenSet.has("edge02"),
+    edge02DegradedToEdge01,
   );
   if (policy.edge02.preferredPatterns.length > 0) {
     addAlert(
@@ -794,6 +813,7 @@ export function buildPlan(input: PlannerInput): Plan {
     { edge01: sel01, edge02: sel02, edge03: sel03 },
     preservedGroups,
     nodeIndex,
+    attachEdge01FallbackToEdge02,
   );
   assertUniqueGroupNames(groups);
 
@@ -801,6 +821,7 @@ export function buildPlan(input: PlannerInput): Plan {
   if (failClosedEdges.length > 0) status = "blocked";
   else if (
     frozenEdges.length > 0 ||
+    edge02DegradedToEdge01 ||
     alerts.some((alert) => alert.severity === "error")
   ) {
     status = "degraded";
@@ -808,7 +829,11 @@ export function buildPlan(input: PlannerInput): Plan {
 
   const guard: PlanGuard = {
     status:
-      status === "ok" ? "clear" : status === "blocked" ? "blocked" : "frozen",
+      failClosedEdges.length > 0
+        ? "blocked"
+        : frozenEdges.length > 0
+          ? "frozen"
+          : "clear",
     frozenEdges,
     failClosedEdges,
     baselineAnomaly,
@@ -1304,6 +1329,7 @@ function buildEdge02Plan(
   observations: PlannerObservations,
   nodeIndex: ReadonlyMap<NodeId, NormalizedNode>,
   frozen: boolean,
+  degradedToEdge01: boolean,
 ): Edge02Plan {
   const matchers = policy.edge02.preferredPatterns.map((pattern) =>
     compileRe2Pattern(pattern),
@@ -1350,6 +1376,8 @@ function buildEdge02Plan(
     },
     ttfb: { minMs: minTtfb, maxMs: maxTtfb },
     preferredPatternMatches: patternMatches,
+    fallbackToEdge01: policy.edge02.fallbackToEdge01,
+    degradedToEdge01,
   };
 }
 
@@ -2174,6 +2202,7 @@ function buildManagedGroups(
   selections: PlannerSelections,
   preservedEdge01Groups: readonly string[],
   nodeIndex: ReadonlyMap<NodeId, NormalizedNode>,
+  attachEdge01FallbackToEdge02: boolean,
 ): ManagedGroupSpec[] {
   return [
     ...buildEdge01Groups(
@@ -2182,7 +2211,12 @@ function buildManagedGroups(
       preservedEdge01Groups,
       nodeIndex,
     ),
-    ...buildEdge02Groups(policy, selections.edge02, nodeIndex),
+    ...buildEdge02Groups(
+      policy,
+      selections.edge02,
+      nodeIndex,
+      attachEdge01FallbackToEdge02,
+    ),
     ...buildEdge03Groups(policy, selections.edge03, nodeIndex),
   ];
 }
@@ -2271,10 +2305,11 @@ function buildEdge02Groups(
   policy: Policy,
   selection: Edge02Selection,
   nodeIndex: ReadonlyMap<NodeId, NormalizedNode>,
+  attachEdge01Fallback: boolean,
 ): ManagedGroupSpec[] {
   const names = policy.naming.edge02;
   const tierGroups: ManagedGroupSpec[] = [];
-  const autoChildren: string[] = [];
+  const tierNames: string[] = [];
   const pushTier = (
     name: string,
     ids: readonly NodeId[],
@@ -2283,7 +2318,7 @@ function buildEdge02Groups(
     tolerance?: number,
   ): void => {
     if (ids.length === 0) return;
-    autoChildren.push(name);
+    tierNames.push(name);
     tierGroups.push(
       withHealth(policy, {
         name,
@@ -2306,6 +2341,10 @@ function buildEdge02Groups(
   pushTier(names.flowerBackup, selection.flowerBackup, "flower", "fallback");
   pushTier(names.immFallback, selection.immFallback, "imm", "fallback");
 
+  const autoChildren = [...tierNames];
+  if (attachEdge01Fallback) {
+    autoChildren.push(policy.naming.edge01.auto);
+  }
   const autoGroups: ManagedGroupSpec[] = [];
   if (autoChildren.length > 0) {
     autoGroups.push(
@@ -2318,7 +2357,13 @@ function buildEdge02Groups(
     );
   }
   const outerProxies =
-    autoChildren.length > 0 ? [names.auto, ...autoChildren] : [];
+    autoChildren.length > 0
+      ? [
+          names.auto,
+          ...tierNames,
+          ...(attachEdge01Fallback ? [policy.managed.groups.edge01] : []),
+        ]
+      : [];
   return [
     selectGroup(policy.managed.groups.edge02, outerProxies),
     ...autoGroups,

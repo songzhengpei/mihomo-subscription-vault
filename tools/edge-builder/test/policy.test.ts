@@ -213,9 +213,16 @@ describe("policy / defaults, example template and strict validation", () => {
       },
       { version: 1, edge03: { maxRegularPerCountry: 0 } },
       { version: 1, edge03: { maxImmPerCountry: -1 } },
+      { version: 1, edge02: { fallbackToEdge01: "yes" } },
     ];
     for (const input of invalidCases) {
       expect(() => parsePolicy(input)).toThrow(PolicyError);
     }
+
+    expect(parsePolicy({ version: 1 }).edge02.fallbackToEdge01).toBe(false);
+    expect(
+      parsePolicy({ version: 1, edge02: { fallbackToEdge01: true } }).edge02
+        .fallbackToEdge01,
+    ).toBe(true);
   });
 });
