@@ -327,9 +327,7 @@ async function main() {
     `Assembled production config: r2=${r2Buckets.length}, vpc=${vpcServices.length} (${vpcServices.map((v) => v.binding).join(",")}), routes=${routes.length}, vars=${Object.keys(vars).length}.`,
   );
 
-  const tmpDir = join(root, ".wrangler");
-  mkdirSync(tmpDir, { recursive: true });
-  const tmpConfig = join(tmpDir, "deploy.production.generated.json");
+  const tmpConfig = join(root, ".wrangler.production.ci.json");
   try {
     writeFileSync(tmpConfig, JSON.stringify(config, null, 2), { mode: 0o600 });
     const deployEnv = {
