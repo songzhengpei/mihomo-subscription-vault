@@ -314,7 +314,7 @@ export const DEFAULT_PROBE_TTL_MS: Readonly<Record<CachedProbeType, number>> = {
 export const CURRENT_PROBE_VERSIONS: Readonly<Record<CachedProbeType, number>> =
   {
     connectivity: 1,
-    youtube: 2,
+    youtube: 3,
     ipMeta: 1,
     google: 1,
     gemini: 2,

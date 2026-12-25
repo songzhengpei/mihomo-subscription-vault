@@ -54,6 +54,7 @@ export {
 export const DEFAULT_FLOWER_CONCURRENCY = 3;
 export const DEFAULT_IMM_CONCURRENCY = 2;
 export const IMM_HARD_LIMIT = 14;
+export const IMM_MAX_CEILING = 20;
 export const FLOWER_CONCURRENCY_RANGE = Object.freeze({ min: 1, max: 5 });
 export const IMM_CONCURRENCY_RANGE = Object.freeze({ min: 1, max: 4 });
 export const DEFAULT_FLOWER_JITTER_MS = Object.freeze({
@@ -691,7 +692,8 @@ export interface ImmStageSelection {
 /**
  * Uses the stage-A Flower observations to let the planner pick the primary
  * and lower-tier countries, then targets only those IMM country allowlists.
- * All three edges share one dedup map and the final slice is ALWAYS <= 14.
+ * All three edges share one dedup map and the final slice is capped at
+ * policy.immMaxNodesPerRun (default 14, hard ceiling 20).
  */
 export function selectImmStagePlans(
   policy: Policy,
@@ -699,6 +701,10 @@ export function selectImmStagePlans(
   observations: PlannerObservations,
   lastVerified: LastVerifiedState | null = null,
 ): ImmStageSelection {
+  const immLimit = Math.min(
+    IMM_MAX_CEILING,
+    Math.max(1, policy.immMaxNodesPerRun ?? IMM_HARD_LIMIT),
+  );
   const plan = buildPlan({ policy, nodes, observations, lastVerified });
   const targetCountries = plan.selections.edge03.tiers.map(
     (tier) => tier.country,
@@ -712,6 +718,9 @@ export function selectImmStagePlans(
   for (const name of policy.candidates.edge01.imm) {
     addImmDemand(demand, candidateByName, name, "edge01", 0);
   }
+  for (const name of policy.candidates.edge02.imm) {
+    addImmDemand(demand, candidateByName, name, "edge02", 500);
+  }
   for (const [index, country] of targetCountries.entries()) {
     for (const name of policy.candidates.edge03.immByCountry[country] ?? []) {
       addImmDemand(
@@ -723,9 +732,6 @@ export function selectImmStagePlans(
       );
     }
   }
-  for (const name of policy.candidates.edge02.imm) {
-    addImmDemand(demand, candidateByName, name, "edge02", 10000);
-  }
 
   const sortedDemand = [...demand.values()].sort(
     (a, b) =>
@@ -734,7 +740,7 @@ export function selectImmStagePlans(
       a.node.sourceOrder - b.node.sourceOrder ||
       asciiCompare(a.node.id, b.node.id),
   );
-  const selectedDemand = sortedDemand.slice(0, IMM_HARD_LIMIT);
+  const selectedDemand = sortedDemand.slice(0, immLimit);
   const selected: NodeProbePlan[] = selectedDemand.map((item) => ({
     node: item.node,
     pool: "imm",
@@ -754,7 +760,7 @@ export function selectImmStagePlans(
     neededNodeIds: sortedDemand.map((item) => item.node.id),
     selected,
     droppedByImmCap: sortedDemand
-      .slice(IMM_HARD_LIMIT)
+      .slice(immLimit)
       .map((item) => item.node.id),
     labelsByNode,
   };

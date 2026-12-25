@@ -6,6 +6,7 @@ import http, {
 } from "node:http";
 import https from "node:https";
 import tls from "node:tls";
+import zlib from "node:zlib";
 import { performance } from "node:perf_hooks";
 
 export type ProbeRequestErrorCode =
@@ -136,6 +137,15 @@ function headersWithHost(
     result.Host = host;
   }
   return result;
+}
+
+function isGzipContentEncoding(headers: IncomingHttpHeaders): boolean {
+  const raw = headers["content-encoding"];
+  const value = Array.isArray(raw) ? raw.join(",") : (raw ?? "");
+  return value
+    .split(",")
+    .map((part) => part.trim().toLowerCase())
+    .some((part) => part === "gzip" || part === "x-gzip");
 }
 
 function openConnectTunnel(
@@ -361,17 +371,21 @@ export async function probeHttpRequest(
   let timedOut = false;
   let currentRequest: ClientRequest | undefined;
   let currentResponse: IncomingMessage | undefined;
+  let currentGunzip: zlib.Gunzip | undefined;
+  const destroyActiveStreams = (): void => {
+    currentGunzip?.destroy();
+    currentRequest?.destroy();
+    currentResponse?.destroy();
+  };
   const timeout = setTimeout(() => {
     timedOut = true;
     controller.abort();
-    currentRequest?.destroy();
-    currentResponse?.destroy();
+    destroyActiveStreams();
   }, timeoutMs);
   timeout.unref?.();
   const onOuterAbort = (): void => {
     controller.abort();
-    currentRequest?.destroy();
-    currentResponse?.destroy();
+    destroyActiveStreams();
   };
   const externalSignal = options.signal;
   externalSignal?.addEventListener("abort", onOuterAbort, { once: true });
@@ -393,18 +407,38 @@ export async function probeHttpRequest(
     let stoppedEarly = false;
     const chunks: Buffer[] = [];
     headerAt = performance.now();
+    response.once("data", () => {
+      if (firstByteAt === null) firstByteAt = performance.now();
+    });
+    const useGunzip =
+      isGzipContentEncoding(response.headers) &&
+      response.statusCode !== 204 &&
+      response.statusCode !== 304 &&
+      response.headers["content-length"] !== "0";
+    let readable: AsyncIterable<unknown> = response;
+    if (useGunzip) {
+      const gunzip = zlib.createGunzip();
+      currentGunzip = gunzip;
+      response.once("error", (error) => {
+        gunzip.destroy(error);
+      });
+      response.pipe(gunzip);
+      readable = gunzip;
+    }
     try {
-      for await (const rawChunk of response) {
+      for await (const rawChunk of readable) {
         const chunk = Buffer.isBuffer(rawChunk)
           ? rawChunk
           : Buffer.from(rawChunk as Uint8Array);
         if (firstByteAt === null) firstByteAt = performance.now();
         bytesRead += chunk.length;
         chunks.push(chunk);
-        const visible = Buffer.concat(chunks, Math.min(bytesRead, maxBytes));
-        if (options.stopWhen?.(visible, bytesRead)) {
-          stoppedEarly = true;
-          break;
+        if (options.stopWhen) {
+          const visible = Buffer.concat(chunks, Math.min(bytesRead, maxBytes));
+          if (options.stopWhen(visible, bytesRead)) {
+            stoppedEarly = true;
+            break;
+          }
         }
         if (bytesRead >= maxBytes) {
           truncated = true;
@@ -412,6 +446,12 @@ export async function probeHttpRequest(
         }
       }
     } finally {
+      if (currentGunzip) {
+        currentGunzip.on("error", () => undefined);
+        response.unpipe(currentGunzip);
+        currentGunzip.destroy();
+      }
+      response.on("error", () => undefined);
       response.destroy();
       cleanup();
     }

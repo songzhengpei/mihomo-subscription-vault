@@ -6,6 +6,7 @@ import {
   inspectDrift,
   InputError,
   loadMainSourceFile,
+  loadMainSourceFromUrl,
   loadVaultReadOnlySnapshot,
   parseProviderSnapshot,
   selectionIdsFromPlannerSelections,
@@ -110,8 +111,8 @@ inspect:
 
 环境变量:
   VAULT_BASE_URL, VAULT_DOWNLOAD_TOKEN, VAULT_ADMIN_TOKEN,
-  EDGE_PRIVATE_DIR, EDGE_STATE_DIR, EDGE_POLICY_PATH, EDGE_MAIN_SOURCE_PATH,
-  EDGE_FLOWER_SNAPSHOT_PATH, EDGE_IMM_SNAPSHOT_PATH,
+  EDGE_MAIN_SOURCE_URL, EDGE_PRIVATE_DIR, EDGE_STATE_DIR, EDGE_POLICY_PATH,
+  EDGE_MAIN_SOURCE_PATH, EDGE_FLOWER_SNAPSHOT_PATH, EDGE_IMM_SNAPSHOT_PATH,
   EDGE_BASELINE_MAIN_VERSION, MIHOMO_BIN
 `;
 
@@ -270,15 +271,30 @@ function requireGid(io: CliIo, expected: number | undefined): void {
   }
 }
 
-async function loadPolicyAndMain(paths: CliPaths): Promise<{
+async function loadPolicyAndMain(
+  paths: CliPaths,
+  env: NodeJS.ProcessEnv,
+  io: CliIo,
+): Promise<{
   policy: Policy;
   policyYaml: string;
   mainSource: MainSource;
+  mainSourceMode: "remote" | "local";
 }> {
   const policyYaml = await readFile(paths.policyPath, "utf8");
   const policy = policyFromYaml(policyYaml);
+  const remoteUrl = env.EDGE_MAIN_SOURCE_URL?.trim() ?? "";
+  if (remoteUrl.length > 0) {
+    const mainSource = await loadMainSourceFromUrl(remoteUrl, {
+      fetchImpl: io.fetchImpl,
+      ...(env.EDGE_VAULT_TIMEOUT_MS
+        ? { timeoutMs: Number(env.EDGE_VAULT_TIMEOUT_MS) }
+        : {}),
+    });
+    return { policy, policyYaml, mainSource, mainSourceMode: "remote" };
+  }
   const mainSource = await loadMainSourceFile(paths.mainSourcePath);
-  return { policy, policyYaml, mainSource };
+  return { policy, policyYaml, mainSource, mainSourceMode: "local" };
 }
 
 interface LoadedProviderInput {
@@ -404,7 +420,8 @@ async function commandRun(
   const now = io.now?.() ?? new Date();
   const lock = await acquireRunLock(paths.stateDir);
   try {
-    const { policy, policyYaml, mainSource } = await loadPolicyAndMain(paths);
+    const { policy, policyYaml, mainSource, mainSourceMode } =
+      await loadPolicyAndMain(paths, env, io);
     const lastVerified = await readLastVerified(paths.stateDir);
     let providers: Record<ProviderKey, LoadedProviderInput>;
     let baselineMainVersion: string | null = null;
@@ -595,6 +612,7 @@ async function commandRun(
       validationOk: manifest.validation?.ok === true,
       baselineMainVersion,
       previewOnly,
+      mainSourceMode,
       cache: {
         phaseA: {
           cached: runnerResult.phaseA.cachedNodeIds.length,
@@ -697,7 +715,11 @@ async function commandInspect(
   context: RunContext,
 ): Promise<number> {
   const { io, env, paths } = context;
-  const { policy, mainSource } = await loadPolicyAndMain(paths);
+  const { policy, mainSource, mainSourceMode } = await loadPolicyAndMain(
+    paths,
+    env,
+    io,
+  );
   const vaultBaseUrl = env.VAULT_BASE_URL?.trim() ?? "";
   const vaultDownloadToken = env.VAULT_DOWNLOAD_TOKEN?.trim() ?? "";
   const useVault =
@@ -747,6 +769,7 @@ async function commandInspect(
   output(io, {
     command: "inspect",
     snapshotSource: useVault ? "vault" : "local",
+    mainSourceMode,
     ...report,
   });
   return report.ok ? 0 : 1;

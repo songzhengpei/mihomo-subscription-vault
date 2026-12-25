@@ -4,6 +4,7 @@ import http, {
   type ServerResponse,
 } from "node:http";
 import type { AddressInfo } from "node:net";
+import zlib from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   classifyGeminiRedirect,
@@ -345,6 +346,98 @@ describe("probeYouTube / single streamed request", () => {
     expect(result.state).toBe("UNKNOWN");
     expect(result.facts?.reason).toBe("timeout");
     expect(server.requests).toHaveLength(1);
+  });
+
+  it("requests Accept-Encoding: gzip, stream-decompresses, and stops early on 2026 non-English commercial HTML as FAIL", async () => {
+    const html = [
+      '<!doctype html><html><script>ytcfg.set({"INNERTUBE_CONTEXT_GL":"DE"});</script>',
+      "<body><h1>Hol dir YouTube Premium</h1>",
+      "<!-- " + "x".repeat(32 * 1024) + " -->",
+      '<script>var ytInitialData = {"contents":{"lpOfferCardSectionViewModel":{"lpOfferCardViewModel":{"premiumPurchaseButtonRenderer":{"purchaseButton":{}}}}}};</script>',
+      "</body></html>",
+    ].join("");
+    const gzipped = zlib.gzipSync(Buffer.from(html, "utf8"));
+    const server = await serve((_req, res) => {
+      res.writeHead(200, {
+        "content-type": "text/html; charset=utf-8",
+        "content-encoding": "gzip",
+      });
+      res.end(gzipped);
+    });
+    const result = await probeYoutube({
+      url: `${server.baseUrl}/premium`,
+      timeoutMs: 2000,
+    });
+    expect(server.requests[0]?.headers["accept-encoding"]).toBe("gzip");
+    expect(result.state).toBe("FAIL");
+    expect(result.facts).toMatchObject({
+      gl: "DE",
+      premiumUnavailable: false,
+      reason: "premium-purchase-signals",
+      status: 200,
+    });
+    expect(result.facts?.ttfbMs).toBeGreaterThanOrEqual(0);
+    const parsed = parseYoutubeSignals(html);
+    expect(parsed.purchaseSignals).toEqual(
+      expect.arrayContaining([
+        "premium-purchase-button-renderer",
+        "lp-offer-view-model",
+        "purchase-button",
+      ]),
+    );
+  });
+
+  it("caps decompressed gzip payload at maxBytes to defend against zip-bomb responses", async () => {
+    const huge = Buffer.alloc(128 * 1024, 0x61);
+    const gzipped = zlib.gzipSync(huge);
+    expect(gzipped.byteLength).toBeLessThan(2048);
+    const server = await serve((_req, res) => {
+      res.writeHead(200, {
+        "content-type": "text/html; charset=utf-8",
+        "content-encoding": "gzip",
+      });
+      res.end(gzipped);
+    });
+    const result = await probeYoutube({
+      url: `${server.baseUrl}/premium`,
+      maxBytes: 16 * 1024,
+      timeoutMs: 2000,
+    });
+    expect(result.state).toBe("UNKNOWN");
+    expect(result.facts?.truncated).toBe(true);
+    expect(result.facts?.reason).toBe("truncated-before-fields");
+    expect(result.facts?.bytesRead).toBeGreaterThanOrEqual(16 * 1024);
+  });
+
+  it("does not misclassify ID/US commercial pages containing generic footer FAQ 'not available in your country' as PASS", async () => {
+    const idCommercial = [
+      '<html><script>ytcfg.set({"INNERTUBE_CONTEXT_GL":"ID"});</script>',
+      '<body><script>var ytInitialData={"offerCards":[{"offerOptions":[]}],"footer":"Some student plans are not available in your country."};</script></body></html>',
+    ].join("");
+    const usCommercial = [
+      '<html><script>ytcfg.set({"INNERTUBE_CONTEXT_GL":"US"});</script>',
+      '<body><p>Certain add-ons are not available in this region.</p><script>var ytInitialData={"lpOfferCardViewModel":{}};</script></body></html>',
+    ].join("");
+    for (const [gl, body] of [
+      ["ID", idCommercial],
+      ["US", usCommercial],
+    ] as const) {
+      const parsed = parseYoutubeSignals(body);
+      expect(parsed.gl).toBe(gl);
+      expect(parsed.unavailableSignals).toBeUndefined();
+      expect(parsed.premiumUnavailable).toBe(false);
+      const server = await serve((_req, res) => {
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        res.end(body);
+      });
+      const result = await probeYoutube({ url: `${server.baseUrl}/premium` });
+      expect(result.state).toBe("FAIL");
+      expect(result.facts).toMatchObject({
+        gl,
+        premiumUnavailable: false,
+        reason: "premium-purchase-signals",
+      });
+    }
   });
 });
 

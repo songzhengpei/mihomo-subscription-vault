@@ -306,6 +306,133 @@ export async function loadMainSourceFile(path: string): Promise<MainSource> {
   return parseMainSource(await readFile(path, "utf8"));
 }
 
+export const DEFAULT_MAIN_SOURCE_TIMEOUT_MS = 20_000;
+export const DEFAULT_MAIN_SOURCE_MAX_BYTES = 2 * 1024 * 1024;
+
+export interface RemoteMainSourceOptions {
+  fetchImpl?: VaultFetch;
+  timeoutMs?: number;
+  maxBytes?: number;
+  signal?: AbortSignal;
+}
+
+/**
+ * Fetches an authoritative main.source.yaml from EDGE_MAIN_SOURCE_URL.
+ * Fails closed on any network, timeout, size-limit, HTTP, or YAML error,
+ * and never echoes the URL in error messages.
+ */
+export async function loadMainSourceFromUrl(
+  rawUrl: string,
+  options: RemoteMainSourceOptions = {},
+): Promise<MainSource> {
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(rawUrl);
+  } catch {
+    throw new InputError(
+      "EDGE_MAIN_SOURCE_URL 非法，必须是无凭据的 http/https URL",
+    );
+  }
+  if (
+    (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") ||
+    parsedUrl.username ||
+    parsedUrl.password
+  ) {
+    throw new InputError(
+      "EDGE_MAIN_SOURCE_URL 非法，必须是无凭据的 http/https URL",
+    );
+  }
+  const timeoutMs = options.timeoutMs ?? DEFAULT_MAIN_SOURCE_TIMEOUT_MS;
+  const maxBytes = options.maxBytes ?? DEFAULT_MAIN_SOURCE_MAX_BYTES;
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new InputError("远程权威底稿超时参数非法");
+  }
+  if (!Number.isFinite(maxBytes) || maxBytes <= 0) {
+    throw new InputError("远程权威底稿体积上限参数非法");
+  }
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  timer.unref?.();
+  const onAbort = (): void => controller.abort(options.signal?.reason);
+  if (options.signal?.aborted) controller.abort(options.signal.reason);
+  else options.signal?.addEventListener("abort", onAbort, { once: true });
+
+  let bytes: Buffer;
+  try {
+    const response = await (options.fetchImpl ?? fetch)(parsedUrl.href, {
+      method: "GET",
+      headers: { Accept: "text/yaml, application/yaml, text/plain;q=0.9" },
+      redirect: "follow",
+      signal: controller.signal,
+    });
+    if (response.status !== 200) {
+      await response.body?.cancel?.().catch(() => undefined);
+      throw new InputError(`远程权威底稿拉取失败（HTTP ${response.status}）`);
+    }
+    const contentLengthHeader = response.headers.get("content-length");
+    if (contentLengthHeader !== null) {
+      const declared = Number(contentLengthHeader);
+      if (Number.isFinite(declared) && declared > maxBytes) {
+        await response.body?.cancel?.().catch(() => undefined);
+        throw new InputError(`远程权威底稿体积超过上限（${maxBytes} 字节）`);
+      }
+    }
+    if (response.body && typeof response.body.getReader === "function") {
+      const reader = response.body.getReader();
+      const chunks: Buffer[] = [];
+      let total = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value) continue;
+          total += value.byteLength;
+          if (total > maxBytes) {
+            await reader.cancel().catch(() => undefined);
+            throw new InputError(
+              `远程权威底稿体积超过上限（${maxBytes} 字节）`,
+            );
+          }
+          chunks.push(Buffer.from(value));
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      bytes = Buffer.concat(chunks, total);
+    } else {
+      const raw = Buffer.from(await response.arrayBuffer());
+      if (raw.byteLength > maxBytes) {
+        throw new InputError(`远程权威底稿体积超过上限（${maxBytes} 字节）`);
+      }
+      bytes = raw;
+    }
+  } catch (error) {
+    if (error instanceof InputError) throw error;
+    if (options.signal?.aborted) {
+      throw new InputError("远程权威底稿拉取已中止");
+    }
+    if (timedOut) {
+      throw new InputError("远程权威底稿拉取超时");
+    }
+    throw new InputError("远程权威底稿拉取失败（网络错误）");
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener("abort", onAbort);
+  }
+
+  const text = bytes.toString("utf8");
+  const source = parseMainSource(text);
+  const groups = source.document.get("proxy-groups", true);
+  if (!isSeq(groups)) {
+    throw new InputError("远程权威底稿缺少合法的 proxy-groups 序列");
+  }
+  return source;
+}
+
 /** Existing child names of the three managed outer groups, in source order. */
 export interface ExistingTopology {
   edgeProxies: Partial<Record<EdgeId, string[]>>;

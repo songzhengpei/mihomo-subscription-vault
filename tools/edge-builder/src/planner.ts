@@ -94,6 +94,8 @@ export interface PlannerObservations {
 
 export interface Edge01Selection {
   flowerLowMultiplier: NodeId[];
+  /** Present when policy.edge01.flowerLowMultiplierTiers is configured. */
+  flowerLowMultiplierTiers?: NodeId[][];
   immFallback: NodeId[];
 }
 
@@ -204,6 +206,12 @@ export interface Edge01IngressCoverage {
   egressFingerprintKnownNodes: number;
 }
 
+export interface Edge01LowTierPlan {
+  tier: number;
+  name: string;
+  count: number;
+}
+
 export interface Edge01Plan {
   groupNames: {
     outer: string;
@@ -214,6 +222,7 @@ export interface Edge01Plan {
   frozen: boolean;
   effectiveNodes: number;
   counts: { flowerLowMultiplier: number; immFallback: number };
+  flowerLowMultiplierTiers?: Edge01LowTierPlan[];
   preservedGroups: string[];
   ingressCoverage: Edge01IngressCoverage;
 }
@@ -534,14 +543,7 @@ export function buildPlan(input: PlannerInput): Plan {
   // "no PASS"; this is intentionally broader than "all explicit FAIL".
   let baselineAnomaly = false;
   if (policy.candidates.flowerLowMultiplier.length > 0) {
-    let baselinePassCount = 0;
-    for (const name of policy.candidates.flowerLowMultiplier) {
-      const node = byName.flower.get(name);
-      if (node && observations.connectivity?.[node.id]?.state === "PASS") {
-        baselinePassCount += 1;
-      }
-    }
-    baselineAnomaly = baselinePassCount === 0;
+    baselineAnomaly = e01.selection.flowerLowMultiplier.length === 0;
   }
   if (baselineAnomaly) {
     frozenSet.add("edge01");
@@ -958,6 +960,26 @@ function computeFreshEdge01(
   const flowerSelection = flowerCandidatesSorted.filter(
     (node) => observations.connectivity?.[node.id]?.state === "PASS",
   );
+  let flowerLowMultiplierIds = flowerSelection.map((node) => node.id);
+  let flowerLowMultiplierTiers: NodeId[][] | undefined;
+  if (policy.edge01.flowerLowMultiplierTiers.length > 0) {
+    flowerLowMultiplierTiers = policy.edge01.flowerLowMultiplierTiers.map(
+      (tierNames) => {
+        const tierNodes: NormalizedNode[] = [];
+        for (const name of tierNames) {
+          const node = flowerByName.get(name);
+          if (
+            node &&
+            observations.connectivity?.[node.id]?.state === "PASS"
+          ) {
+            tierNodes.push(node);
+          }
+        }
+        return uniqueNodes(tierNodes).map((node) => node.id);
+      },
+    );
+    flowerLowMultiplierIds = uniqueIds(...flowerLowMultiplierTiers);
+  }
 
   const maxLatency = policy.edge01.immMaxLatencyMs;
   const eligibleImm = immCandidatesSorted.filter((node) => {
@@ -977,7 +999,10 @@ function computeFreshEdge01(
 
   return {
     selection: {
-      flowerLowMultiplier: flowerSelection.map((node) => node.id),
+      flowerLowMultiplier: flowerLowMultiplierIds,
+      ...(flowerLowMultiplierTiers !== undefined
+        ? { flowerLowMultiplierTiers }
+        : {}),
       immFallback: selectedImm.map((node) => node.id),
     },
     missingFlowerLowMultiplier: missingFlower,
@@ -1098,6 +1123,16 @@ function buildEdge01Plan(
       egressKnown += 1;
     }
   }
+  const resolvedTiers = resolveEdge01LowTiers(policy, selection, nodeIndex);
+  const tierPlans: Edge01LowTierPlan[] | undefined = resolvedTiers
+    ? resolvedTiers
+        .map((ids, index) => ({
+          tier: index + 1,
+          name: edge01LowTierGroupName(policy, index),
+          count: ids.length,
+        }))
+        .filter((entry) => entry.count > 0)
+    : undefined;
   return {
     groupNames: {
       outer: policy.managed.groups.edge01,
@@ -1114,6 +1149,7 @@ function buildEdge01Plan(
       flowerLowMultiplier: selection.flowerLowMultiplier.length,
       immFallback: selection.immFallback.length,
     },
+    ...(tierPlans !== undefined ? { flowerLowMultiplierTiers: tierPlans } : {}),
     preservedGroups,
     ingressCoverage: {
       confirmedIngressIds: ingressIds,
@@ -1570,15 +1606,26 @@ function computeFreshEdge03(
   for (const [index, country] of tierCountries.entries()) {
     const stat = statByCountry.get(country);
     if (!stat) continue;
-    const lowIds: NodeId[] = [];
-    const regularIds: NodeId[] = [];
+    const lowNodes: NormalizedNode[] = [];
+    const regularNodes: NormalizedNode[] = [];
     for (const node of stat.flowerNodes) {
       if (policy.candidates.flowerLowMultiplier.includes(node.displayName)) {
-        lowIds.push(node.id);
+        lowNodes.push(node);
       } else {
-        regularIds.push(node.id);
+        regularNodes.push(node);
       }
     }
+    const cappedRegular =
+      policy.edge03.maxRegularPerCountry !== null &&
+      regularNodes.length > policy.edge03.maxRegularPerCountry
+        ? selectDiverseEdge03Nodes(
+            regularNodes,
+            purity,
+            observations,
+            policy.edge03.maxRegularPerCountry,
+            false,
+          )
+        : regularNodes;
     const immNodes: NormalizedNode[] = [];
     const allowedNames = policy.candidates.edge03.immByCountry[country] ?? [];
     for (const name of allowedNames) {
@@ -1592,12 +1639,23 @@ function computeFreshEdge03(
     immNodes.sort(
       (a, b) => a.sourceOrder - b.sourceOrder || asciiCompare(a.id, b.id),
     );
+    const cappedImm =
+      policy.edge03.maxImmPerCountry !== null &&
+      immNodes.length > policy.edge03.maxImmPerCountry
+        ? selectDiverseEdge03Nodes(
+            immNodes,
+            purity,
+            observations,
+            policy.edge03.maxImmPerCountry,
+            true,
+          )
+        : immNodes;
     tiers.push({
       tier: index + 1,
       country,
-      flowerLowMultiplier: lowIds,
-      flowerRegular: regularIds,
-      immFallback: immNodes.map((node) => node.id),
+      flowerLowMultiplier: lowNodes.map((node) => node.id),
+      flowerRegular: cappedRegular.map((node) => node.id),
+      immFallback: cappedImm.map((node) => node.id),
     });
   }
 
@@ -1609,6 +1667,80 @@ function computeFreshEdge03(
     missingFlower,
     missingImm,
   };
+}
+
+function selectDiverseEdge03Nodes(
+  eligible: readonly NormalizedNode[],
+  purity: ReadonlyMap<NodeId, PurityEvaluation>,
+  observations: PlannerObservations,
+  limit: number,
+  preferIngressDiversity: boolean,
+): NormalizedNode[] {
+  const remaining = new Map<
+    NodeId,
+    {
+      node: NormalizedNode;
+      egress: string | null;
+      ingress: string | null;
+      latency: number;
+    }
+  >();
+  for (const node of eligible) {
+    const evaluated = purity.get(node.id);
+    const connLatency = observations.connectivity?.[node.id]?.facts?.latencyMs;
+    remaining.set(node.id, {
+      node,
+      egress: evaluated?.egressFingerprint ?? null,
+      ingress: node.ingressId === "unknown" ? null : node.ingressId,
+      latency: finiteNonNegative(connLatency)
+        ? connLatency
+        : Number.POSITIVE_INFINITY,
+    });
+  }
+  const selected: NormalizedNode[] = [];
+  const seenEgress = new Set<string>();
+  const seenIngress = new Set<string>();
+  while (selected.length < limit && remaining.size > 0) {
+    let best: {
+      node: NormalizedNode;
+      egress: string | null;
+      ingress: string | null;
+      latency: number;
+    } | null = null;
+    let bestScore = -1;
+    for (const candidate of remaining.values()) {
+      const newEgress =
+        candidate.egress !== null && !seenEgress.has(candidate.egress) ? 1 : 0;
+      const newIngress =
+        preferIngressDiversity &&
+        candidate.ingress !== null &&
+        !seenIngress.has(candidate.ingress)
+          ? 1
+          : 0;
+      const score = newEgress * 2 + newIngress;
+      if (
+        best === null ||
+        score > bestScore ||
+        (score === bestScore &&
+          (candidate.latency < best.latency ||
+            (candidate.latency === best.latency &&
+              (candidate.node.sourceOrder < best.node.sourceOrder ||
+                (candidate.node.sourceOrder === best.node.sourceOrder &&
+                  asciiCompare(candidate.node.id, best.node.id) < 0)))))
+      ) {
+        best = candidate;
+        bestScore = score;
+      }
+    }
+    if (!best) break;
+    selected.push(best.node);
+    if (best.egress !== null) seenEgress.add(best.egress);
+    if (best.ingress !== null) seenIngress.add(best.ingress);
+    remaining.delete(best.node.id);
+  }
+  return selected.sort(
+    (a, b) => a.sourceOrder - b.sourceOrder || asciiCompare(a.id, b.id),
+  );
 }
 
 interface PrimaryDecision {
@@ -1814,8 +1946,25 @@ function reuseEdge01(
   prior: Edge01Selection,
   nodeIndex: ReadonlyMap<NodeId, NormalizedNode>,
 ): { selection: Edge01Selection; missing: number } {
-  const flower = filterExisting(prior.flowerLowMultiplier, "flower", nodeIndex);
   const imm = filterExisting(prior.immFallback, "imm", nodeIndex);
+  if (Array.isArray(prior.flowerLowMultiplierTiers)) {
+    let missingFlower = 0;
+    const keptTiers: NodeId[][] = [];
+    for (const tier of prior.flowerLowMultiplierTiers) {
+      const filtered = filterExisting(tier, "flower", nodeIndex);
+      missingFlower += filtered.missing;
+      keptTiers.push(filtered.kept);
+    }
+    return {
+      selection: {
+        flowerLowMultiplier: uniqueIds(...keptTiers),
+        flowerLowMultiplierTiers: keptTiers,
+        immFallback: imm.kept,
+      },
+      missing: missingFlower + imm.missing,
+    };
+  }
+  const flower = filterExisting(prior.flowerLowMultiplier, "flower", nodeIndex);
   return {
     selection: {
       flowerLowMultiplier: flower.kept,
@@ -1978,6 +2127,40 @@ function providerUseOrder(policy: Policy): string[] {
   );
 }
 
+export function edge01LowTierGroupName(
+  policy: Policy,
+  tierIndex: number,
+): string {
+  const base = policy.naming.edge01.flowerLowMultiplier;
+  if (tierIndex === 0) return `${base} · 优选`;
+  if (tierIndex === 1) return `${base} · 备选`;
+  return `${base} · 梯队 ${tierIndex + 1}`;
+}
+
+function resolveEdge01LowTiers(
+  policy: Policy,
+  selection: Edge01Selection,
+  nodeIndex: ReadonlyMap<NodeId, NormalizedNode>,
+): NodeId[][] | null {
+  if (selection.flowerLowMultiplierTiers) {
+    return selection.flowerLowMultiplierTiers;
+  }
+  if (policy.edge01.flowerLowMultiplierTiers.length === 0) {
+    return null;
+  }
+  const available = new Set<NodeId>(selection.flowerLowMultiplier);
+  return policy.edge01.flowerLowMultiplierTiers.map((tierNames) => {
+    const tierNodes: NormalizedNode[] = [];
+    for (const id of available) {
+      const node = nodeIndex.get(id);
+      if (node && tierNames.includes(node.displayName)) {
+        tierNodes.push(node);
+      }
+    }
+    return uniqueNodes(tierNodes).map((node) => node.id);
+  });
+}
+
 function edge03CountryGroupName(tier: number, country: string): string {
   return `${EDGE_PREFIX.edge03} · T${tier} · ${country}`;
 }
@@ -2016,7 +2199,23 @@ function buildEdge01Groups(
   );
   const leafGroups: ManagedGroupSpec[] = [];
   const autoChildren: string[] = [];
-  if (selection.flowerLowMultiplier.length > 0) {
+  const resolvedTiers = resolveEdge01LowTiers(policy, selection, nodeIndex);
+  if (resolvedTiers !== null) {
+    for (const [tierIndex, ids] of resolvedTiers.entries()) {
+      if (ids.length === 0) continue;
+      const tierName = edge01LowTierGroupName(policy, tierIndex);
+      autoChildren.push(tierName);
+      leafGroups.push(
+        withHealth(policy, {
+          name: tierName,
+          type: "fallback",
+          hidden: true,
+          use: [providerName(policy, "flower")],
+          filter: filterForIds(ids, "flower", nodeIndex),
+        }),
+      );
+    }
+  } else if (selection.flowerLowMultiplier.length > 0) {
     autoChildren.push(names.flowerLowMultiplier);
     leafGroups.push(
       withHealth(policy, {

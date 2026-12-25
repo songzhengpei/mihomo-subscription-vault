@@ -6,6 +6,8 @@
 # reserved .invalid TLD and is safe to keep in the public repository.
 
 version: 1
+# Maximum unique IMM nodes probed in one run (1..20, default 14).
+immMaxNodesPerRun: 14
 
 providers:
   flower:
@@ -144,6 +146,10 @@ edge01:
   # null disables the hard cap; selection still prefers ingress / egress
   # diversity and lower latency. 800 is a starting point for a real policy.
   immMaxLatencyMs: 800
+  # Optional ordered tiers of low-multiplier Flower displayNames (must be a
+  # subset of candidates.flowerLowMultiplier). Leave empty [] to keep one flat
+  # `E01 · Flower 0.2x` group.
+  flowerLowMultiplierTiers: []
 
 edge02:
   # Only these recognized no-ad regions pass admission. The list is policy
@@ -169,5 +175,9 @@ edge03:
   leadNodes: 2
   leadEgressDomains: 2
   maxTiers: 2
+  # Optional per-country caps inside each selected tier (null = unlimited).
+  # Country ranking still uses ALL high-purity Flower nodes before capping.
+  maxRegularPerCountry: null
+  maxImmPerCountry: null
   rejectHosting: false
   maxAbuserScore: null

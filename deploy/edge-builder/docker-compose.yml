@@ -21,6 +21,8 @@ services:
       VAULT_BASE_URL: "${VAULT_BASE_URL:-}"
       VAULT_DOWNLOAD_TOKEN: "${VAULT_DOWNLOAD_TOKEN:-}"
       VAULT_ADMIN_TOKEN: "${VAULT_ADMIN_TOKEN:-}"
+      # Optional remote authoritative main.source.yaml URL (fail-closed if set).
+      EDGE_MAIN_SOURCE_URL: "${EDGE_MAIN_SOURCE_URL:-}"
       # Read-only/run defaults for the container filesystem. VAULT_BASE_URL and
       # tokens have no default real value; copy .env.example to .env first.
       EDGE_PRIVATE_DIR: /app/private

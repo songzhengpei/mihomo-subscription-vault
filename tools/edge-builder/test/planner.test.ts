@@ -1256,4 +1256,130 @@ describe("planner / Edge 03 country ranking, hysteresis and strict same-country 
       ),
     ).toBe(true);
   });
+
+  it("supports edge01.flowerLowMultiplierTiers ordering, empty-tier skipping, and baseline anomaly when all tiers fail", () => {
+    const fixture = healthyFixture();
+    fixture.policy.edge01.flowerLowMultiplierTiers = [
+      ["F-low-01", "F-low-02"],
+      ["F-low-03", "F-low-04"],
+    ];
+    const plan = buildPlan(fixture);
+    expect(plan.status).toBe("ok");
+    const auto01 = group(plan, plan.edges.edge01.groupNames.auto);
+    expect(auto01.proxies).toEqual([
+      "E01 · Flower 0.2x · 优选",
+      "E01 · Flower 0.2x · 备选",
+      plan.edges.edge01.groupNames.immFallback,
+    ]);
+    const tier1 = group(plan, "E01 · Flower 0.2x · 优选");
+    const tier2 = group(plan, "E01 · Flower 0.2x · 备选");
+    expect(tier1.type).toBe("fallback");
+    expect(tier1.hidden).toBe(true);
+    expect(tier1.use).toEqual(["Flower"]);
+    expect(new RegExp(tier1.filter ?? "").test("F-low-01")).toBe(true);
+    expect(new RegExp(tier1.filter ?? "").test("F-low-03")).toBe(false);
+    expect(new RegExp(tier2.filter ?? "").test("F-low-03")).toBe(true);
+    expect(new RegExp(tier2.filter ?? "").test("F-ai-SG-01")).toBe(false);
+
+    // When tier 1 has 0 PASS nodes, tier 1 is skipped automatically while tier 2 survives.
+    const tier1Down = healthyFixture();
+    tier1Down.policy.edge01.flowerLowMultiplierTiers = [
+      ["F-low-01", "F-low-02"],
+      ["F-low-03", "F-low-04"],
+    ];
+    mutableObs(tier1Down).connectivity[fid("F-low-01")] = probe("FAIL");
+    mutableObs(tier1Down).connectivity[fid("F-low-02")] = probe("FAIL");
+    const planTier1Down = buildPlan(tier1Down);
+    expect(planTier1Down.status).toBe("ok");
+    expect(planTier1Down.guard.baselineAnomaly).toBe(false);
+    expect(
+      group(planTier1Down, planTier1Down.edges.edge01.groupNames.auto).proxies,
+    ).toEqual([
+      "E01 · Flower 0.2x · 备选",
+      planTier1Down.edges.edge01.groupNames.immFallback,
+    ]);
+    expect(
+      planTier1Down.groups.some((g) => g.name === "E01 · Flower 0.2x · 优选"),
+    ).toBe(false);
+
+    // When all tiers have 0 PASS nodes, E01_BASELINE_ANOMALY still fires.
+    const allDown = healthyFixture();
+    allDown.policy.edge01.flowerLowMultiplierTiers = [
+      ["F-low-01", "F-low-02"],
+      ["F-low-03", "F-low-04"],
+    ];
+    for (const name of FLOWER_LOW) {
+      mutableObs(allDown).connectivity[fid(name)] = probe("FAIL");
+    }
+    const planAllDown = buildPlan(allDown);
+    expect(planAllDown.guard.baselineAnomaly).toBe(true);
+    expect(planAllDown.alerts.map((a) => a.code)).toContain(
+      "E01_BASELINE_ANOMALY",
+    );
+  });
+
+  it("dynamically ranks top-3 countries on all Flower nodes then applies edge03.maxRegularPerCountry and maxImmPerCountry with egress diversity", () => {
+    const fixture = healthyFixture();
+    fixture.policy.edge03.maxTiers = 3;
+    fixture.policy.edge03.maxRegularPerCountry = 3;
+    fixture.policy.edge03.maxImmPerCountry = 2;
+    // Add 5 pure JP regular Flower nodes (only 3 distinct egress fingerprints,
+    // with duplicate egresses having earlier sourceOrder) plus 3 pure JP IMM nodes.
+    const jpRegulars = [
+      { name: "F-ai-JP-01", order: 100, egress: "jp-eg-a", latency: 40 },
+      { name: "F-ai-JP-02", order: 101, egress: "jp-eg-a", latency: 45 },
+      { name: "F-ai-JP-03", order: 102, egress: "jp-eg-b", latency: 50 },
+      { name: "F-ai-JP-04", order: 103, egress: "jp-eg-b", latency: 55 },
+      { name: "F-ai-JP-05", order: 104, egress: "jp-eg-c", latency: 60 },
+    ];
+    for (const item of jpRegulars) {
+      addPureNode(fixture, "flower", item.name, item.order, "JP", item.egress);
+      mutableObs(fixture).connectivity[fid(item.name)] = pass({
+        latencyMs: item.latency,
+      });
+    }
+    const jpImms = [
+      { name: "I-ai-JP-01", order: 200, egress: "jp-imm-a", ingress: "imm-entry-a" },
+      { name: "I-ai-JP-02", order: 201, egress: "jp-imm-a", ingress: "imm-entry-a" },
+      { name: "I-ai-JP-03", order: 202, egress: "jp-imm-b", ingress: "imm-entry-b" },
+    ];
+    fixture.policy.candidates.edge03.immByCountry.JP = jpImms.map((i) => i.name);
+    for (const item of jpImms) {
+      addPureNode(
+        fixture,
+        "imm",
+        item.name,
+        item.order,
+        "JP",
+        item.egress,
+        item.ingress,
+      );
+    }
+
+    const plan = buildPlan(fixture);
+    expect(plan.status).toBe("ok");
+    // Country ranking counts ALL 5 JP nodes (before cap), placing JP first,
+    // followed dynamically by US (4) and SG (3).
+    expect(plan.edges.edge03.ranking.map((r) => [r.country, r.flowerHealthy])).toEqual([
+      ["JP", 5],
+      ["US", 4],
+      ["SG", 3],
+    ]);
+    expect(plan.selections.edge03.tiers.map((t) => t.country)).toEqual([
+      "JP",
+      "US",
+      "SG",
+    ]);
+    // Cap = 3 regular picks 3 distinct egress fingerprints (01=a, 03=b, 05=c) in sourceOrder.
+    expect(plan.selections.edge03.tiers[0]?.flowerRegular).toEqual([
+      fid("F-ai-JP-01"),
+      fid("F-ai-JP-03"),
+      fid("F-ai-JP-05"),
+    ]);
+    // Cap = 2 IMM picks distinct egress/ingress (01 and 03).
+    expect(plan.selections.edge03.tiers[0]?.immFallback).toEqual([
+      iid("I-ai-JP-01"),
+      iid("I-ai-JP-03"),
+    ]);
+  });
 });

@@ -1,3 +1,5 @@
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import {
   mkdir,
   mkdtemp,
@@ -906,5 +908,116 @@ describe("cli / publish artifact guards", () => {
       ok: false,
       error: { code: "RUN_NOT_VALIDATED" },
     });
+  });
+});
+
+describe("cli / EDGE_MAIN_SOURCE_URL remote authoritative source", () => {
+  it("fetches authoritative main.source.yaml over local loopback HTTP for run and inspect without leaking the URL", async () => {
+    const world = await makeWorld();
+    await populateOneFlowerCache(world);
+    // Deliberately make local main.source.yaml distinct so we prove remote was used.
+    await writeFile(world.mainSourcePath, "proxy-groups: []\n", "utf8");
+    const remoteYaml = `# remote-authoritative-comment\n${localMainSource()}`;
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/yaml; charset=utf-8" });
+      res.end(remoteYaml);
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => resolve());
+    });
+    const port = (server.address() as AddressInfo).port;
+    const secretRemoteUrl = `http://127.0.0.1:${port}/down/secret-source-token-xyz.yaml`;
+    try {
+      const runCap = captureIo(world, {
+        env: { EDGE_MAIN_SOURCE_URL: secretRemoteUrl },
+      });
+      const runCode = await runCli(["run", "--from-cache"], runCap.io);
+      expect(runCode, runCap.stderr()).toBe(0);
+      expect(runCap.stdout()).not.toContain("secret-source-token-xyz");
+      const summary = JSON.parse(runCap.stdout()) as Record<string, unknown>;
+      expect(summary).toMatchObject({
+        command: "run",
+        ok: true,
+        mainSourceMode: "remote",
+      });
+      const runId = String(summary.runId);
+      const generated = await readRunArtifactText(
+        world.stateDir,
+        runId,
+        "main.generated.yaml",
+      );
+      expect(generated).toContain("# remote-authoritative-comment");
+      const report = await readRunArtifactText(
+        world.stateDir,
+        runId,
+        "report.md",
+      );
+      expect(report).not.toContain("secret-source-token-xyz");
+      const manifest = await readRunManifest(world.stateDir, runId);
+      expect(JSON.stringify(manifest)).not.toContain("secret-source-token-xyz");
+
+      const inspectCap = captureIo(world, {
+        env: { EDGE_MAIN_SOURCE_URL: secretRemoteUrl },
+      });
+      const inspectCode = await runCli(["inspect", "--local"], inspectCap.io);
+      expect(inspectCode).toBe(1); // no last-verified yet -> NO_SELECTION_REFERENCE
+      expect(inspectCap.stdout()).not.toContain("secret-source-token-xyz");
+      expect(JSON.parse(inspectCap.stdout())).toMatchObject({
+        command: "inspect",
+        mainSourceMode: "remote",
+      });
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("fails closed when EDGE_MAIN_SOURCE_URL returns HTTP error or invalid YAML without falling back to local file or echoing URL", async () => {
+    const world = await makeWorld();
+    await populateOneFlowerCache(world);
+    let mode: "http500" | "badYaml" | "oversized" = "http500";
+    const server = http.createServer((_req, res) => {
+      if (mode === "http500") {
+        res.writeHead(500);
+        res.end("boom");
+      } else if (mode === "badYaml") {
+        res.writeHead(200, { "content-type": "text/html" });
+        res.end("<html>login required</html>");
+      } else {
+        res.writeHead(200, {
+          "content-type": "text/yaml",
+          "content-length": String(5 * 1024 * 1024),
+        });
+        res.end("proxy-groups: []\n");
+      }
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => resolve());
+    });
+    const port = (server.address() as AddressInfo).port;
+    const secretRemoteUrl = `http://127.0.0.1:${port}/down/never-echo-this-token.yaml`;
+    try {
+      for (const nextMode of ["http500", "badYaml", "oversized"] as const) {
+        mode = nextMode;
+        const cap = captureIo(world, {
+          env: { EDGE_MAIN_SOURCE_URL: secretRemoteUrl },
+        });
+        const code = await runCli(["run", "--from-cache"], cap.io);
+        expect(code).toBe(1);
+        expect(cap.stdout()).toBe("");
+        expect(cap.stderr()).not.toContain("never-echo-this-token");
+        expect(cap.stderr()).not.toContain(`127.0.0.1:${port}`);
+        expect(JSON.parse(cap.stderr())).toMatchObject({
+          command: "run",
+          ok: false,
+          error: { code: "InputError" },
+        });
+      }
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

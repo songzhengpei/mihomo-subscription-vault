@@ -383,11 +383,14 @@ describe("mock-e2e / 88 Flower + 106 IMM isolated two-stage scheduling", () => {
       expect(sharedUs?.context.suites.youtube).toBe(true);
       expect(sharedUs?.context.suites.ai).toBe(true);
       // No dropped IMM node and no E03 IMM for a non-target country was probed.
+      // Edge 02 IMM (priority 500) is protected ahead of Edge 03 (priority 1000+),
+      // so I-026 is probed while tail SG IMM nodes (I-017, I-018) are dropped by cap 14.
       const probedImmNames = new Set(
         immCalls.map((call) => call.context.node.displayName),
       );
+      expect(probedImmNames.has("I-026")).toBe(true);
+      expect(probedImmNames.has("I-017")).toBe(false);
       expect(probedImmNames.has("I-018")).toBe(false);
-      expect(probedImmNames.has("I-026")).toBe(false);
       expect(probedImmNames.has("I-100")).toBe(false);
       // In each phase every call has a distinct listener port bound to its node.
       for (const phaseCalls of [flowerCalls, immCalls]) {
@@ -474,7 +477,7 @@ describe("mock-e2e / 88 Flower + 106 IMM isolated two-stage scheduling", () => {
         finalPlan.selections.edge03.tiers.map((tier) => tier.country),
       ).toEqual(["US", "SG"]);
       expect(finalPlan.selections.edge01.immFallback.length).toBe(4);
-      expect(finalPlan.selections.edge02.immFallback).toHaveLength(2); // I-026 dropped by cap
+      expect(finalPlan.selections.edge02.immFallback).toHaveLength(3); // I-026 protected ahead of E03
       expect(serializePlan(finalPlan)).not.toContain("mock-vault-secret");
     } finally {
       for (const [key, value] of Object.entries(saved)) {
@@ -733,4 +736,37 @@ describe("mock-e2e / runner cache and Flower regex prefilters", () => {
     });
     expect(mixed?.labels).toEqual(["edge03"]);
   });
+
+  it("honors policy.immMaxNodesPerRun up to 20 and protects edge02.imm from 3-tier edge03 starvation", async () => {
+    const sim = buildSimulation();
+    sim.policy.immMaxNodesPerRun = 20;
+    sim.policy.edge03.maxTiers = 3;
+    sim.policy.candidates.edge03.immByCountry = {
+      US: sim.immNames.slice(10, 15),
+      SG: ["I-005", ...sim.immNames.slice(15, 19)],
+      DE: sim.immNames.slice(20, 25),
+    };
+    const root = await newTempRoot();
+    const harness = createHarness({ flower: 1, imm: 1 });
+    const result = await runIsolatedProbes(
+      baseRunnerOptions(sim, root, harness.probeNode),
+    );
+    expect(result.phaseB.targetCountries).toEqual(["US", "SG", "DE"]);
+    expect(result.phaseB.selectedNodeIds).toHaveLength(20);
+    expect(result.immUniqueProbedCount).toBe(20);
+    expect(result.phaseB.selectedNodeIds).toContain(makeNodeId("imm", "I-026"));
+
+    // Even when immMaxNodesPerRun is tight (9), edge01 (6) + edge02 unique (2)
+    // still outrank edge03 (priority 1000+), preventing edge02 starvation.
+    sim.policy.immMaxNodesPerRun = 9;
+    const tightRoot = await newTempRoot();
+    const tightHarness = createHarness({ flower: 1, imm: 1 });
+    const tight = await runIsolatedProbes(
+      baseRunnerOptions(sim, tightRoot, tightHarness.probeNode),
+    );
+    expect(tight.phaseB.selectedNodeIds).toHaveLength(9);
+    expect(tight.phaseB.selectedNodeIds).toContain(makeNodeId("imm", "I-005"));
+    expect(tight.phaseB.selectedNodeIds).toContain(makeNodeId("imm", "I-010"));
+    expect(tight.phaseB.selectedNodeIds).toContain(makeNodeId("imm", "I-026"));
+  }, 20_000);
 });

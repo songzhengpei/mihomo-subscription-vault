@@ -163,4 +163,59 @@ describe("policy / defaults, example template and strict validation", () => {
   it("rejects malformed policy YAML", () => {
     expect(() => policyFromYaml("version: [unterminated")).toThrow(PolicyError);
   });
+
+  it("validates immMaxNodesPerRun, edge01.flowerLowMultiplierTiers, edge03 per-country caps and rejects excludePreservedGroups", () => {
+    const ok = parsePolicy({
+      version: 1,
+      immMaxNodesPerRun: 20,
+      candidates: {
+        flowerLowMultiplier: ["F-low-1", "F-low-2", "F-low-3", "F-low-4"],
+      },
+      edge01: {
+        flowerLowMultiplierTiers: [
+          ["F-low-1", "F-low-2"],
+          ["F-low-3", "F-low-4"],
+        ],
+      },
+      edge03: {
+        maxTiers: 3,
+        maxRegularPerCountry: 5,
+        maxImmPerCountry: 5,
+      },
+    });
+    expect(ok.immMaxNodesPerRun).toBe(20);
+    expect(ok.edge01.flowerLowMultiplierTiers).toEqual([
+      ["F-low-1", "F-low-2"],
+      ["F-low-3", "F-low-4"],
+    ]);
+    expect(ok.edge03.maxTiers).toBe(3);
+    expect(ok.edge03.maxRegularPerCountry).toBe(5);
+    expect(ok.edge03.maxImmPerCountry).toBe(5);
+
+    const invalidCases = [
+      { version: 1, immMaxNodesPerRun: 0 },
+      { version: 1, immMaxNodesPerRun: 21 },
+      { version: 1, edge01: { excludePreservedGroups: ["香港"] } },
+      {
+        version: 1,
+        candidates: { flowerLowMultiplier: ["F-low-1"] },
+        edge01: { flowerLowMultiplierTiers: [["F-regular-not-allowed"]] },
+      },
+      {
+        version: 1,
+        candidates: { flowerLowMultiplier: ["F-low-1", "F-low-2"] },
+        edge01: { flowerLowMultiplierTiers: [["F-low-1"], ["F-low-1"]] },
+      },
+      {
+        version: 1,
+        candidates: { flowerLowMultiplier: ["F-low-1"] },
+        edge01: { flowerLowMultiplierTiers: [[]] },
+      },
+      { version: 1, edge03: { maxRegularPerCountry: 0 } },
+      { version: 1, edge03: { maxImmPerCountry: -1 } },
+    ];
+    for (const input of invalidCases) {
+      expect(() => parsePolicy(input)).toThrow(PolicyError);
+    }
+  });
 });

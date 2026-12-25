@@ -294,8 +294,8 @@ describe("state / probe cache TTL, identity and privacy", () => {
     });
   });
 
-  it("never persists UNKNOWN or SKIPPED observations and bumps youtube/gemini probe versions to 2", async () => {
-    expect(CURRENT_PROBE_VERSIONS.youtube).toBe(2);
+  it("never persists UNKNOWN or SKIPPED observations and bumps youtube to 3 / gemini to 2", async () => {
+    expect(CURRENT_PROBE_VERSIONS.youtube).toBe(3);
     expect(CURRENT_PROBE_VERSIONS.gemini).toBe(2);
     const dir = await newStateDir();
     const identity = {

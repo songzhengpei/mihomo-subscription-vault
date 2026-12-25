@@ -38,6 +38,9 @@ export const DEFAULT_EXCLUDED_REGIONS = [
   "SY",
 ] as const;
 
+export const DEFAULT_IMM_MAX_NODES_PER_RUN = 14;
+export const IMM_MAX_CEILING = 20;
+
 export interface IngressRule {
   /** Logical ingress label, never "unknown". */
   id: string;
@@ -47,6 +50,8 @@ export interface IngressRule {
 
 export interface Policy {
   version: 1;
+  /** Maximum unique IMM nodes probed in a single run (1..20, default 14). */
+  immMaxNodesPerRun: number;
   providers: {
     flower: { name: string };
     imm: { name: string };
@@ -116,6 +121,8 @@ export interface Policy {
   edge01: {
     immFallbackCount: number;
     immMaxLatencyMs: number | null;
+    /** Optional ordered tiers of low-multiplier Flower displayNames (default [] keeps single group). */
+    flowerLowMultiplierTiers: string[][];
   };
   edge02: {
     adFreeRegions: string[];
@@ -132,6 +139,8 @@ export interface Policy {
     leadNodes: number;
     leadEgressDomains: number;
     maxTiers: number;
+    maxRegularPerCountry: number | null;
+    maxImmPerCountry: number | null;
     rejectHosting: boolean;
     maxAbuserScore: number | null;
   };
@@ -151,6 +160,7 @@ export class PolicyError extends Error {
 export function createDefaultPolicy(): Policy {
   return {
     version: 1,
+    immMaxNodesPerRun: DEFAULT_IMM_MAX_NODES_PER_RUN,
     providers: {
       flower: { name: "Flower" },
       imm: { name: "ImmTelecom" },
@@ -194,7 +204,11 @@ export function createDefaultPolicy(): Policy {
       edge02: { flower: [], flowerExcludePatterns: [], imm: [] },
       edge03: { flower: [], flowerExcludePatterns: [], immByCountry: {} },
     },
-    edge01: { immFallbackCount: 4, immMaxLatencyMs: null },
+    edge01: {
+      immFallbackCount: 4,
+      immMaxLatencyMs: null,
+      flowerLowMultiplierTiers: [],
+    },
     edge02: {
       adFreeRegions: [...DEFAULT_AD_FREE_REGIONS],
       preferredTtfbMs: 400,
@@ -209,6 +223,8 @@ export function createDefaultPolicy(): Policy {
       leadNodes: 2,
       leadEgressDomains: 2,
       maxTiers: 2,
+      maxRegularPerCountry: null,
+      maxImmPerCountry: null,
       rejectHosting: false,
       maxAbuserScore: null,
     },
@@ -363,6 +379,7 @@ export function parsePolicy(input: unknown): Policy {
     root,
     [
       "version",
+      "immMaxNodesPerRun",
       "providers",
       "managed",
       "naming",
@@ -385,6 +402,15 @@ export function parsePolicy(input: unknown): Policy {
       : numberValue(root.version, "policy.version", { integer: true });
   if (version !== 1)
     throw new PolicyError("policy.version", "仅支持 version: 1");
+
+  const immMaxNodesPerRun =
+    root.immMaxNodesPerRun === undefined
+      ? defaults.immMaxNodesPerRun
+      : numberValue(root.immMaxNodesPerRun, "policy.immMaxNodesPerRun", {
+          integer: true,
+          min: 1,
+          max: IMM_MAX_CEILING,
+        });
 
   // -------------------------------------------------------------------------
   // providers
@@ -836,9 +862,46 @@ export function parsePolicy(input: unknown): Policy {
   if (edge01Raw) {
     checkKeys(
       edge01Raw,
-      ["immFallbackCount", "immMaxLatencyMs"],
+      ["immFallbackCount", "immMaxLatencyMs", "flowerLowMultiplierTiers"],
       "policy.edge01",
     );
+    let flowerLowMultiplierTiers = defaults.edge01.flowerLowMultiplierTiers;
+    if (edge01Raw.flowerLowMultiplierTiers !== undefined) {
+      if (!Array.isArray(edge01Raw.flowerLowMultiplierTiers)) {
+        throw new PolicyError(
+          "policy.edge01.flowerLowMultiplierTiers",
+          "必须是二维字符串数组",
+        );
+      }
+      const allowedLowSet = new Set(candidates.flowerLowMultiplier);
+      const seenAcrossTiers = new Set<string>();
+      const parsedTiers: string[][] = [];
+      for (const [tierIndex, rawTier] of edge01Raw.flowerLowMultiplierTiers.entries()) {
+        const tierPath = `policy.edge01.flowerLowMultiplierTiers[${tierIndex}]`;
+        const names = stringArray(rawTier, tierPath, {
+          nonEmptyItems: true,
+          unique: true,
+          emptyOk: false,
+        });
+        for (const [itemIndex, name] of names.entries()) {
+          if (seenAcrossTiers.has(name)) {
+            throw new PolicyError(
+              `${tierPath}[${itemIndex}]`,
+              `低倍率节点在多个分层中重复：${name}`,
+            );
+          }
+          if (!allowedLowSet.has(name)) {
+            throw new PolicyError(
+              `${tierPath}[${itemIndex}]`,
+              `节点不在 candidates.flowerLowMultiplier 白名单中（严禁混入普通 Flower 节点）：${name}`,
+            );
+          }
+          seenAcrossTiers.add(name);
+        }
+        parsedTiers.push(names);
+      }
+      flowerLowMultiplierTiers = parsedTiers;
+    }
     edge01 = {
       immFallbackCount:
         edge01Raw.immFallbackCount === undefined
@@ -864,6 +927,7 @@ export function parsePolicy(input: unknown): Policy {
                   min: 0,
                 },
               ),
+      flowerLowMultiplierTiers,
     };
   }
 
@@ -952,6 +1016,8 @@ export function parsePolicy(input: unknown): Policy {
         "leadNodes",
         "leadEgressDomains",
         "maxTiers",
+        "maxRegularPerCountry",
+        "maxImmPerCountry",
         "rejectHosting",
         "maxAbuserScore",
       ],
@@ -968,6 +1034,24 @@ export function parsePolicy(input: unknown): Policy {
         { min: 0 },
       );
     }
+    const maxRegularPerCountry =
+      edge03Raw.maxRegularPerCountry === undefined ||
+      edge03Raw.maxRegularPerCountry === null
+        ? null
+        : numberValue(
+            edge03Raw.maxRegularPerCountry,
+            "policy.edge03.maxRegularPerCountry",
+            { integer: true, min: 1 },
+          );
+    const maxImmPerCountry =
+      edge03Raw.maxImmPerCountry === undefined ||
+      edge03Raw.maxImmPerCountry === null
+        ? null
+        : numberValue(
+            edge03Raw.maxImmPerCountry,
+            "policy.edge03.maxImmPerCountry",
+            { integer: true, min: 1 },
+          );
     edge03 = {
       excludedRegions:
         edge03Raw.excludedRegions === undefined
@@ -1013,6 +1097,8 @@ export function parsePolicy(input: unknown): Policy {
               min: 2,
               max: 3,
             }),
+      maxRegularPerCountry,
+      maxImmPerCountry,
       rejectHosting:
         edge03Raw.rejectHosting === undefined
           ? defaults.edge03.rejectHosting
@@ -1026,6 +1112,7 @@ export function parsePolicy(input: unknown): Policy {
 
   const policy: Policy = {
     version: 1,
+    immMaxNodesPerRun,
     providers,
     managed,
     naming,
@@ -1126,6 +1213,13 @@ function validateNaming(policy: Policy): void {
     e2.flowerBackup,
     e2.immFallback,
     e3.auto,
+    ...policy.edge01.flowerLowMultiplierTiers.map((_, index) =>
+      index === 0
+        ? `${e1.flowerLowMultiplier} · 优选`
+        : index === 1
+          ? `${e1.flowerLowMultiplier} · 备选`
+          : `${e1.flowerLowMultiplier} · 梯队 ${index + 1}`,
+    ),
   ];
   const seen = new Set<string>();
   for (const name of fixedNames) {

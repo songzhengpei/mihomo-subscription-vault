@@ -15,6 +15,7 @@ export const YOUTUBE_HEADERS = Object.freeze({
   Cookie: "SOCS=CAI",
   "Accept-Language": "en-US,en;q=0.9",
   Accept: "text/html,application/xhtml+xml",
+  "Accept-Encoding": "gzip",
   "User-Agent": DESKTOP_BROWSER_USER_AGENT,
 });
 
@@ -24,7 +25,7 @@ export interface YoutubeProbeOptions {
   signal?: AbortSignal;
   httpClient?: ProbeHttpClient;
   proxyUrl?: string;
-  /** Test-only override; production uses the hard 256 KiB cutoff. */
+  /** Test-only override; production uses the hard 2 MiB decoded cutoff. */
   maxBytes?: number;
 }
 
@@ -52,10 +53,6 @@ const UNAVAILABLE_PATTERNS: Array<{ pattern: RegExp; code: string }> = [
     code: "premium-unavailable-in-country-or-region",
   },
   {
-    pattern: /not\s+available\s+in\s+(?:your|this)\s+(?:country|region)/i,
-    code: "not-available-in-country-or-region",
-  },
-  {
     pattern: /this\s+offer\s+is\s+not\s+available/i,
     code: "offer-not-available",
   },
@@ -65,7 +62,28 @@ const PURCHASE_PATTERNS: Array<{ pattern: RegExp; code: string }> = [
   { pattern: /start\s+your\s+free\s+trial/i, code: "free-trial-cta" },
   { pattern: /try\s+it\s+free/i, code: "try-it-free-cta" },
   { pattern: /watch\s+ad[- ]?free/i, code: "watch-ad-free-cta" },
-  { pattern: /["']?offerParams["']?\s*:/i, code: "offer-params" },
+  { pattern: /\\?["']?offerParams\\?["']?\s*:/i, code: "offer-params" },
+  {
+    pattern: /\\?"premiumPurchaseButtonRenderer\\?"\s*:/,
+    code: "premium-purchase-button-renderer",
+  },
+  {
+    pattern:
+      /\\?"lpOffer(?:Card|CardSection|CardOption|TableSection)ViewModel\\?"\s*:/,
+    code: "lp-offer-view-model",
+  },
+  {
+    pattern: /\\?"offer(?:Cards|Options|GroupRenderer)\\?"\s*:/,
+    code: "offer-cards-or-options",
+  },
+  {
+    pattern: /\\?"purchaseButton(?:Override)?\\?"\s*:/,
+    code: "purchase-button",
+  },
+  {
+    pattern: /\\?"unlimitedOfferModuleRenderer\\?"\s*:/,
+    code: "unlimited-offer-module",
+  },
 ];
 
 function decodeBasicEntities(value: string): string {
@@ -128,8 +146,9 @@ function foundDecisiveFields(body: Buffer): boolean {
 
 /**
  * One GET (no account cookies, only the synthetic consent cookie) with
- * streaming parse. The socket is cut as soon as both fields are observed or
- * after 256 KiB, whichever comes first. TTFB is first body byte latency.
+ * streaming parse (gzip-decoded when compressed). The socket is cut as soon as
+ * both fields are observed or after 2 MiB decoded, whichever comes first.
+ * TTFB is first wire body byte latency.
  */
 export async function probeYoutube(
   options: YoutubeProbeOptions = {},

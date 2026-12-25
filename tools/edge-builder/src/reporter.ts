@@ -1,6 +1,7 @@
 import { parseNodeId, type NormalizedNode } from "./inputs";
 import {
   PROBE_IDS,
+  edge01LowTierGroupName,
   matchesFlowerExcludePattern,
   type HysteresisReason,
   type ObservationState,
@@ -299,11 +300,32 @@ function buildSelectionIndex(plan: Plan): SelectionIndex {
     }
   };
 
-  add(
-    edge01,
-    plan.selections.edge01.flowerLowMultiplier,
-    plan.edges.edge01.groupNames.flowerLowMultiplier,
-  );
+  if (
+    plan.selections.edge01.flowerLowMultiplierTiers &&
+    plan.edges.edge01.flowerLowMultiplierTiers
+  ) {
+    for (const [
+      index,
+      ids,
+    ] of plan.selections.edge01.flowerLowMultiplierTiers.entries()) {
+      const tierMeta = plan.edges.edge01.flowerLowMultiplierTiers.find(
+        (entry) => entry.tier === index + 1,
+      );
+      if (ids.length === 0) continue;
+      add(
+        edge01,
+        ids,
+        tierMeta?.name ??
+          `${plan.edges.edge01.groupNames.flowerLowMultiplier} · T${index + 1}`,
+      );
+    }
+  } else {
+    add(
+      edge01,
+      plan.selections.edge01.flowerLowMultiplier,
+      plan.edges.edge01.groupNames.flowerLowMultiplier,
+    );
+  }
   add(
     edge01,
     plan.selections.edge01.immFallback,
@@ -533,6 +555,20 @@ function edge03EliminationReasons(context: ReasonContext): string[] {
       `E03：国家 ${country} 未进入 Flower-only 排名前 ${policy.edge03.maxTiers} 的国家梯队`,
     ];
   }
+  if (
+    node.provider === "flower" &&
+    !policy.candidates.flowerLowMultiplier.includes(node.displayName) &&
+    policy.edge03.maxRegularPerCountry !== null
+  ) {
+    return [
+      `E03：高纯净但超过单国上限（maxRegularPerCountry=${policy.edge03.maxRegularPerCountry}）未入选`,
+    ];
+  }
+  if (node.provider === "imm" && policy.edge03.maxImmPerCountry !== null) {
+    return [
+      `E03：高纯净但超过单国 IMM 上限（maxImmPerCountry=${policy.edge03.maxImmPerCountry}）未入选`,
+    ];
+  }
   return ["E03：高纯净但未进入本轮选择"];
 }
 
@@ -722,9 +758,25 @@ export function renderReport(options: RenderReportOptions): string {
   push(
     `- ${inlineCode(e1.groupNames.auto)}（${groupInfo(plan, e1.groupNames.auto)}）：fallback 子项 ${e1AutoChildren.map((name) => inlineCode(name)).join(" → ") || "（无）"}；不包含 Flower 普通节点，不铺开全量节点。`,
   );
-  push(
-    `- ${inlineCode(e1.groupNames.flowerLowMultiplier)}（${groupInfo(plan, e1.groupNames.flowerLowMultiplier)}）：${e1.counts.flowerLowMultiplier} 个 → ${nodeList(plan, sel1.flowerLowMultiplier, nodeById)}`,
-  );
+  if (
+    sel1.flowerLowMultiplierTiers &&
+    e1.flowerLowMultiplierTiers &&
+    e1.flowerLowMultiplierTiers.length > 0
+  ) {
+    for (const [index, ids] of sel1.flowerLowMultiplierTiers.entries()) {
+      if (ids.length === 0) continue;
+      const tierName =
+        e1.flowerLowMultiplierTiers.find((entry) => entry.tier === index + 1)
+          ?.name ?? edge01LowTierGroupName(policy, index);
+      push(
+        `- ${inlineCode(tierName)}（${groupInfo(plan, tierName)}）：${ids.length} 个 → ${nodeList(plan, ids, nodeById)}`,
+      );
+    }
+  } else {
+    push(
+      `- ${inlineCode(e1.groupNames.flowerLowMultiplier)}（${groupInfo(plan, e1.groupNames.flowerLowMultiplier)}）：${e1.counts.flowerLowMultiplier} 个 → ${nodeList(plan, sel1.flowerLowMultiplier, nodeById)}`,
+    );
+  }
   push(
     `- ${inlineCode(e1.groupNames.immFallback)}（${groupInfo(plan, e1.groupNames.immFallback)}）：${e1.counts.immFallback} 个 → ${nodeList(plan, sel1.immFallback, nodeById)}`,
   );
