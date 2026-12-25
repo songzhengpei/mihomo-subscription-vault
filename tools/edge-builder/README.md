@@ -159,22 +159,22 @@ node node_modules/vitest/vitest.mjs run --config tools/edge-builder/vitest.confi
 ```text
 edge-builder run [--from-cache | --probe] [--require-gid <gid>]
 edge-builder publish [--run <run-id>]
-edge-builder inspect
+edge-builder inspect [--local]
 ```
 
 - `run --from-cache`：完全离线，从本地 `private/` 的 policy/main.source/providers 文件加载，只消费未过期 probe cache（`read-only + requireAllCached`），不读 Vault、不启动 Mihomo；缺观测直接 `CACHE_MISS`，不会悄无声息地开始真实探测。
-- `run`（默认）：从 Vault 只读加载快照与 baseline，仍只消费 cache（缺失 `CACHE_MISS`），属于安全预览且不发布。
+- `run`（默认）：从 Vault 只读加载快照，仍只消费 cache（缺失 `CACHE_MISS`），属于安全预览且不发布。提供 `VAULT_ADMIN_TOKEN` 时通过只读 `GET /api/providers` 锁定 `baselineMainVersion` 并校验读取期防漂移（`previewOnly: false`，审阅后可直接 `publish`）；未提供 `VAULT_ADMIN_TOKEN` 时允许仅凭 `VAULT_DOWNLOAD_TOKEN` 完成只读预览（`baselineMainVersion: null`、`previewOnly: true`，报告与摘要明确标示且不可直接 CAS 发布）。
 - `run --probe`：Vault 只读加载后允许 runner 用隔离 Mihomo 对缓存缺失项作本机回环探测并回写 cache；这是 Round 4 需额外拍板后才可执行的路径，Round 3 未运行。
 - `run` 串起：`run.lock` → 本地权威 main.source + 只读 Vault 快照/元数据（或 `--from-cache` 本地快照）→ runner 缓存/受控探测 → `buildPlan` → `patchMainYaml` → `validateOfflineConfig` → `writeRunArtifacts`。固定 run-id 下有 `plan.json`、`main.generated.yaml`、`report.md`、`validation.json`、`diff.json`；manifest 记录 `validation.ok`、baseline、输入摘要和选中节点指纹/入口基线。校验失败也会留下 `validation.ok:false` 的不可发布 run；blocked 只落 plan/report 且无主配置。
 - 默认本地路径可用 `EDGE_PRIVATE_DIR`、`EDGE_STATE_DIR`、`EDGE_POLICY_PATH`、`EDGE_MAIN_SOURCE_PATH`、`EDGE_FLOWER_SNAPSHOT_PATH`、`EDGE_IMM_SNAPSHOT_PATH` 覆盖；`--require-gid` 先于锁/Vault/网络执行，Windows 读不到 GID 时明确失败而非绕过。
-- `publish [--run]` 只调 `publishRun`，不会读取本地 main.source 重新渲染。`inspect` 只读本地 policy/main.source/provider snapshots、last-verified 和最近 run 的指纹基线（若 last-verified 无 maps）；无网络/无 `mihomo`，输出 JSON 报告，存在 drift warning 返回码 1。
+- `publish [--run]` 只调 `publishRun`，不会读取本地 main.source 重新渲染。`inspect [--local]` 零真实节点探测：当设置了 `VAULT_BASE_URL` 与 `VAULT_DOWNLOAD_TOKEN` 且未传 `--local` 时，直接凭下载链接只读拉取 Vault 的 `/config/main/<token>`（提取托管 IMM 快照 URL）与 `/provider/flower/<token>`（不需要 `VAULT_ADMIN_TOKEN`）；未设置 Vault 环境变量或显式传 `--local` 时回退读取本地 `private/providers/*.yaml`，输出 JSON 报告（含 `snapshotSource`），存在 drift warning 返回码 1。
 - 结果统一向 stdout/stderr 输出 JSON；错误对象 `{command,ok:false,error:{code,message,details?}}`，便于脚本判断，不打印 token/URL。
 
 ## iStoreOS Docker 封装（`deploy/edge-builder/`）
 
-- `Dockerfile`：多阶段 `node:24-alpine`；`build` 阶段仅复制 `tools/edge-builder/src/` 并用固定 `esbuild@0.28.1` + `yaml@2.9.1` 打成一个 ESM；另一阶段用 `TARGETARCH` 选择官方 `MetaCubeX/mihomo` `v1.19.34` 的 amd64-compatible 或 arm64 `.gz`（`MIHOMO_VERSION` 可构建期固定覆盖）。runtime 不包含仓库 `src/`，也不含构建工具；入口 `tini → node /app/edge-builder.mjs`，`/tmp` tmpfs 供离线校验临时目录。
-- `docker-compose.yml`：`user: "${EDGE_UID:-1000}:65534"`（固定 GID 65534）、`network_mode: host`、只读 rootfs、`no-new-privileges`；绑定 `../../private` → `/app/private` 与 `../../state` → `/app/state`。默认命令是 `run --from-cache --require-gid 65534`（安全预览、无真实探测）；Round 4 获拍板后显式覆盖为 `docker compose run --rm edge-builder run --probe --require-gid 65534`。发布用显式 `docker compose run --rm edge-builder publish [--run <id>]`。
-- `.env.example` 只有 `vault.example.invalid` 与占位 token；真实 `.env` 被 gitignore，无默认真实 Vault 地址/凭据。VAULT_ADMIN_TOKEN 仅用于 Vault 当前版本只读元数据和显式发布上传，不进入 Mihomo 子进程环境。
+- `Dockerfile`：多阶段 `node:24-alpine`；`build` 阶段仅复制 `tools/edge-builder/src/` 并用固定 `esbuild@0.28.1` + `yaml@2.9.1` 打成一个 ESM；另一阶段用 `TARGETARCH` 选择官方 `MetaCubeX/mihomo` `v1.19.35` 的 amd64-compatible 或 arm64 `.gz`（`MIHOMO_VERSION` 可构建期固定覆盖）。runtime 不包含仓库 `src/`，也不含构建工具；入口 `tini → node /app/edge-builder.mjs`，`/tmp` tmpfs 供离线校验临时目录。
+- `docker-compose.yml`：`user: "${EDGE_UID:-1000}:65534"`（固定 GID 65534）、`network_mode: host`、只读 rootfs、`no-new-privileges`；绑定 `../../private` → `/app/private`（`read_only: true`）与 `../../state` → `/app/state`。默认命令是 `run --from-cache --require-gid 65534`（安全预览、无真实探测）；Round 4 获拍板后显式覆盖为 `docker compose run --rm edge-builder run --probe --require-gid 65534`。发布用显式 `docker compose run --rm edge-builder publish [--run <id>]`。
+- `.env.example` 只有 `vault.example.invalid` 与占位 token；真实 `.env` 被 gitignore，无默认真实 Vault 地址/凭据。VAULT_ADMIN_TOKEN 仅用于可选的 `run` 基线锁定与显式发布上传，不进入 Mihomo 子进程环境。
 
 ## 必交测试
 
@@ -189,6 +189,6 @@ edge-builder inspect
 
 ## 环境现状与未执行项
 
-- 本机 `PATH` 未找到 `mihomo` 且未设置 `MIHOMO_BIN`；`test/mihomo-behavior.test.ts` 的 4 个真实内核测试在本地运行中仍为 **skipped**，没有伪造通过或联网下载。`npm` 根与工具的 typecheck/vitest、`test/vault-publish.test.ts`、`test/cli-inspect.test.ts` 均不依赖该二进制。
+- `test/mihomo-behavior.test.ts` 的 4 条真实内核回环测试已在本机通过离线 Mihomo Meta `v1.19.35`（经 `MIHOMO_BIN` 指向本机已有二进制，全部连接严格限定在 `127.0.0.1`）实测全绿；未设置 `MIHOMO_BIN` 且 `PATH` 无 `mihomo` 时仍自动 `SKIPPED` 且不联网下载。`npm` 根与工具的其余测试均不依赖该二进制。
 - **未启动 Round 4**：没有在家庭宽带运行 `run --probe`（或 Docker override），没有真实机场订阅/节点探测，也没有执行过真实 Vault `publish`；所有发布验收都是 Worker + `MemoryBucket` + 本地 DoH mock。
 - Docker 文件为交付配置，未在本机实际 `docker build`/`docker compose up`（未联网拉取镜像或 Mihomo）。`deploy/edge-builder/.env.example` 仅占位符，真实 `.env`、`private/`、`state/` 保持忽略。

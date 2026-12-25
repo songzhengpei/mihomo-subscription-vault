@@ -447,6 +447,8 @@ async function createValidatedRun(
     adminToken: ADMIN_TOKEN,
     fetchImpl: harness.vaultFetch,
   });
+  expect(snapshot.baselineMainVersion).toBeTruthy();
+  const baselineMainVersion = snapshot.baselineMainVersion!;
   const flowerNodes = parseProviderSnapshot(
     snapshot.providers.flower.yaml,
     "flower",
@@ -510,7 +512,7 @@ async function createValidatedRun(
   await writeRunArtifacts(stateDir, {
     runId,
     createdAt: "2026-12-25T13:00:00.000Z",
-    baselineMainVersion: snapshot.baselineMainVersion,
+    baselineMainVersion,
     policyVersion: policy.version,
     planStatus: plan.status,
     inputDigests: {
@@ -531,7 +533,7 @@ async function createValidatedRun(
     runId,
     plan,
     mainYaml: patch.yaml,
-    baselineMainVersion: snapshot.baselineMainVersion,
+    baselineMainVersion,
     dependencyDigests,
   };
 }

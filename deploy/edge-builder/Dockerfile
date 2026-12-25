@@ -14,7 +14,7 @@ RUN ./node_modules/.bin/esbuild tools/edge-builder/src/cli.ts \
       --outfile=/build/edge-builder.mjs
 
 FROM ${NODE_IMAGE} AS mihomo
-ARG MIHOMO_VERSION=v1.19.34
+ARG MIHOMO_VERSION=v1.19.35
 ARG TARGETARCH
 LABEL org.opencontainers.image.title="edge-builder-mihomo" \
       org.opencontainers.image.version="${MIHOMO_VERSION}"
@@ -32,7 +32,7 @@ RUN apk add --no-cache ca-certificates wget \
  && /usr/local/bin/mihomo -v
 
 FROM ${NODE_IMAGE} AS runtime
-ARG MIHOMO_VERSION=v1.19.34
+ARG MIHOMO_VERSION=v1.19.35
 
 RUN apk add --no-cache ca-certificates tzdata tini
 WORKDIR /app

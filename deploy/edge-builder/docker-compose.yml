@@ -4,7 +4,7 @@ services:
       context: ../..
       dockerfile: deploy/edge-builder/Dockerfile
       args:
-        MIHOMO_VERSION: "${MIHOMO_VERSION:-v1.19.34}"
+        MIHOMO_VERSION: "${MIHOMO_VERSION:-v1.19.35}"
     image: edge-builder:local
     # iStoreOS direct-egress contract: real UID from EDGE_UID, fixed GID 65534.
     user: "${EDGE_UID:-1000}:65534"

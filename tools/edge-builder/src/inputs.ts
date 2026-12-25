@@ -489,8 +489,8 @@ export interface VaultProviderBlob {
 
 export interface VaultReadOnlySnapshot {
   schemaVersion: 1;
-  baselineMainVersion: string;
-  mainName: string;
+  baselineMainVersion: string | null;
+  mainName: string | null;
   mainConfig: VaultProviderBlob;
   providers: Record<ProviderKey, VaultProviderBlob>;
   immProviderUrl: string;
@@ -506,7 +506,15 @@ export interface VaultImmProviderIdentity {
 export interface VaultReadOnlyOptions extends VaultHttpOptions {
   baseUrl: string;
   downloadToken: string;
-  adminToken: string;
+  /**
+   * Optional for pure read-only preview/inspect. When provided, GET /api/providers
+   * locks baselineMainVersion and verifies version stability across the read.
+   * When omitted/empty (and requireAdminMetadata is not true), only download
+   * endpoints are accessed and baselineMainVersion/mainName are null.
+   */
+  adminToken?: string;
+  /** Fail closed with ADMIN_TOKEN_REQUIRED when admin metadata is mandatory (e.g. publish). */
+  requireAdminMetadata?: boolean;
   policy: VaultImmProviderIdentity;
 }
 
@@ -765,9 +773,11 @@ async function downloadVaultBlob(
 
 /**
  * Reads immutable-ish Vault snapshots via download links only. It never calls
- * the historical /api/providers/main/versions/:id/yaml endpoint. The only
- * admin-authenticated request is GET /api/providers for read-only version/name
- * metadata; the token is never logged or passed to a child process.
+ * the historical /api/providers/main/versions/:id/yaml endpoint. When
+ * adminToken is supplied, GET /api/providers is used for read-only version/name
+ * metadata and read-window drift checks; when omitted, only download endpoints
+ * are called (preview/inspect mode, baselineMainVersion=null). The token is
+ * never logged or passed to a child process.
  */
 export async function loadVaultReadOnlySnapshot(
   options: VaultReadOnlyOptions,
@@ -784,11 +794,17 @@ export async function loadVaultReadOnlySnapshot(
     timeoutMs: options.timeoutMs,
     signal: options.signal,
   };
-  const firstMetadata = await readVaultMetadata(
-    baseOrigin,
-    options.adminToken,
-    requestOptions,
-  );
+  const adminToken = options.adminToken ?? "";
+  const hasAdminToken = adminToken.length > 0;
+  if (!hasAdminToken && options.requireAdminMetadata) {
+    throw new VaultReadOnlyError(
+      "ADMIN_TOKEN_REQUIRED",
+      "读取 baselineMainVersion 的只读元数据需要 VAULT_ADMIN_TOKEN",
+    );
+  }
+  const firstMetadata = hasAdminToken
+    ? await readVaultMetadata(baseOrigin, adminToken, requestOptions)
+    : null;
   const main = await downloadVaultBlob(
     vaultUrl(
       baseOrigin,
@@ -825,28 +841,32 @@ export async function loadVaultReadOnlySnapshot(
       "托管 IMM 快照与其不可变摘要不一致",
     );
   }
-  const finalMetadata = await readVaultMetadata(
-    baseOrigin,
-    options.adminToken,
-    requestOptions,
-  );
-  if (
-    finalMetadata.main.latestVersion.versionId !==
-      firstMetadata.main.latestVersion.versionId ||
-    finalMetadata.flower.latestVersion.versionId !==
-      firstMetadata.flower.latestVersion.versionId ||
-    finalMetadata.imm.latestVersion.versionId !==
-      firstMetadata.imm.latestVersion.versionId
-  ) {
-    throw new VaultReadOnlyError(
-      "VERSION_CHANGED_DURING_READ",
-      "读取 Vault 快照期间版本发生变化，请重新执行",
+  if (firstMetadata) {
+    const finalMetadata = await readVaultMetadata(
+      baseOrigin,
+      adminToken,
+      requestOptions,
     );
+    if (
+      finalMetadata.main.latestVersion.versionId !==
+        firstMetadata.main.latestVersion.versionId ||
+      finalMetadata.flower.latestVersion.versionId !==
+        firstMetadata.flower.latestVersion.versionId ||
+      finalMetadata.imm.latestVersion.versionId !==
+        firstMetadata.imm.latestVersion.versionId
+    ) {
+      throw new VaultReadOnlyError(
+        "VERSION_CHANGED_DURING_READ",
+        "读取 Vault 快照期间版本发生变化，请重新执行",
+      );
+    }
   }
   return {
     schemaVersion: 1,
-    baselineMainVersion: firstMetadata.main.latestVersion.versionId,
-    mainName: firstMetadata.main.name,
+    baselineMainVersion: firstMetadata
+      ? firstMetadata.main.latestVersion.versionId
+      : null,
+    mainName: firstMetadata ? firstMetadata.main.name : null,
     mainConfig: main,
     providers: { flower, imm },
     immProviderUrl: references.immProviderUrl,

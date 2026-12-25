@@ -32,6 +32,8 @@ export interface RenderReportOptions {
   diff?: ManagedGroupDiff;
   /** Patch warnings, already limited to group-name level output. */
   extraWarnings?: readonly string[];
+  /** True when run executed without VAULT_ADMIN_TOKEN (baselineMainVersion=null). */
+  previewOnly?: boolean;
 }
 
 const STATUS_TEXT: Record<PlanStatus, string> = {
@@ -625,6 +627,7 @@ export function renderReport(options: RenderReportOptions): string {
     observations,
     diff,
     extraWarnings = [],
+    previewOnly = false,
   } = options;
   const out: string[] = [];
   const push = (...lines: string[]): void => {
@@ -635,6 +638,11 @@ export function renderReport(options: RenderReportOptions): string {
 
   push("# Edge Builder 报告", "");
   push(`- 状态：**${STATUS_TEXT[plan.status]}**`);
+  if (previewOnly) {
+    push(
+      "- 模式：**仅只读预览（`previewOnly: true`）** — 未提供 `VAULT_ADMIN_TOKEN`，未锁定 `baselineMainVersion`，本次产物不可直接 CAS 发布。",
+    );
+  }
   push(
     `- plan schema：${plan.schemaVersion}；policy version：${plan.policyVersion}`,
   );

@@ -508,6 +508,7 @@ async function reconcileTimedOutUpload(
       baseUrl: options.baseUrl,
       downloadToken: options.downloadToken,
       adminToken: options.adminToken,
+      requireAdminMetadata: true,
       policy: {
         providers: { imm: { name: immProviderName } },
       },
@@ -515,12 +516,13 @@ async function reconcileTimedOutUpload(
   } catch {
     current = null;
   }
+  const currentVersion = current?.baselineMainVersion ?? null;
   throw new PublishError(
     "UPLOAD_OUTCOME_UNKNOWN",
-    `Vault 上传请求超时/中断；已先查询线上状态，未进行盲目重传。${current ? `当前线上 main 版本：${current.baselineMainVersion}。` : "当前线上状态查询失败，请人工核对后再决定是否发布。"}`,
+    `Vault 上传请求超时/中断；已先查询线上状态，未进行盲目重传。${currentVersion ? `当前线上 main 版本：${currentVersion}。` : "当前线上状态查询失败，请人工核对后再决定是否发布。"}`,
     {
       causeCode: error instanceof VaultRequestError ? error.code : "UNKNOWN",
-      ...(current ? { currentMainVersion: current.baselineMainVersion } : {}),
+      ...(currentVersion ? { currentMainVersion: currentVersion } : {}),
       retried: false,
       lastVerifiedWritten: false,
     },
@@ -560,9 +562,13 @@ export async function publishRun(
     baseUrl: options.baseUrl,
     downloadToken: options.downloadToken,
     adminToken: options.adminToken,
+    requireAdminMetadata: true,
     policy: metadataPolicy,
   });
   assertDependenciesUnchanged(current, expectedDeps);
+  if (!current.mainName) {
+    throw new PublishError("UPLOAD_FAILED", "Vault 元数据缺少 main 展示名");
+  }
 
   let base: URL;
   try {

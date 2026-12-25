@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { existsSync, statSync } from "node:fs";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import http, { type IncomingHttpHeaders } from "node:http";
+import net from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -338,7 +339,9 @@ function headerObject(
 /**
  * A plain HTTP upstream proxy for Mihomo `type: http` nodes. It forwards ONLY
  * to 127.0.0.1; non-loopback targets are rejected before any socket is opened.
- * When `ok` is false it answers 502, which makes the health check fail.
+ * When `ok` is false it aborts the connection (simulating an unreachable proxy
+ * node — Mihomo's default `expected-status: "*"` treats any HTTP status such as
+ * 502 as alive, whereas a broken/reset tunnel fails the health check).
  */
 async function startToggleHttpProxy(
   initialOk: boolean,
@@ -348,8 +351,7 @@ async function startToggleHttpProxy(
   const server = http.createServer((incoming, response) => {
     requests += 1;
     if (!ok) {
-      response.writeHead(502, { "content-type": "text/plain" });
-      response.end("mock upstream deliberately down");
+      incoming.socket.destroy();
       return;
     }
     const raw = incoming.url ?? "/";
@@ -388,6 +390,38 @@ async function startToggleHttpProxy(
       response.end("mock upstream forward failed");
     });
     incoming.pipe(upstream);
+  });
+  // Mihomo `type: http` proxies issue HTTP CONNECT tunnels even for plain http://
+  // health-check URLs. Strictly restrict CONNECT targets to 127.0.0.1.
+  server.on("connect", (incoming, clientSocket, head) => {
+    requests += 1;
+    if (!ok) {
+      clientSocket.destroy();
+      return;
+    }
+    const authority = incoming.url ?? "";
+    const match = /^127\.0\.0\.1:(\d+)$/.exec(authority);
+    const targetPort = match ? Number(match[1]) : NaN;
+    if (
+      !Number.isInteger(targetPort) ||
+      targetPort < 1 ||
+      targetPort > 65535
+    ) {
+      clientSocket.end(
+        "HTTP/1.1 421 Misdirected Request\r\nConnection: close\r\n\r\n",
+      );
+      return;
+    }
+    const upstream = net.connect(targetPort, "127.0.0.1", () => {
+      clientSocket.write(
+        "HTTP/1.1 200 Connection Established\r\nConnection: keep-alive\r\n\r\n",
+      );
+      if (head.length > 0) upstream.write(head);
+      upstream.pipe(clientSocket);
+      clientSocket.pipe(upstream);
+    });
+    upstream.once("error", () => clientSocket.destroy());
+    clientSocket.once("error", () => upstream.destroy());
   });
   const port = await listenLoopback(server);
   return {
@@ -598,10 +632,17 @@ describe.skipIf(MIHOMO_BINARY === null)(
       expect(info.all).toEqual(orderedNames);
       expect(new Set(info.all)).toEqual(new Set(orderedNames));
       expect(info.all).not.toContain("excluded-node");
-      const allProxies = await engine.api<ProxiesResponse>("GET", "/proxies");
-      expect(allProxies.proxies["zeta-node"]).toBeDefined();
-      expect(allProxies.proxies["alpha-node"]).toBeDefined();
-      expect(allProxies.proxies["middle-node"]).toBeDefined();
+      const providers = await engine.api<{
+        providers: Record<string, { proxies?: Array<{ name: string }> }>;
+      }>("GET", "/providers/proxies");
+      const providerNodeNames =
+        providers.providers["LocalPool"]?.proxies?.map((p) => p.name) ?? [];
+      expect(providerNodeNames).toEqual([
+        "zeta-node",
+        "excluded-node",
+        "alpha-node",
+        "middle-node",
+      ]);
     }, 25_000);
 
     it("③ fails over from an all-dead first layer to the second, then switches back on recovery", async () => {

@@ -89,10 +89,12 @@ const HELP = `Edge Builder — Vault 只读规划 / 显式发布 / 离线漂移�
 Usage:
   edge-builder run [--from-cache | --probe] [--require-gid <gid>]
   edge-builder publish [--run <run-id>]
-  edge-builder inspect
+  edge-builder inspect [--local]
 
 run:
   默认从 Vault 只读加载快照，仅消费未过期的 state/probe-cache.json（缺失即失败，不启动内核）。
+  提供 VAULT_ADMIN_TOKEN 时通过只读 GET /api/providers 锁定 baselineMainVersion（审阅后可直接 publish）；
+  未提供 VAULT_ADMIN_TOKEN 时仅凭 VAULT_DOWNLOAD_TOKEN 执行纯只读预览（previewOnly: true，baselineMainVersion: null）。
   --from-cache  完全离线：使用本地 private 输入与观测缓存，不读取 Vault / 不启动内核。
   --probe       通过隔离 Mihomo 对缓存缺失节点进行受控本机回环探测（Round 4 才在家庭宽带执行）。
   --require-gid 要求当前进程 GID 精确等于给定值（iStoreOS 宽带直连默认 65534）。
@@ -101,8 +103,10 @@ publish:
   仅消费已通过三层校验且 artifact SHA-256 完整的 state/runs/<id>；不重新探测或渲染。
 
 inspect:
-  纯离线读取当前原稿、Provider 快照与 state/last-verified.json（或最近 run 的指纹基线），
+  零真实节点探测巡检：已配置 VAULT_BASE_URL + VAULT_DOWNLOAD_TOKEN 且未传 --local 时，
+  仅凭下载链接只读拉取 Vault 快照（不需要 VAULT_ADMIN_TOKEN）；否则回退读取本地 private/providers/*.yaml。
   报告改名、删除、配置指纹变化及 IMM 双入口覆盖退化。
+  --local       强制只读取本地 private/providers/*.yaml，不访问 Vault。
 
 环境变量:
   VAULT_BASE_URL, VAULT_DOWNLOAD_TOKEN, VAULT_ADMIN_TOKEN,
@@ -177,6 +181,7 @@ interface ParsedCli {
   probe?: boolean;
   requireGid?: number;
   runId?: string;
+  local?: boolean;
 }
 
 export function parseCliArgs(argv: readonly string[]): ParsedCli {
@@ -233,10 +238,12 @@ export function parseCliArgs(argv: readonly string[]): ParsedCli {
     return { command: "publish", ...(runId === undefined ? {} : { runId }) };
   }
   if (command === "inspect") {
-    if (rest.length > 0) {
-      throw new CliError("INVALID_ARGS", "inspect 不接受参数");
+    let local = false;
+    for (const arg of rest) {
+      if (arg === "--local") local = true;
+      else throw new CliError("INVALID_ARGS", `inspect 不认识参数 ${arg}`);
     }
-    return { command: "inspect" };
+    return { command: "inspect", ...(local ? { local: true } : {}) };
   }
   throw new CliError("INVALID_ARGS", `未知命令：${String(command)}`);
 }
@@ -402,22 +409,25 @@ async function commandRun(
     let providers: Record<ProviderKey, LoadedProviderInput>;
     let baselineMainVersion: string | null = null;
     let vault: VaultReadOnlySnapshot | null = null;
+    let previewOnly = false;
     if (parsed.fromCache) {
       providers = await loadLocalProviders(paths);
       baselineMainVersion =
         lastVerified?.mainVersion ?? env.EDGE_BASELINE_MAIN_VERSION ?? null;
     } else {
+      const adminToken = env.VAULT_ADMIN_TOKEN ?? "";
       vault = await loadVaultReadOnlySnapshot({
         policy,
         baseUrl: env.VAULT_BASE_URL ?? "",
         downloadToken: env.VAULT_DOWNLOAD_TOKEN ?? "",
-        adminToken: env.VAULT_ADMIN_TOKEN ?? "",
+        ...(adminToken.length > 0 ? { adminToken } : {}),
         fetchImpl: io.fetchImpl,
         timeoutMs: env.EDGE_VAULT_TIMEOUT_MS
           ? Number(env.EDGE_VAULT_TIMEOUT_MS)
           : undefined,
       });
       baselineMainVersion = vault.baselineMainVersion;
+      previewOnly = baselineMainVersion === null;
       providers = {
         flower: vault.providers.flower,
         imm: vault.providers.imm,
@@ -472,6 +482,7 @@ async function commandRun(
         policy,
         nodes,
         observations: runnerResult.observations,
+        previewOnly,
       });
       await writeRunArtifacts(paths.stateDir, {
         runId,
@@ -504,6 +515,7 @@ async function commandRun(
       observations: runnerResult.observations,
       diff: patch.diff,
       extraWarnings: patch.warnings,
+      previewOnly,
     });
     const validator = io.validateOfflineConfig ?? validateOfflineConfig;
     const validation = await validator({
@@ -582,6 +594,7 @@ async function commandRun(
       planStatus: plan.status,
       validationOk: manifest.validation?.ok === true,
       baselineMainVersion,
+      previewOnly,
       cache: {
         phaseA: {
           cached: runnerResult.phaseA.cachedNodeIds.length,
@@ -679,10 +692,37 @@ async function commandPublish(
   return 0;
 }
 
-async function commandInspect(context: RunContext): Promise<number> {
-  const { io, paths } = context;
+async function commandInspect(
+  parsed: ParsedCli,
+  context: RunContext,
+): Promise<number> {
+  const { io, env, paths } = context;
   const { policy, mainSource } = await loadPolicyAndMain(paths);
-  const providers = await loadLocalProviders(paths);
+  const vaultBaseUrl = env.VAULT_BASE_URL?.trim() ?? "";
+  const vaultDownloadToken = env.VAULT_DOWNLOAD_TOKEN?.trim() ?? "";
+  const useVault =
+    parsed.local !== true &&
+    vaultBaseUrl.length > 0 &&
+    vaultDownloadToken.length > 0;
+  let providers: Record<ProviderKey, LoadedProviderInput>;
+  if (useVault) {
+    // Inspect never requires or sends VAULT_ADMIN_TOKEN.
+    const vault = await loadVaultReadOnlySnapshot({
+      policy,
+      baseUrl: vaultBaseUrl,
+      downloadToken: vaultDownloadToken,
+      fetchImpl: io.fetchImpl,
+      timeoutMs: env.EDGE_VAULT_TIMEOUT_MS
+        ? Number(env.EDGE_VAULT_TIMEOUT_MS)
+        : undefined,
+    });
+    providers = {
+      flower: vault.providers.flower,
+      imm: vault.providers.imm,
+    };
+  } else {
+    providers = await loadLocalProviders(paths);
+  }
   const nodes = await loadNodesFromSnapshots(policy, providers);
   const lastVerified: LastVerifiedState | null = await readLastVerified(
     paths.stateDir,
@@ -704,7 +744,11 @@ async function commandInspect(context: RunContext): Promise<number> {
         ? { baselineIngressIds: fallbackMaps.ingressIds }
         : {}),
   });
-  output(io, { command: "inspect", ...report });
+  output(io, {
+    command: "inspect",
+    snapshotSource: useVault ? "vault" : "local",
+    ...report,
+  });
   return report.ok ? 0 : 1;
 }
 
@@ -770,7 +814,7 @@ export async function runCli(
     if (parsed.command === "publish") {
       return await commandPublish(parsed, context);
     }
-    return await commandInspect(context);
+    return await commandInspect(parsed, context);
   } catch (error) {
     writeError(io, {
       command,

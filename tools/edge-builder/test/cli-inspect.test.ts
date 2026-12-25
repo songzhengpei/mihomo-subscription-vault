@@ -15,7 +15,9 @@ import { runCli, type CliIo } from "../src/cli";
 import {
   makeNodeId,
   parseProviderSnapshot,
+  sha256HexText,
   type NormalizedNode,
+  type VaultFetch,
 } from "../src/inputs";
 import type { LastVerifiedState } from "../src/planner";
 import { createDefaultPolicy, type Policy } from "../src/policy";
@@ -561,6 +563,283 @@ describe("cli / inspect pure-offline drift", () => {
     expect(
       report.issues.filter((issue) => issue.code === "NO_SELECTION_REFERENCE"),
     ).toHaveLength(3);
+  });
+
+  it("reads Vault /config/main and /provider/flower without VAULT_ADMIN_TOKEN when Vault env is set, and falls back to local on --local", async () => {
+    const world = await writeInspectWorld(false);
+    // Overwrite local provider files with clean snapshots so we prove Vault
+    // snapshots (containing the drift) are actually what inspect evaluated.
+    const vaultFlower = await readFile(world.flowerPath, "utf8");
+    const vaultImm = await readFile(world.immPath, "utf8");
+    const immDigest = sha256HexText(vaultImm);
+    const vaultBase = "https://vault.example.invalid";
+    const downloadToken = "read-only-token";
+    const vaultMain = `proxy-providers:
+  Flower:
+    type: http
+    url: ${vaultBase}/provider/flower/${downloadToken}
+  ImmTelecom:
+    type: http
+    url: ${vaultBase}/managed-provider/imm/${immDigest}/${downloadToken}
+proxy-groups: []
+rules: [MATCH,DIRECT]
+`;
+    const requests: Array<{ path: string; auth: string | null }> = [];
+    const mockFetch: VaultFetch = (async (input, init) => {
+      const request = new Request(input, init);
+      const path = new URL(request.url).pathname;
+      requests.push({ path, auth: request.headers.get("authorization") });
+      if (path === `/config/main/${downloadToken}`) {
+        return new Response(vaultMain, { status: 200 });
+      }
+      if (path === `/provider/flower/${downloadToken}`) {
+        return new Response(vaultFlower, { status: 200 });
+      }
+      if (path === `/managed-provider/imm/${immDigest}/${downloadToken}`) {
+        return new Response(vaultImm, { status: 200 });
+      }
+      return new Response("unexpected", { status: 404 });
+    }) as VaultFetch;
+
+    // Make local files invalid YAML to prove Vault mode does not read them.
+    await writeFile(world.flowerPath, "not: [valid", "utf8");
+    const { io, stdout, stderr } = captureIo(world, {
+      env: {
+        VAULT_BASE_URL: vaultBase,
+        VAULT_DOWNLOAD_TOKEN: downloadToken,
+      },
+      fetchImpl: mockFetch,
+    });
+    const code = await runCli(["inspect"], io);
+    expect(code, stderr()).toBe(1);
+    const report = JSON.parse(stdout()) as {
+      command: string;
+      snapshotSource: string;
+      ok: boolean;
+      issues: Array<{ code: string; nodeId?: string }>;
+    };
+    expect(report.command).toBe("inspect");
+    expect(report.snapshotSource).toBe("vault");
+    expect(report.ok).toBe(false);
+    expect(report.issues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: "NODE_RENAMED",
+          nodeId: "flower::F-rename-old",
+        }),
+        expect.objectContaining({
+          code: "NODE_DELETED",
+          nodeId: "flower::F-delete",
+        }),
+        expect.objectContaining({
+          code: "NODE_FINGERPRINT_CHANGED",
+          nodeId: "flower::F-fp",
+        }),
+      ]),
+    );
+    expect(requests.map((entry) => entry.path)).toEqual([
+      `/config/main/${downloadToken}`,
+      `/provider/flower/${downloadToken}`,
+      `/managed-provider/imm/${immDigest}/${downloadToken}`,
+    ]);
+    expect(requests.every((entry) => entry.auth === null)).toBe(true);
+
+    // Restore valid local snapshot and verify --local bypasses Vault even when
+    // VAULT_BASE_URL and VAULT_DOWNLOAD_TOKEN are set.
+    await writeFile(world.flowerPath, vaultFlower, "utf8");
+    const fetchSpy = vi.fn(() => {
+      throw new Error("inspect --local must not call Vault");
+    });
+    const localCapture = captureIo(world, {
+      env: {
+        VAULT_BASE_URL: vaultBase,
+        VAULT_DOWNLOAD_TOKEN: downloadToken,
+      },
+      fetchImpl: fetchSpy as unknown as CliIo["fetchImpl"],
+    });
+    const localCode = await runCli(["inspect", "--local"], localCapture.io);
+    expect(localCode).toBe(1);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(JSON.parse(localCapture.stdout())).toMatchObject({
+      command: "inspect",
+      snapshotSource: "local",
+      ok: false,
+    });
+  });
+});
+
+describe("cli / run Vault read-only preview without VAULT_ADMIN_TOKEN", () => {
+  function mockVaultServer(
+    flowerYaml: string,
+    immYaml: string,
+    options: { baselineVersion: string; downloadToken: string; baseUrl: string },
+  ) {
+    const immDigest = sha256HexText(immYaml);
+    const mainYaml = `proxy-providers:
+  Flower:
+    type: http
+    url: ${options.baseUrl}/provider/flower/${options.downloadToken}
+  ImmTelecom:
+    type: http
+    url: ${options.baseUrl}/managed-provider/imm/${immDigest}/${options.downloadToken}
+proxy-groups: []
+rules: [MATCH,DIRECT]
+`;
+    const requests: Array<{ path: string; auth: string | null }> = [];
+    const fetchImpl: VaultFetch = (async (input, init) => {
+      const request = new Request(input, init);
+      const path = new URL(request.url).pathname;
+      requests.push({ path, auth: request.headers.get("authorization") });
+      if (path === "/api/providers") {
+        if (!request.headers.get("authorization")) {
+          return new Response("unauthorized", { status: 401 });
+        }
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: [
+              {
+                slug: "main",
+                name: "Main",
+                latestVersion: { versionId: options.baselineVersion },
+              },
+              {
+                slug: "flower",
+                name: "Flower",
+                latestVersion: { versionId: "f-v1" },
+              },
+              {
+                slug: "imm",
+                name: "ImmTelecom",
+                latestVersion: { versionId: "i-v1" },
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (path === `/config/main/${options.downloadToken}`) {
+        return new Response(mainYaml, { status: 200 });
+      }
+      if (path === `/provider/flower/${options.downloadToken}`) {
+        return new Response(flowerYaml, { status: 200 });
+      }
+      if (
+        path === `/managed-provider/imm/${immDigest}/${options.downloadToken}`
+      ) {
+        return new Response(immYaml, { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    }) as VaultFetch;
+    return { fetchImpl, requests };
+  }
+
+  it("allows download-token-only Vault preview with baselineMainVersion=null and previewOnly=true, and blocks publish", async () => {
+    const world = await makeWorld();
+    await populateOneFlowerCache(world);
+    const flowerYaml = await readFile(world.flowerPath, "utf8");
+    const immYaml = await readFile(world.immPath, "utf8");
+    const baseUrl = "https://vault.example.invalid";
+    const downloadToken = "preview-download-token";
+    const mock = mockVaultServer(flowerYaml, immYaml, {
+      baselineVersion: "main-v-locked",
+      downloadToken,
+      baseUrl,
+    });
+
+    const { io, stdout, stderr } = captureIo(world, {
+      env: {
+        VAULT_BASE_URL: baseUrl,
+        VAULT_DOWNLOAD_TOKEN: downloadToken,
+      },
+      fetchImpl: mock.fetchImpl,
+    });
+    const code = await runCli(["run"], io);
+    expect(code, stderr()).toBe(0);
+    const summary = JSON.parse(stdout()) as Record<string, unknown>;
+    expect(summary).toMatchObject({
+      command: "run",
+      ok: true,
+      validationOk: true,
+      baselineMainVersion: null,
+      previewOnly: true,
+    });
+    expect(mock.requests.some((req) => req.path === "/api/providers")).toBe(
+      false,
+    );
+    expect(mock.requests.every((req) => req.auth === null)).toBe(true);
+
+    const runId = String(summary.runId);
+    const manifest = await readRunManifest(world.stateDir, runId);
+    expect(manifest.baselineMainVersion).toBeNull();
+    const report = await readRunArtifactText(
+      world.stateDir,
+      runId,
+      "report.md",
+    );
+    expect(report).toContain("previewOnly: true");
+
+    // Attempting to publish a previewOnly run must fail closed with
+    // MISSING_BASELINE_VERSION before contacting Vault.
+    mock.requests.length = 0;
+    const pubCapture = captureIo(world, {
+      env: {
+        VAULT_BASE_URL: baseUrl,
+        VAULT_DOWNLOAD_TOKEN: downloadToken,
+        VAULT_ADMIN_TOKEN: "admin-token",
+      },
+      fetchImpl: mock.fetchImpl,
+    });
+    const pubCode = await runCli(["publish", "--run", runId], pubCapture.io);
+    expect(pubCode).toBe(1);
+    expect(JSON.parse(pubCapture.stderr())).toMatchObject({
+      command: "publish",
+      ok: false,
+      error: { code: "MISSING_BASELINE_VERSION" },
+    });
+    expect(mock.requests).toEqual([]);
+  });
+
+  it("locks baselineMainVersion and sets previewOnly=false when VAULT_ADMIN_TOKEN is provided", async () => {
+    const world = await makeWorld();
+    await populateOneFlowerCache(world);
+    const flowerYaml = await readFile(world.flowerPath, "utf8");
+    const immYaml = await readFile(world.immPath, "utf8");
+    const baseUrl = "https://vault.example.invalid";
+    const downloadToken = "preview-download-token";
+    const mock = mockVaultServer(flowerYaml, immYaml, {
+      baselineVersion: "main-v-locked",
+      downloadToken,
+      baseUrl,
+    });
+
+    const { io, stdout, stderr } = captureIo(world, {
+      env: {
+        VAULT_BASE_URL: baseUrl,
+        VAULT_DOWNLOAD_TOKEN: downloadToken,
+        VAULT_ADMIN_TOKEN: "admin-token",
+      },
+      fetchImpl: mock.fetchImpl,
+    });
+    const code = await runCli(["run"], io);
+    expect(code, stderr()).toBe(0);
+    const summary = JSON.parse(stdout()) as Record<string, unknown>;
+    expect(summary).toMatchObject({
+      command: "run",
+      ok: true,
+      validationOk: true,
+      baselineMainVersion: "main-v-locked",
+      previewOnly: false,
+    });
+    expect(
+      mock.requests.filter((req) => req.path === "/api/providers"),
+    ).toHaveLength(2);
+    const report = await readRunArtifactText(
+      world.stateDir,
+      String(summary.runId),
+      "report.md",
+    );
+    expect(report).not.toContain("previewOnly: true");
   });
 });
 
