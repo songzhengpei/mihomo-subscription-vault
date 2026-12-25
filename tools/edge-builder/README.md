@@ -45,9 +45,11 @@ node node_modules/vitest/vitest.mjs run --config tools/edge-builder/vitest.confi
 | `src/cli.ts`                             | 极简 `run` / `publish` / `inspect` 三命令                                         |
 | `test/support/mock-mihomo.mjs`           | Mock E2E 用的离线伪引擎，只监听 `127.0.0.1` 并记录配置/环境摘要                   |
 | `test/support/mock-mihomo-test.mjs`      | Validator 用的离线 `-t` 伪内核，只检查临时副本                                    |
-| `deploy/edge-builder/Dockerfile`         | Node 24 Alpine 多阶段 bundle + 固定版本官方 Mihomo（amd64/arm64）                 |
-| `deploy/edge-builder/docker-compose.yml` | `user: "${EDGE_UID:-1000}:65534"`、host 网络、`--require-gid 65534`               |
-| `deploy/edge-builder/.env.example`       | Vault / UID / Mihomo 版本占位符示例                                               |
+| `deploy/edge-builder/Dockerfile`               | Node 24 Alpine 多阶段 bundle + 固定版本官方 Mihomo（amd64/arm64）                 |
+| `deploy/edge-builder/docker-compose.yml`       | `user: "${EDGE_UID:-1000}:65534"`、host 网络、`--require-gid 65534`               |
+| `deploy/edge-builder/.env.example`             | Vault / UID / Mihomo 版本占位符示例                                               |
+| `deploy/edge-builder/render-istoreos-direct.sh` | 只读校验 fw4 65534 放行并注入真实 WAN IPv4 DNS 生成 `docker-compose.override.yml` |
+| `deploy/edge-builder/check-direct.sh`          | 一次性只读容器预检：GID 65534、Mihomo 版本、无 Fake-IP DNS、nft 计数器递增        |
 
 ## Round 1 源码 Review 收口
 
@@ -175,6 +177,16 @@ edge-builder inspect [--local]
 - `Dockerfile`：多阶段 `node:24-alpine`；`build` 阶段仅复制 `tools/edge-builder/src/` 并用固定 `esbuild@0.28.1` + `yaml@2.9.1` 打成一个 ESM；另一阶段用 `TARGETARCH` 选择官方 `MetaCubeX/mihomo` `v1.19.35` 的 amd64-compatible 或 arm64 `.gz`（`MIHOMO_VERSION` 可构建期固定覆盖）。runtime 不包含仓库 `src/`，也不含构建工具；入口 `tini → node /app/edge-builder.mjs`，`/tmp` tmpfs 供离线校验临时目录。
 - `docker-compose.yml`：`user: "${EDGE_UID:-1000}:65534"`（固定 GID 65534）、`network_mode: host`、只读 rootfs、`no-new-privileges`；绑定 `../../private` → `/app/private`（`read_only: true`）与 `../../state` → `/app/state`。默认命令是 `run --from-cache --require-gid 65534`（安全预览、无真实探测）；Round 4 获拍板后显式覆盖为 `docker compose run --rm edge-builder run --probe --require-gid 65534`。发布用显式 `docker compose run --rm edge-builder publish [--run <id>]`。
 - `.env.example` 只有 `vault.example.invalid` 与占位 token；真实 `.env` 被 gitignore，无默认真实 Vault 地址/凭据。VAULT_ADMIN_TOKEN 仅用于可选的 `run` 基线锁定与显式发布上传，不进入 Mihomo 子进程环境。
+- `render-istoreos-direct.sh`（POSIX sh）：在 iStoreOS 上 `network_mode: host` 容器默认继承 `127.0.0.1`（OpenClash Fake-IP DNS），但 GID 65534 绕过 OpenClash 转发，因此必须显式注入真实 WAN IPv4 DNS。运行前先只读校验 `inet fw4` 的 `openclash_output` 与 `openclash_mangle_output` 均存在 `meta skgid 65534 ... return`，再从 `/tmp/resolv.conf.d/resolv.conf.auto` 提取最多 3 个非回环、非 Fake-IP（`198.18/19`）IPv4 DNS，输出或写入（`--write` / `-o <path>`）`docker-compose.override.yml`（注入 `user: "${EDGE_UID:-1000}:65534"`、`dns: [...]` 与清空代理环境变量），**不修改宿主机 fw4/DNS**。
+- `check-direct.sh`（POSIX sh）：在部署目录执行一次性只读容器预检（`docker compose run --rm --no-deps --entrypoint sh edge-builder ...`），绝不触发任何机场或节点探测，也不打印公网 IP；核验 ① 容器内 `id -g` 等于 `65534`；② `/usr/local/bin/mihomo -v` 包含 `v1.19.35`；③ `/etc/resolv.conf` 不含 `127.x`、`::1` 或 `198.18/19`；④ 解析公共域名（默认 `cp.cloudflare.com`）所得 IPv4 非 Fake-IP 且访问公共 204 端点后 `nft` 的 `skgid 65534` 计数器递增。
+
+```sh
+# 在 iStoreOS 部署目录（deploy/edge-builder/）生成防 Fake-IP 的 Compose override
+sh ./render-istoreos-direct.sh --write
+
+# 一次性只读直连预检（不触碰机场/订阅，不打印公网 IP）
+sh ./check-direct.sh
+```
 
 ## 必交测试
 
