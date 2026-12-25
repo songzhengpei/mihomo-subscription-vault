@@ -159,14 +159,17 @@ node node_modules/vitest/vitest.mjs run --config tools/edge-builder/vitest.confi
 `runCli(argv, io?)` 是纯入口（可测试注入 fetch/clock/gid），Docker 中由 esbuild 打包为单个 `edge-builder.mjs`。正式命令：
 
 ```text
-edge-builder run [--from-cache | --probe] [--require-gid <gid>]
+edge-builder run [--from-cache | --probe | --reuse-verified] [--require-gid <gid>]
 edge-builder publish [--run <run-id>]
 edge-builder inspect [--local]
+edge-builder serve [--host <host>] [--port <port>] [--require-gid <gid>]
 ```
 
 - `run --from-cache`：完全离线，从本地 `private/` 的 policy/main.source/providers 文件加载，只消费未过期 probe cache（`read-only + requireAllCached`），不读 Vault、不启动 Mihomo；缺观测直接 `CACHE_MISS`，不会悄无声息地开始真实探测。
 - `run`（默认）：从 Vault 只读加载快照，仍只消费 cache（缺失 `CACHE_MISS`），属于安全预览且不发布。提供 `VAULT_ADMIN_TOKEN` 时通过只读 `GET /api/providers` 锁定 `baselineMainVersion` 并校验读取期防漂移（`previewOnly: false`，审阅后可直接 `publish`）；未提供 `VAULT_ADMIN_TOKEN` 时允许仅凭 `VAULT_DOWNLOAD_TOKEN` 完成只读预览（`baselineMainVersion: null`、`previewOnly: true`，报告与摘要明确标示且不可直接 CAS 发布）。
-- `run --probe`：Vault 只读加载后允许 runner 用隔离 Mihomo 对缓存缺失项作本机回环探测并回写 cache；这是 Round 4 需额外拍板后才可执行的路径，Round 3 未运行。
+- `run --probe`：Vault 只读加载后允许 runner 用隔离 Mihomo 对缓存缺失项作本机回环探测并回写 cache。
+- `run --reuse-verified`：快速模式，跳过探针重测，直接沿用 `state/last-verified.json` 的上次可信节点选择（自动剔除当前快照中已消失的节点），重新应用最新宝塔底板并执行完整三层校验，供审阅后发布。
+- `serve`：启动仅限内网 / Tailscale 访问的移动版 Web 控制台（`src/console-server.ts`、`src/console-ui.ts`、`src/diagnosis.ts`），默认必须设置 6 位以上的 `EDGE_CONSOLE_PASSCODE`；支持后台异步执行检测/重套底板/漂移巡检、一屏审阅节点增删清单、二次确认绑定 `runId` 发布，以及网络波动 / 配置变动 / 程序或改版三类失败归因与脱敏诊断包一键复制。
 - `run` 串起：`run.lock` → 本地权威 main.source + 只读 Vault 快照/元数据（或 `--from-cache` 本地快照）→ runner 缓存/受控探测 → `buildPlan` → `patchMainYaml` → `validateOfflineConfig` → `writeRunArtifacts`。固定 run-id 下有 `plan.json`、`main.generated.yaml`、`report.md`、`validation.json`、`diff.json`；manifest 记录 `validation.ok`、baseline、输入摘要和选中节点指纹/入口基线。校验失败也会留下 `validation.ok:false` 的不可发布 run；blocked 只落 plan/report 且无主配置。
 - 默认本地路径可用 `EDGE_PRIVATE_DIR`、`EDGE_STATE_DIR`、`EDGE_POLICY_PATH`、`EDGE_MAIN_SOURCE_PATH`、`EDGE_FLOWER_SNAPSHOT_PATH`、`EDGE_IMM_SNAPSHOT_PATH` 覆盖；可选 `EDGE_MAIN_SOURCE_URL` 配置后，`run` 与 `inspect` 会直接从该 URL 拉取原始 YAML 权威底稿（校验合法 YAML 与体积上限，失败直接 Fail-Closed 不回退本地文件，且错误信息/日志/报告/manifest 严禁回显 URL）；`--require-gid` 先于锁/Vault/网络执行，Windows 读不到 GID 时明确失败而非绕过。
 - `publish [--run]` 只调 `publishRun`，不会读取本地 main.source 重新渲染。`inspect [--local]` 零真实节点探测：当设置了 `VAULT_BASE_URL` 与 `VAULT_DOWNLOAD_TOKEN` 且未传 `--local` 时，直接凭下载链接只读拉取 Vault 的 `/config/main/<token>`（提取托管 IMM 快照 URL）与 `/provider/flower/<token>`（不需要 `VAULT_ADMIN_TOKEN`）；未设置 Vault 环境变量或显式传 `--local` 时回退读取本地 `private/providers/*.yaml`，输出 JSON 报告（含 `snapshotSource`），存在 drift warning 返回码 1。
@@ -175,17 +178,22 @@ edge-builder inspect [--local]
 ## iStoreOS Docker 封装（`deploy/edge-builder/`）
 
 - `Dockerfile`：多阶段 `node:24-alpine`；`build` 阶段仅复制 `tools/edge-builder/src/` 并用固定 `esbuild@0.28.1` + `yaml@2.9.1` 打成一个 ESM；另一阶段用 `TARGETARCH` 选择官方 `MetaCubeX/mihomo` `v1.19.35` 的 amd64-compatible 或 arm64 `.gz`（`MIHOMO_VERSION` 可构建期固定覆盖）。runtime 不包含仓库 `src/`，也不含构建工具；入口 `tini → node /app/edge-builder.mjs`，`/tmp` tmpfs 供离线校验临时目录。
-- `docker-compose.yml`：`user: "${EDGE_UID:-1000}:65534"`（固定 GID 65534）、`network_mode: host`、只读 rootfs、`no-new-privileges`；绑定 `../../private` → `/app/private`（`read_only: true`）与 `../../state` → `/app/state`。默认命令是 `run --from-cache --require-gid 65534`（安全预览、无真实探测）；Round 4 获拍板后显式覆盖为 `docker compose run --rm edge-builder run --probe --require-gid 65534`。发布用显式 `docker compose run --rm edge-builder publish [--run <id>]`。
-- `.env.example` 只有 `vault.example.invalid` 与占位 token；真实 `.env` 被 gitignore，无默认真实 Vault 地址/凭据。VAULT_ADMIN_TOKEN 仅用于可选的 `run` 基线锁定与显式发布上传，不进入 Mihomo 子进程环境。
-- `render-istoreos-direct.sh`（POSIX sh）：在 iStoreOS 上 `network_mode: host` 容器默认继承 `127.0.0.1`（OpenClash Fake-IP DNS），但 GID 65534 绕过 OpenClash 转发，因此必须显式注入真实 WAN IPv4 DNS。运行前先只读校验 `inet fw4` 的 `openclash_output` 与 `openclash_mangle_output` 均存在 `meta skgid 65534 ... return`，再从 `/tmp/resolv.conf.d/resolv.conf.auto` 提取最多 3 个非回环、非 Fake-IP（`198.18/19`）IPv4 DNS，输出或写入（`--write` / `-o <path>`）`docker-compose.override.yml`（注入 `user: "${EDGE_UID:-1000}:65534"`、`dns: [...]` 与清空代理环境变量），**不修改宿主机 fw4/DNS**。
-- `check-direct.sh`（POSIX sh）：在部署目录执行一次性只读容器预检（`docker compose run --rm --no-deps --entrypoint sh edge-builder ...`），绝不触发任何机场或节点探测，也不打印公网 IP；核验 ① 容器内 `id -g` 等于 `65534`；② `/usr/local/bin/mihomo -v` 包含 `v1.19.35`；③ `/etc/resolv.conf` 不含 `127.x`、`::1` 或 `198.18/19`；④ 解析公共域名（默认 `cp.cloudflare.com`）所得 IPv4 非 Fake-IP 且访问公共 204 端点后 `nft` 的 `skgid 65534` 计数器递增。
+- `docker-compose.yml`：包含一次性 CLI 服务 `edge-builder` 与常驻移动控制台服务 `edge-console`（共享同一 `edge-builder:local` 镜像），均为 `user: "${EDGE_UID:-1000}:65534"`、`network_mode: host`、只读 rootfs、`no-new-privileges`，绑定 `../../private`（只读）与 `../../state`。
+- `.env.example` 只有占位符；真实 `.env` 被 gitignore，无默认真实 Vault 地址/凭据。`EDGE_CONSOLE_PASSCODE` 为移动控制台启动必填口令（≥ 6 位）。
+- `render-istoreos-direct.sh`（POSIX sh）：只读校验 `inet fw4` 的 `openclash_output` 与 `openclash_mangle_output` 存在 `meta skgid 65534 ... return`，提取真实 WAN IPv4 DNS 并为 `edge-builder` 与 `edge-console` 同时生成 `docker-compose.override.yml`，**不修改宿主机 fw4/DNS**。
+- `check-direct.sh`（POSIX sh）：一次性只读容器预检，核验 GID 65534、Mihomo 版本、无 Fake-IP DNS 与 nft 计数器递增。
+- `update-main.sh`（POSIX sh）：CLI 一键封装，支持 `probe` / `reuse` / `inspect` / `publish [run-id]` / `auto`，每次探测前自动刷新 WAN 直连 DNS override。
+- `start-console.sh`（POSIX sh）：自动刷新 WAN 直连 DNS override、启动（或 `--build` 重建）`edge-console` 容器，并打印局域网 / Tailscale 统一访问地址。
 
 ```sh
-# 在 iStoreOS 部署目录（deploy/edge-builder/）生成防 Fake-IP 的 Compose override
-sh ./render-istoreos-direct.sh --write
+# 在 iStoreOS 部署目录（deploy/edge-builder/）启动手机端移动控制台
+sh ./start-console.sh --build
 
-# 一次性只读直连预检（不触碰机场/订阅，不打印公网 IP）
-sh ./check-direct.sh
+# CLI 一键命令示例
+sh ./update-main.sh probe     # 完整检测并生成待审阅清单
+sh ./update-main.sh reuse     # 仅重套宝塔底板（快速沿用上次可信节点）
+sh ./update-main.sh inspect   # 零探测漂移巡检
+sh ./update-main.sh publish   # 发布已校验的最新清单
 ```
 
 ## 必交测试

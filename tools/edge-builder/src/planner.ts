@@ -360,6 +360,11 @@ export interface PlannerInput {
   observations?: PlannerObservations;
   lastVerified?: LastVerifiedState | null;
   existing?: ExistingTopology;
+  /**
+   * When true, skip probe evaluation and directly reuse lastVerified selections
+   * filtered against current provider snapshots (for fast template-only updates).
+   */
+  reuseLastVerified?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -437,6 +442,7 @@ export function buildPlan(input: PlannerInput): Plan {
     observations = {},
     lastVerified = null,
     existing,
+    reuseLastVerified = false,
   } = input;
   const alerts: PlanAlert[] = [];
   const addAlert = (
@@ -514,149 +520,251 @@ export function buildPlan(input: PlannerInput): Plan {
   const probeStats = statsResult.stats;
 
   const frozenSet = new Set<EdgeId>();
-  for (const probe of PROBE_IDS) {
-    const stat = probeStats[probe];
-    if (!stat.tripped) continue;
-    if (probe === "chatgpt" && !policy.probes.chatgpt.enabled) continue;
-    const edge = PROBE_EDGE_SCOPE[probe];
-    frozenSet.add(edge);
-    const ratio = (stat.unknownRatio * 100).toFixed(1);
-    const limit = (unknownRatioLimit * 100).toFixed(1);
-    addAlert(
-      "error",
-      "PROBE_UNKNOWN_BREAKER",
-      `探针 ${probe} 的 UNKNOWN 比例为 ${ratio}%（${stat.unknown}/${stat.attempted}），超过阈值 ${limit}%；冻结 ${edge} 并沿用上次可信选择。`,
-      edge,
-    );
-  }
-
-  // -------------------------------------------------------------------------
-  // Fresh selections
-  // -------------------------------------------------------------------------
-  const e01 = computeFreshEdge01(policy, listsByProvider, observations);
-  addCandidateMissing(
-    e01.missingFlowerLowMultiplier,
-    "Flower 低倍率白名单",
-    "edge01",
-  );
-  addCandidateMissing(e01.missingImm, "Edge 01 IMM 白名单", "edge01");
-
-  // Baseline collective anomaly: the configured 0.2x baseline has ZERO
-  // effective PASS nodes. UNKNOWN / SKIPPED / missing evidence all count as
-  // "no PASS"; this is intentionally broader than "all explicit FAIL".
   let baselineAnomaly = false;
-  if (policy.candidates.flowerLowMultiplier.length > 0) {
-    baselineAnomaly = e01.selection.flowerLowMultiplier.length === 0;
-  }
-  if (baselineAnomaly) {
-    frozenSet.add("edge01");
+  let sel01: Edge01Selection;
+  let sel02: Edge02Selection;
+  let sel03: Edge03Selection;
+  let e03: FreshEdge03;
+
+  if (reuseLastVerified) {
     addAlert(
-      "error",
-      "E01_BASELINE_ANOMALY",
-      `Edge 01 的 ${policy.candidates.flowerLowMultiplier.length} 个 Flower 低倍率基线节点本轮有效 PASS 数为 0（含 FAIL/UNKNOWN/SKIPPED 等全部情况），判定为核心基线集体异常；冻结自动重排并沿用上次可信选择。`,
-      "edge01",
+      "info",
+      "REUSED_LAST_VERIFIED_SELECTIONS",
+      "本次按 --reuse-verified 直接沿用上次已验收节点，跳过探针重测（仅重新应用底板并执行三层离线校验）。",
     );
-  }
-
-  const e02 = computeFreshEdge02(policy, listsByProvider, byName, observations);
-  addCandidateMissing(
-    policy.candidates.edge02.flower.length ? e02.missingFlower : 0,
-    "Edge 02 Flower 白名单",
-    "edge02",
-  );
-  addCandidateMissing(e02.missingImm, "Edge 02 IMM 白名单", "edge02");
-
-  const e03 = computeFreshEdge03(
-    policy,
-    listsByProvider,
-    byName,
-    observations,
-    lastVerified,
-  );
-  addCandidateMissing(
-    policy.candidates.edge03.flower.length ? e03.missingFlower : 0,
-    "Edge 03 Flower 白名单",
-    "edge03",
-  );
-  addCandidateMissing(e03.missingImm, "Edge 03 IMM 国别白名单", "edge03");
-
-  // -------------------------------------------------------------------------
-  // Apply freeze / last-verified reuse, then fail-closed checks
-  // -------------------------------------------------------------------------
-  let sel01 = e01.selection;
-  let sel02 = e02.selection;
-  let sel03 = e03.selection;
-
-  const frozenEdges = EDGE_IDS.filter((edge) => frozenSet.has(edge));
-  for (const edge of frozenEdges) {
-    if (edge === "edge01") {
-      const prior = lastVerified?.selections?.edge01;
-      if (!prior) {
-        sel01 = emptyEdge01Selection();
+    const prior01 = lastVerified?.selections?.edge01;
+    if (!prior01) {
+      sel01 = emptyEdge01Selection();
+      addAlert(
+        "error",
+        "REUSE_WITHOUT_LAST_VERIFIED",
+        "edge01 没有可用的 last-verified 选择，无法使用 --reuse-verified。",
+        "edge01",
+      );
+    } else {
+      const reused = reuseEdge01(prior01, nodeIndex);
+      sel01 = reused.selection;
+      if (reused.missing > 0) {
         addAlert(
-          "error",
-          "FROZEN_WITHOUT_LAST_VERIFIED",
-          "edge01 被冻结，但没有可用的 last-verified 选择；按 fail-closed 处理，不发布。",
+          "warning",
+          "REUSE_LAST_VERIFIED_NODE_MISSING",
+          `edge01 沿用上次可信选择时，有 ${reused.missing} 个节点已不在当前快照中，已自动剔除。`,
           "edge01",
         );
-      } else {
-        const reused = reuseEdge01(prior, nodeIndex);
-        sel01 = reused.selection;
-        if (reused.missing > 0) {
-          addAlert(
-            "warning",
-            "FROZEN_LAST_VERIFIED_NODE_MISSING",
-            `edge01 冻结时，上次可信选择中有 ${reused.missing} 个节点已不在当前快照或 provider 不符，已剔除。`,
-            "edge01",
-          );
-        }
       }
-    } else if (edge === "edge02") {
-      const prior = lastVerified?.selections?.edge02;
-      if (!prior) {
-        sel02 = emptyEdge02Selection();
+    }
+
+    const prior02 = lastVerified?.selections?.edge02;
+    if (!prior02) {
+      sel02 = emptyEdge02Selection();
+      addAlert(
+        "error",
+        "REUSE_WITHOUT_LAST_VERIFIED",
+        "edge02 没有可用的 last-verified 选择，无法使用 --reuse-verified。",
+        "edge02",
+      );
+    } else {
+      const reused = reuseEdge02(prior02, nodeIndex);
+      sel02 = reused.selection;
+      if (reused.missing > 0) {
         addAlert(
-          "error",
-          "FROZEN_WITHOUT_LAST_VERIFIED",
-          "edge02 被冻结，但没有可用的 last-verified 选择；按 fail-closed 处理，不发布。",
+          "warning",
+          "REUSE_LAST_VERIFIED_NODE_MISSING",
+          `edge02 沿用上次可信选择时，有 ${reused.missing} 个节点已不在当前快照中，已自动剔除。`,
           "edge02",
         );
-      } else {
-        const reused = reuseEdge02(prior, nodeIndex);
-        sel02 = reused.selection;
-        if (reused.missing > 0) {
-          addAlert(
-            "warning",
-            "FROZEN_LAST_VERIFIED_NODE_MISSING",
-            `edge02 冻结时，上次可信选择中有 ${reused.missing} 个节点已不在当前快照或 provider 不符，已剔除。`,
-            "edge02",
-          );
-        }
       }
+    }
+
+    const prior03 = lastVerified?.selections?.edge03;
+    if (!prior03) {
+      sel03 = emptyEdge03Selection();
+      addAlert(
+        "error",
+        "REUSE_WITHOUT_LAST_VERIFIED",
+        "edge03 没有可用的 last-verified 选择，无法使用 --reuse-verified。",
+        "edge03",
+      );
     } else {
-      const prior = lastVerified?.selections?.edge03;
-      if (!prior) {
-        sel03 = emptyEdge03Selection();
+      const reused = reuseEdge03(prior03, nodeIndex);
+      sel03 = reused.selection;
+      if (reused.missing > 0) {
         addAlert(
-          "error",
-          "FROZEN_WITHOUT_LAST_VERIFIED",
-          "edge03 被冻结，但没有可用的 last-verified 选择；按 fail-closed 处理，不发布。",
+          "warning",
+          "REUSE_LAST_VERIFIED_NODE_MISSING",
+          `edge03 沿用上次可信选择时，有 ${reused.missing} 个节点已不在当前快照中，已自动剔除。`,
           "edge03",
         );
-      } else {
-        const reused = reuseEdge03(prior, nodeIndex);
-        sel03 = reused.selection;
-        if (reused.missing > 0) {
+      }
+    }
+
+    const previousPrimary = prior03?.primaryCountry
+      ? normalizeCountryCode(prior03.primaryCountry)
+      : null;
+    e03 = {
+      selection: sel03,
+      ranking: [],
+      hysteresis: {
+        previousPrimary,
+        selectedPrimary: sel03.primaryCountry,
+        keptPrevious:
+          sel03.primaryCountry !== null &&
+          sel03.primaryCountry === previousPrimary,
+        reason: "previous-kept",
+        challenger: null,
+        nodeLead: null,
+        egressLead: null,
+      },
+      degradedIpMeta: 0,
+      missingFlower: 0,
+      missingImm: 0,
+    };
+  } else {
+    for (const probe of PROBE_IDS) {
+      const stat = probeStats[probe];
+      if (!stat.tripped) continue;
+      if (probe === "chatgpt" && !policy.probes.chatgpt.enabled) continue;
+      const edge = PROBE_EDGE_SCOPE[probe];
+      frozenSet.add(edge);
+      const ratio = (stat.unknownRatio * 100).toFixed(1);
+      const limit = (unknownRatioLimit * 100).toFixed(1);
+      addAlert(
+        "error",
+        "PROBE_UNKNOWN_BREAKER",
+        `探针 ${probe} 的 UNKNOWN 比例为 ${ratio}%（${stat.unknown}/${stat.attempted}），超过阈值 ${limit}%；冻结 ${edge} 并沿用上次可信选择。`,
+        edge,
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // Fresh selections
+    // -------------------------------------------------------------------------
+    const e01 = computeFreshEdge01(policy, listsByProvider, observations);
+    addCandidateMissing(
+      e01.missingFlowerLowMultiplier,
+      "Flower 低倍率白名单",
+      "edge01",
+    );
+    addCandidateMissing(e01.missingImm, "Edge 01 IMM 白名单", "edge01");
+
+    // Baseline collective anomaly: the configured 0.2x baseline has ZERO
+    // effective PASS nodes. UNKNOWN / SKIPPED / missing evidence all count as
+    // "no PASS"; this is intentionally broader than "all explicit FAIL".
+    if (policy.candidates.flowerLowMultiplier.length > 0) {
+      baselineAnomaly = e01.selection.flowerLowMultiplier.length === 0;
+    }
+    if (baselineAnomaly) {
+      frozenSet.add("edge01");
+      addAlert(
+        "error",
+        "E01_BASELINE_ANOMALY",
+        `Edge 01 的 ${policy.candidates.flowerLowMultiplier.length} 个 Flower 低倍率基线节点本轮有效 PASS 数为 0（含 FAIL/UNKNOWN/SKIPPED 等全部情况），判定为核心基线集体异常；冻结自动重排并沿用上次可信选择。`,
+        "edge01",
+      );
+    }
+
+    const e02 = computeFreshEdge02(policy, listsByProvider, byName, observations);
+    addCandidateMissing(
+      policy.candidates.edge02.flower.length ? e02.missingFlower : 0,
+      "Edge 02 Flower 白名单",
+      "edge02",
+    );
+    addCandidateMissing(e02.missingImm, "Edge 02 IMM 白名单", "edge02");
+
+    e03 = computeFreshEdge03(
+      policy,
+      listsByProvider,
+      byName,
+      observations,
+      lastVerified,
+    );
+    addCandidateMissing(
+      policy.candidates.edge03.flower.length ? e03.missingFlower : 0,
+      "Edge 03 Flower 白名单",
+      "edge03",
+    );
+    addCandidateMissing(e03.missingImm, "Edge 03 IMM 国别白名单", "edge03");
+
+    // -------------------------------------------------------------------------
+    // Apply freeze / last-verified reuse, then fail-closed checks
+    // -------------------------------------------------------------------------
+    sel01 = e01.selection;
+    sel02 = e02.selection;
+    sel03 = e03.selection;
+
+    const frozenEdgesLoop = EDGE_IDS.filter((edge) => frozenSet.has(edge));
+    for (const edge of frozenEdgesLoop) {
+      if (edge === "edge01") {
+        const prior = lastVerified?.selections?.edge01;
+        if (!prior) {
+          sel01 = emptyEdge01Selection();
           addAlert(
-            "warning",
-            "FROZEN_LAST_VERIFIED_NODE_MISSING",
-            `edge03 冻结时，上次可信选择中有 ${reused.missing} 个节点已不在当前快照或 provider 不符，已剔除。`,
+            "error",
+            "FROZEN_WITHOUT_LAST_VERIFIED",
+            "edge01 被冻结，但没有可用的 last-verified 选择；按 fail-closed 处理，不发布。",
+            "edge01",
+          );
+        } else {
+          const reused = reuseEdge01(prior, nodeIndex);
+          sel01 = reused.selection;
+          if (reused.missing > 0) {
+            addAlert(
+              "warning",
+              "FROZEN_LAST_VERIFIED_NODE_MISSING",
+              `edge01 冻结时，上次可信选择中有 ${reused.missing} 个节点已不在当前快照或 provider 不符，已剔除。`,
+              "edge01",
+            );
+          }
+        }
+      } else if (edge === "edge02") {
+        const prior = lastVerified?.selections?.edge02;
+        if (!prior) {
+          sel02 = emptyEdge02Selection();
+          addAlert(
+            "error",
+            "FROZEN_WITHOUT_LAST_VERIFIED",
+            "edge02 被冻结，但没有可用的 last-verified 选择；按 fail-closed 处理，不发布。",
+            "edge02",
+          );
+        } else {
+          const reused = reuseEdge02(prior, nodeIndex);
+          sel02 = reused.selection;
+          if (reused.missing > 0) {
+            addAlert(
+              "warning",
+              "FROZEN_LAST_VERIFIED_NODE_MISSING",
+              `edge02 冻结时，上次可信选择中有 ${reused.missing} 个节点已不在当前快照或 provider 不符，已剔除。`,
+              "edge02",
+            );
+          }
+        }
+      } else {
+        const prior = lastVerified?.selections?.edge03;
+        if (!prior) {
+          sel03 = emptyEdge03Selection();
+          addAlert(
+            "error",
+            "FROZEN_WITHOUT_LAST_VERIFIED",
+            "edge03 被冻结，但没有可用的 last-verified 选择；按 fail-closed 处理，不发布。",
             "edge03",
           );
+        } else {
+          const reused = reuseEdge03(prior, nodeIndex);
+          sel03 = reused.selection;
+          if (reused.missing > 0) {
+            addAlert(
+              "warning",
+              "FROZEN_LAST_VERIFIED_NODE_MISSING",
+              `edge03 冻结时，上次可信选择中有 ${reused.missing} 个节点已不在当前快照或 provider 不符，已剔除。`,
+              "edge03",
+            );
+          }
         }
       }
     }
   }
+
+  const frozenEdges = EDGE_IDS.filter((edge) => frozenSet.has(edge));
 
   const effective01 = countUnique(sel01.flowerLowMultiplier, sel01.immFallback);
   const effective02 = countUnique(

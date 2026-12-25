@@ -84,6 +84,13 @@ services:
       NODE_USE_ENV_PROXY: "0"
       HTTP_PROXY: ""
       HTTPS_PROXY: ""
+  edge-console:
+    user: "\${EDGE_UID:-1000}:65534"
+    dns: [$resolvers]
+    environment:
+      NODE_USE_ENV_PROXY: "0"
+      HTTP_PROXY: ""
+      HTTPS_PROXY: ""
 EOF
 }
 

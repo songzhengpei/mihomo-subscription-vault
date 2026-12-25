@@ -41,3 +41,43 @@ services:
     # override with: docker compose run --rm edge-builder run --probe --require-gid 65534
     command: ["run", "--from-cache", "--require-gid", "65534"]
     restart: "no"
+
+  edge-console:
+    build:
+      context: ../..
+      dockerfile: deploy/edge-builder/Dockerfile
+      args:
+        MIHOMO_VERSION: "${MIHOMO_VERSION:-v1.19.35}"
+    image: edge-builder:local
+    user: "${EDGE_UID:-1000}:65534"
+    working_dir: /app
+    network_mode: host
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      VAULT_BASE_URL: "${VAULT_BASE_URL:-}"
+      VAULT_DOWNLOAD_TOKEN: "${VAULT_DOWNLOAD_TOKEN:-}"
+      VAULT_ADMIN_TOKEN: "${VAULT_ADMIN_TOKEN:-}"
+      EDGE_MAIN_SOURCE_URL: "${EDGE_MAIN_SOURCE_URL:-}"
+      # Bind to router LAN IP or 0.0.0.0 (iStoreOS WAN firewall blocks external ingress).
+      EDGE_CONSOLE_HOST: "${EDGE_CONSOLE_HOST:-0.0.0.0}"
+      EDGE_CONSOLE_PORT: "${EDGE_CONSOLE_PORT:-8788}"
+      # Required passcode (>= 6 chars). Server refuses to start without it.
+      EDGE_CONSOLE_PASSCODE: "${EDGE_CONSOLE_PASSCODE:-}"
+      EDGE_PRIVATE_DIR: /app/private
+      EDGE_STATE_DIR: /app/state
+      MIHOMO_BIN: /usr/local/bin/mihomo
+      TZ: "${TZ:-Asia/Shanghai}"
+    volumes:
+      - type: bind
+        source: ../../private
+        target: /app/private
+        read_only: true
+      - type: bind
+        source: ../../state
+        target: /app/state
+    command: ["serve", "--require-gid", "65534"]
+    restart: unless-stopped

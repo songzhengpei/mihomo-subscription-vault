@@ -56,6 +56,7 @@ import {
   type PatchResult,
 } from "./yaml-patcher";
 import { publishRun, PublishError } from "./publisher";
+import { startConsoleServer } from "./console-server";
 
 export interface CliIo {
   env?: NodeJS.ProcessEnv;
@@ -85,20 +86,22 @@ export class CliError extends Error {
   }
 }
 
-const HELP = `Edge Builder — Vault 只读规划 / 显式发布 / 离线漂移巡检
+const HELP = `Edge Builder — Vault 只读规划 / 显式发布 / 离线漂移巡检 / 移动版控制台
 
 Usage:
-  edge-builder run [--from-cache | --probe] [--require-gid <gid>]
+  edge-builder run [--from-cache | --probe | --reuse-verified] [--require-gid <gid>]
   edge-builder publish [--run <run-id>]
   edge-builder inspect [--local]
+  edge-builder serve [--host <host>] [--port <port>] [--require-gid <gid>]
 
 run:
   默认从 Vault 只读加载快照，仅消费未过期的 state/probe-cache.json（缺失即失败，不启动内核）。
   提供 VAULT_ADMIN_TOKEN 时通过只读 GET /api/providers 锁定 baselineMainVersion（审阅后可直接 publish）；
   未提供 VAULT_ADMIN_TOKEN 时仅凭 VAULT_DOWNLOAD_TOKEN 执行纯只读预览（previewOnly: true，baselineMainVersion: null）。
-  --from-cache  完全离线：使用本地 private 输入与观测缓存，不读取 Vault / 不启动内核。
-  --probe       通过隔离 Mihomo 对缓存缺失节点进行受控本机回环探测（Round 4 才在家庭宽带执行）。
-  --require-gid 要求当前进程 GID 精确等于给定值（iStoreOS 宽带直连默认 65534）。
+  --from-cache      完全离线：使用本地 private 输入与观测缓存，不读取 Vault / 不启动内核。
+  --probe           通过隔离 Mihomo 对缓存缺失节点进行受控本机回环探测。
+  --reuse-verified  快速模式：跳过节点重测，直接沿用 last-verified.json 节点重新应用底板并执行三层校验。
+  --require-gid     要求当前进程 GID 精确等于给定值（iStoreOS 宽带直连默认 65534）。
 
 publish:
   仅消费已通过三层校验且 artifact SHA-256 完整的 state/runs/<id>；不重新探测或渲染。
@@ -107,11 +110,15 @@ inspect:
   零真实节点探测巡检：已配置 VAULT_BASE_URL + VAULT_DOWNLOAD_TOKEN 且未传 --local 时，
   仅凭下载链接只读拉取 Vault 快照（不需要 VAULT_ADMIN_TOKEN）；否则回退读取本地 private/providers/*.yaml。
   报告改名、删除、配置指纹变化及 IMM 双入口覆盖退化。
-  --local       强制只读取本地 private/providers/*.yaml，不访问 Vault。
+  --local           强制只读取本地 private/providers/*.yaml，不访问 Vault。
+
+serve:
+  启动仅限内网/Tailscale 访问的移动版 Web 控制台（需要 EDGE_CONSOLE_PASSCODE）。
 
 环境变量:
   VAULT_BASE_URL, VAULT_DOWNLOAD_TOKEN, VAULT_ADMIN_TOKEN,
-  EDGE_MAIN_SOURCE_URL, EDGE_PRIVATE_DIR, EDGE_STATE_DIR, EDGE_POLICY_PATH,
+  EDGE_MAIN_SOURCE_URL, EDGE_CONSOLE_HOST, EDGE_CONSOLE_PORT, EDGE_CONSOLE_PASSCODE,
+  EDGE_PRIVATE_DIR, EDGE_STATE_DIR, EDGE_POLICY_PATH,
   EDGE_MAIN_SOURCE_PATH, EDGE_FLOWER_SNAPSHOT_PATH, EDGE_IMM_SNAPSHOT_PATH,
   EDGE_BASELINE_MAIN_VERSION, MIHOMO_BIN
 `;
@@ -177,12 +184,16 @@ function requiredNumber(value: string | undefined, name: string): number {
 }
 
 interface ParsedCli {
-  command: "help" | "run" | "publish" | "inspect";
+  command: "help" | "run" | "publish" | "inspect" | "serve";
   fromCache?: boolean;
   probe?: boolean;
+  reuseVerified?: boolean;
   requireGid?: number;
   runId?: string;
   local?: boolean;
+  host?: string;
+  port?: number;
+  allowNoAuth?: boolean;
 }
 
 export function parseCliArgs(argv: readonly string[]): ParsedCli {
@@ -193,11 +204,13 @@ export function parseCliArgs(argv: readonly string[]): ParsedCli {
   if (command === "run") {
     let fromCache = false;
     let probe = false;
+    let reuseVerified = false;
     let requireGid: number | undefined;
     for (let index = 0; index < rest.length; index += 1) {
       const arg = rest[index]!;
       if (arg === "--from-cache") fromCache = true;
       else if (arg === "--probe") probe = true;
+      else if (arg === "--reuse-verified") reuseVerified = true;
       else if (arg === "--require-gid") {
         requireGid = requiredNumber(rest[++index], "--require-gid");
       } else if (arg.startsWith("--require-gid=")) {
@@ -209,16 +222,19 @@ export function parseCliArgs(argv: readonly string[]): ParsedCli {
         throw new CliError("INVALID_ARGS", `run 不认识参数 ${arg}`);
       }
     }
-    if (fromCache && probe) {
+    const modeCount =
+      Number(fromCache) + Number(probe) + Number(reuseVerified);
+    if (modeCount > 1) {
       throw new CliError(
         "INVALID_ARGS",
-        "--from-cache 与 --probe 不能同时使用（前者禁止真实探测）",
+        "--from-cache、--probe 与 --reuse-verified 不能同时使用",
       );
     }
     return {
       command: "run",
       fromCache,
       probe,
+      reuseVerified,
       ...(requireGid === undefined ? {} : { requireGid }),
     };
   }
@@ -245,6 +261,44 @@ export function parseCliArgs(argv: readonly string[]): ParsedCli {
       else throw new CliError("INVALID_ARGS", `inspect 不认识参数 ${arg}`);
     }
     return { command: "inspect", ...(local ? { local: true } : {}) };
+  }
+  if (command === "serve") {
+    let host: string | undefined;
+    let port: number | undefined;
+    let requireGid: number | undefined;
+    let allowNoAuth = false;
+    for (let index = 0; index < rest.length; index += 1) {
+      const arg = rest[index]!;
+      if (arg === "--host") {
+        host = rest[++index];
+        if (!host) throw new CliError("INVALID_ARGS", "--host 缺少地址");
+      } else if (arg.startsWith("--host=")) {
+        host = arg.slice("--host=".length);
+        if (!host) throw new CliError("INVALID_ARGS", "--host 缺少地址");
+      } else if (arg === "--port") {
+        port = requiredNumber(rest[++index], "--port");
+      } else if (arg.startsWith("--port=")) {
+        port = requiredNumber(arg.slice("--port=".length), "--port");
+      } else if (arg === "--require-gid") {
+        requireGid = requiredNumber(rest[++index], "--require-gid");
+      } else if (arg.startsWith("--require-gid=")) {
+        requireGid = requiredNumber(
+          arg.slice("--require-gid=".length),
+          "--require-gid",
+        );
+      } else if (arg === "--allow-no-auth") {
+        allowNoAuth = true;
+      } else {
+        throw new CliError("INVALID_ARGS", `serve 不认识参数 ${arg}`);
+      }
+    }
+    return {
+      command: "serve",
+      ...(host ? { host } : {}),
+      ...(port !== undefined ? { port } : {}),
+      ...(requireGid !== undefined ? { requireGid } : {}),
+      ...(allowNoAuth ? { allowNoAuth } : {}),
+    };
   }
   throw new CliError("INVALID_ARGS", `未知命令：${String(command)}`);
 }
@@ -450,37 +504,49 @@ async function commandRun(
         imm: vault.providers.imm,
       };
     }
+    if (parsed.reuseVerified && !lastVerified) {
+      throw new CliError(
+        "NO_LAST_VERIFIED",
+        "还没有上次已发布的 last-verified.json，无法使用 --reuse-verified。",
+      );
+    }
     const nodes = await loadNodesFromSnapshots(policy, providers);
-    const candidates = candidatesForRunner(policy, nodes, providers);
-    const resolver =
-      vault === null
-        ? resolverFromMainSource(mainSource)
-        : {
-            ...(vault.dns ? { dns: vault.dns } : {}),
-            ...(vault.hosts ? { hosts: vault.hosts } : {}),
-          };
-    const runnerResult = await runIsolatedProbes({
-      policy,
-      candidates,
-      lastVerified,
-      mihomoBinary: io.mihomoBinary ?? env.MIHOMO_BIN ?? "mihomo",
-      ...(io.mihomoArgs ? { mihomoArgs: io.mihomoArgs } : {}),
-      cache: {
-        stateDir: paths.stateDir,
-        mode: parsed.probe ? "read-write" : "read-only",
-        requireAllCached: !parsed.probe,
-        now: now.getTime(),
-      },
-      resolver,
-      ...(io.sleep ? { sleep: io.sleep } : {}),
-      ...(io.random ? { random: io.random } : {}),
-    });
+    const runnerResult = parsed.reuseVerified
+      ? {
+          observations: {},
+          phaseA: { cachedNodeIds: [], probedNodeIds: [] },
+          phaseB: { cachedNodeIds: [], probedNodeIds: [] },
+          engines: [],
+        }
+      : await runIsolatedProbes({
+          policy,
+          candidates: candidatesForRunner(policy, nodes, providers),
+          lastVerified,
+          mihomoBinary: io.mihomoBinary ?? env.MIHOMO_BIN ?? "mihomo",
+          ...(io.mihomoArgs ? { mihomoArgs: io.mihomoArgs } : {}),
+          cache: {
+            stateDir: paths.stateDir,
+            mode: parsed.probe ? "read-write" : "read-only",
+            requireAllCached: !parsed.probe,
+            now: now.getTime(),
+          },
+          resolver:
+            vault === null
+              ? resolverFromMainSource(mainSource)
+              : {
+                  ...(vault.dns ? { dns: vault.dns } : {}),
+                  ...(vault.hosts ? { hosts: vault.hosts } : {}),
+                },
+          ...(io.sleep ? { sleep: io.sleep } : {}),
+          ...(io.random ? { random: io.random } : {}),
+        });
     const plan = buildPlan({
       policy,
       nodes,
       observations: runnerResult.observations,
       lastVerified,
       existing: extractExistingTopology(mainSource, policy),
+      ...(parsed.reuseVerified ? { reuseLastVerified: true } : {}),
     });
     const runId = createRunId(now);
     const createdAt = now.toISOString();
@@ -815,6 +881,46 @@ function errorShape(error: unknown): {
   };
 }
 
+async function commandServe(
+  parsed: ParsedCli,
+  context: RunContext,
+): Promise<number> {
+  const { io, env, paths } = context;
+  requireGid(io, parsed.requireGid);
+  const host = parsed.host ?? env.EDGE_CONSOLE_HOST?.trim() ?? "0.0.0.0";
+  const port =
+    parsed.port ??
+    (env.EDGE_CONSOLE_PORT
+      ? requiredNumber(env.EDGE_CONSOLE_PORT.trim(), "EDGE_CONSOLE_PORT")
+      : 8788);
+  const handle = await startConsoleServer({
+    stateDir: paths.stateDir,
+    host,
+    port,
+    passcode: env.EDGE_CONSOLE_PASSCODE ?? "",
+    allowNoAuth: parsed.allowNoAuth === true,
+    ...(parsed.requireGid !== undefined
+      ? { requireGid: parsed.requireGid }
+      : {}),
+  });
+  output(io, {
+    command: "serve",
+    ok: true,
+    url: handle.url,
+    authRequired: parsed.allowNoAuth !== true,
+  });
+  await new Promise<void>((resolveStop) => {
+    const shutdown = () => {
+      process.off("SIGINT", shutdown);
+      process.off("SIGTERM", shutdown);
+      void handle.close().finally(resolveStop);
+    };
+    process.on("SIGINT", shutdown);
+    process.on("SIGTERM", shutdown);
+  });
+  return 0;
+}
+
 export async function runCli(
   argv: readonly string[],
   io: CliIo = {},
@@ -836,6 +942,9 @@ export async function runCli(
     if (parsed.command === "run") return await commandRun(parsed, context);
     if (parsed.command === "publish") {
       return await commandPublish(parsed, context);
+    }
+    if (parsed.command === "serve") {
+      return await commandServe(parsed, context);
     }
     return await commandInspect(parsed, context);
   } catch (error) {
