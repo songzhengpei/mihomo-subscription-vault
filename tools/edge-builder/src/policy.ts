@@ -1,0 +1,1116 @@
+import { readFile } from "node:fs/promises";
+import { parseDocument } from "yaml";
+
+export const EDGE_IDS = ["edge01", "edge02", "edge03"] as const;
+export type EdgeId = (typeof EDGE_IDS)[number];
+
+export const PROVIDER_KEYS = ["flower", "imm"] as const;
+export type ProviderKey = (typeof PROVIDER_KEYS)[number];
+
+/** Fixed, architecture-defined namespace for generated (managed) policy groups. */
+export const EDGE_PREFIX: Record<EdgeId, string> = {
+  edge01: "E01",
+  edge02: "E02",
+  edge03: "E03",
+};
+
+/** Configurable defaults taken from docs/edge-builder-plan.md v4. */
+export const DEFAULT_AD_FREE_REGIONS = [
+  "RU",
+  "CN",
+  "AL",
+  "MD",
+  "MM",
+  "BA",
+  "BS",
+  "AM",
+] as const;
+
+export const DEFAULT_EXCLUDED_REGIONS = [
+  "CN",
+  "HK",
+  "MO",
+  "RU",
+  "BY",
+  "KP",
+  "IR",
+  "SY",
+] as const;
+
+export interface IngressRule {
+  /** Logical ingress label, never "unknown". */
+  id: string;
+  /** Exact `originalServer` values that belong to this ingress. */
+  originalServers: string[];
+}
+
+export interface Policy {
+  version: 1;
+  providers: {
+    flower: { name: string };
+    imm: { name: string };
+    /** Canonical provider order used for `use:` and for controlled reordering. */
+    order: ProviderKey[];
+  };
+  managed: {
+    /** Outer `Edge 01 / 02 / 03` groups managed by Edge Builder. */
+    groups: Record<EdgeId, string>;
+    /** Existing groups whose `use:` order is explicitly allowed to be corrected. */
+    reorderUse: string[];
+  };
+  naming: {
+    edge01: {
+      auto: string;
+      flowerLowMultiplier: string;
+      immFallback: string;
+    };
+    edge02: {
+      auto: string;
+      flowerPreferred: string;
+      flowerBackup: string;
+      immFallback: string;
+    };
+    edge03: {
+      auto: string;
+      /** E03 tier detail groups are named `E03 · T{n} · <suffix>`. */
+      flowerLowMultiplierSuffix: string;
+      flowerRegularSuffix: string;
+      immFallbackSuffix: string;
+    };
+  };
+  /** Exact originalServer -> logical ingress mapping, scoped per provider. */
+  ingresses: Record<ProviderKey, IngressRule[]>;
+  healthCheck: {
+    url: string;
+    intervalSeconds: number;
+    timeoutMs: number;
+    lazy: boolean;
+  };
+  circuitBreaker: {
+    /** Strictly greater than this UNKNOWN ratio trips the affected edge. */
+    maxUnknownRatio: number;
+  };
+  probes: {
+    chatgpt: { enabled: boolean };
+    /** Reserved, deliberately not implemented; validation requires false. */
+    claude: { enabled: false };
+  };
+  /** Explicit allowlists. Empty flower lists mean "all observed nodes". */
+  candidates: {
+    flowerLowMultiplier: string[];
+    edge01: { imm: string[] };
+    edge02: { flower: string[]; imm: string[] };
+    edge03: { flower: string[]; immByCountry: Record<string, string[]> };
+  };
+  edge01: {
+    immFallbackCount: number;
+    immMaxLatencyMs: number | null;
+  };
+  edge02: {
+    adFreeRegions: string[];
+    preferredTtfbMs: number;
+    maxTtfbMs: number;
+    preferredType: "url-test" | "fallback";
+    toleranceMs: number;
+    /** Optional, default-empty temp preference; matched eligible nodes are promoted. */
+    preferredPatterns: string[];
+  };
+  edge03: {
+    excludedRegions: string[];
+    minHealthyDepth: number;
+    leadNodes: number;
+    leadEgressDomains: number;
+    maxTiers: number;
+    rejectHosting: boolean;
+    maxAbuserScore: number | null;
+  };
+}
+
+export class PolicyError extends Error {
+  constructor(
+    public readonly path: string,
+    message: string,
+  ) {
+    super(`${path}: ${message}`);
+    this.name = "PolicyError";
+  }
+}
+
+/** Creates a fresh policy containing only documented defaults (no private data). */
+export function createDefaultPolicy(): Policy {
+  return {
+    version: 1,
+    providers: {
+      flower: { name: "Flower" },
+      imm: { name: "ImmTelecom" },
+      order: ["flower", "imm"],
+    },
+    managed: {
+      groups: { edge01: "Edge 01", edge02: "Edge 02", edge03: "Edge 03" },
+      reorderUse: [],
+    },
+    naming: {
+      edge01: {
+        auto: "⚡ E01 · 自动主力",
+        flowerLowMultiplier: "E01 · Flower 0.2x",
+        immFallback: "E01 · IMM 精选兜底",
+      },
+      edge02: {
+        auto: "⚡ E02 · 自动去广告",
+        flowerPreferred: "E02 · Flower 去广告优选",
+        flowerBackup: "E02 · Flower 去广告备选",
+        immFallback: "E02 · IMM 去广告兜底",
+      },
+      edge03: {
+        auto: "⚡ E03 · 自动AI",
+        flowerLowMultiplierSuffix: "Flower 低倍率",
+        flowerRegularSuffix: "Flower 常规",
+        immFallbackSuffix: "IMM 兜底",
+      },
+    },
+    ingresses: { flower: [], imm: [] },
+    healthCheck: {
+      url: "https://cp.cloudflare.com/generate_204",
+      intervalSeconds: 300,
+      timeoutMs: 5000,
+      lazy: true,
+    },
+    circuitBreaker: { maxUnknownRatio: 0.5 },
+    probes: { chatgpt: { enabled: true }, claude: { enabled: false } },
+    candidates: {
+      flowerLowMultiplier: [],
+      edge01: { imm: [] },
+      edge02: { flower: [], imm: [] },
+      edge03: { flower: [], immByCountry: {} },
+    },
+    edge01: { immFallbackCount: 4, immMaxLatencyMs: null },
+    edge02: {
+      adFreeRegions: [...DEFAULT_AD_FREE_REGIONS],
+      preferredTtfbMs: 400,
+      maxTtfbMs: 1200,
+      preferredType: "url-test",
+      toleranceMs: 80,
+      preferredPatterns: [],
+    },
+    edge03: {
+      excludedRegions: [...DEFAULT_EXCLUDED_REGIONS],
+      minHealthyDepth: 3,
+      leadNodes: 2,
+      leadEgressDomains: 2,
+      maxTiers: 2,
+      rejectHosting: false,
+      maxAbuserScore: null,
+    },
+  };
+}
+
+export function normalizeCountryCode(value: string): string | null {
+  const normalized = value.trim().toUpperCase();
+  return /^[A-Z]{2}$/.test(normalized) ? normalized : null;
+}
+
+type Obj = Record<string, unknown>;
+
+function isRecord(value: unknown): value is Obj {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function asObject(value: unknown, path: string): Obj {
+  if (!isRecord(value)) throw new PolicyError(path, "必须是映射");
+  return value;
+}
+
+function section(value: Obj, key: string, path: string): Obj | undefined {
+  const raw = value[key];
+  if (raw === undefined) return undefined;
+  return asObject(raw, joinPath(path, key));
+}
+
+function joinPath(path: string, key: string): string {
+  return path ? `${path}.${key}` : key;
+}
+
+function checkKeys(value: Obj, allowed: readonly string[], path: string): void {
+  const set = new Set(allowed);
+  for (const key of Object.keys(value)) {
+    if (!set.has(key)) throw new PolicyError(joinPath(path, key), "未知字段");
+  }
+}
+
+function nonEmptyString(value: unknown, path: string): string {
+  if (typeof value !== "string" || value.length === 0) {
+    throw new PolicyError(path, "必须是非空字符串");
+  }
+  if (/[\r\n]/.test(value)) throw new PolicyError(path, "不能包含换行");
+  return value;
+}
+
+function booleanValue(value: unknown, path: string): boolean {
+  if (typeof value !== "boolean") throw new PolicyError(path, "必须是布尔值");
+  return value;
+}
+
+function numberValue(
+  value: unknown,
+  path: string,
+  options: { integer?: boolean; min?: number; max?: number } = {},
+): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw new PolicyError(path, "必须是有限数字");
+  }
+  if (options.integer && !Number.isInteger(value)) {
+    throw new PolicyError(path, "必须是整数");
+  }
+  if (options.min !== undefined && value < options.min) {
+    throw new PolicyError(path, `不能小于 ${options.min}`);
+  }
+  if (options.max !== undefined && value > options.max) {
+    throw new PolicyError(path, `不能大于 ${options.max}`);
+  }
+  return value;
+}
+
+function stringArray(
+  value: unknown,
+  path: string,
+  options: {
+    nonEmptyItems?: boolean;
+    unique?: boolean;
+    emptyOk?: boolean;
+  } = {},
+): string[] {
+  if (!Array.isArray(value)) throw new PolicyError(path, "必须是字符串数组");
+  const { nonEmptyItems = true, unique = true, emptyOk = true } = options;
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const [index, item] of value.entries()) {
+    if (typeof item !== "string") {
+      throw new PolicyError(`${path}[${index}]`, "必须是字符串");
+    }
+    if (nonEmptyItems && item.length === 0) {
+      throw new PolicyError(`${path}[${index}]`, "必须是非空字符串");
+    }
+    if (/[\r\n]/.test(item)) {
+      throw new PolicyError(`${path}[${index}]`, "不能包含换行");
+    }
+    if (unique && seen.has(item)) {
+      throw new PolicyError(`${path}[${index}]`, "不能重复");
+    }
+    seen.add(item);
+    out.push(item);
+  }
+  if (!emptyOk && out.length === 0) {
+    throw new PolicyError(path, "至少需要一项");
+  }
+  return out;
+}
+
+function countryList(value: unknown, path: string): string[] {
+  const raw = stringArray(value, path, { unique: false });
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const [index, item] of raw.entries()) {
+    const code = normalizeCountryCode(item);
+    if (!code) {
+      throw new PolicyError(
+        `${path}[${index}]`,
+        "必须是两位 ISO 国家/地区代码",
+      );
+    }
+    if (seen.has(code)) {
+      throw new PolicyError(`${path}[${index}]`, "国家/地区代码重复");
+    }
+    seen.add(code);
+    out.push(code);
+  }
+  return out;
+}
+
+function objectKeysOnly(
+  value: Obj,
+  allowed: readonly string[],
+  path: string,
+): void {
+  checkKeys(value, allowed, path);
+}
+
+export function parsePolicy(input: unknown): Policy {
+  const root = asObject(input, "policy");
+  objectKeysOnly(
+    root,
+    [
+      "version",
+      "providers",
+      "managed",
+      "naming",
+      "ingresses",
+      "healthCheck",
+      "circuitBreaker",
+      "probes",
+      "candidates",
+      "edge01",
+      "edge02",
+      "edge03",
+    ],
+    "policy",
+  );
+
+  const defaults = createDefaultPolicy();
+  const version =
+    root.version === undefined
+      ? 1
+      : numberValue(root.version, "policy.version", { integer: true });
+  if (version !== 1)
+    throw new PolicyError("policy.version", "仅支持 version: 1");
+
+  // -------------------------------------------------------------------------
+  // providers
+  // -------------------------------------------------------------------------
+  const providersRaw = section(root, "providers", "policy");
+  let providers = defaults.providers;
+  if (providersRaw) {
+    checkKeys(providersRaw, ["flower", "imm", "order"], "policy.providers");
+    const readProvider = (key: ProviderKey): { name: string } => {
+      const raw = providersRaw[key];
+      if (raw === undefined) return { ...defaults.providers[key] };
+      const obj = asObject(raw, `policy.providers.${key}`);
+      checkKeys(obj, ["name"], `policy.providers.${key}`);
+      return {
+        name:
+          obj.name === undefined
+            ? defaults.providers[key].name
+            : nonEmptyString(obj.name, `policy.providers.${key}.name`),
+      };
+    };
+    const flower = readProvider("flower");
+    const imm = readProvider("imm");
+    if (flower.name === imm.name) {
+      throw new PolicyError(
+        "policy.providers",
+        "Flower 与 IMM 的 Provider name 不能相同",
+      );
+    }
+    let order = providers.order;
+    if (providersRaw.order !== undefined) {
+      const rawOrder = stringArray(
+        providersRaw.order,
+        "policy.providers.order",
+      );
+      if (
+        rawOrder.length !== PROVIDER_KEYS.length ||
+        !PROVIDER_KEYS.every((key) => rawOrder.includes(key))
+      ) {
+        throw new PolicyError(
+          "policy.providers.order",
+          "必须是 flower 与 imm 的完整排列",
+        );
+      }
+      order = rawOrder as ProviderKey[];
+    }
+    providers = { flower, imm, order };
+  }
+
+  // -------------------------------------------------------------------------
+  // managed
+  // -------------------------------------------------------------------------
+  const managedRaw = section(root, "managed", "policy");
+  let managed = defaults.managed;
+  if (managedRaw) {
+    checkKeys(managedRaw, ["groups", "reorderUse"], "policy.managed");
+    const groupsRaw = managedRaw.groups;
+    let groups = defaults.managed.groups;
+    if (groupsRaw !== undefined) {
+      const g = asObject(groupsRaw, "policy.managed.groups");
+      checkKeys(g, EDGE_IDS, "policy.managed.groups");
+      const read = (id: EdgeId): string =>
+        g[id] === undefined
+          ? defaults.managed.groups[id]
+          : nonEmptyString(g[id], `policy.managed.groups.${id}`);
+      groups = {
+        edge01: read("edge01"),
+        edge02: read("edge02"),
+        edge03: read("edge03"),
+      };
+      if (new Set(Object.values(groups)).size !== EDGE_IDS.length) {
+        throw new PolicyError(
+          "policy.managed.groups",
+          "三个外层组名必须互不相同",
+        );
+      }
+    }
+    const reorderUse =
+      managedRaw.reorderUse === undefined
+        ? defaults.managed.reorderUse
+        : stringArray(managedRaw.reorderUse, "policy.managed.reorderUse");
+    managed = { groups, reorderUse };
+  }
+
+  // -------------------------------------------------------------------------
+  // naming
+  // -------------------------------------------------------------------------
+  const namingRaw = section(root, "naming", "policy");
+  let naming = defaults.naming;
+  if (namingRaw) {
+    checkKeys(namingRaw, ["edge01", "edge02", "edge03"], "policy.naming");
+
+    const readGroup = (
+      edge: "edge01" | "edge02",
+      key: string,
+      fallback: string,
+    ): string => {
+      const raw = section(namingRaw, edge, "policy.naming");
+      if (!raw || raw[key] === undefined) return fallback;
+      return nonEmptyString(raw[key], `policy.naming.${edge}.${key}`);
+    };
+
+    const edge01Raw = namingRaw.edge01;
+    const edge01 = defaults.naming.edge01;
+    if (edge01Raw !== undefined)
+      checkKeys(
+        asObject(edge01Raw, "policy.naming.edge01"),
+        ["auto", "flowerLowMultiplier", "immFallback"],
+        "policy.naming.edge01",
+      );
+    const e1 = {
+      auto: readGroup("edge01", "auto", edge01.auto),
+      flowerLowMultiplier: readGroup(
+        "edge01",
+        "flowerLowMultiplier",
+        edge01.flowerLowMultiplier,
+      ),
+      immFallback: readGroup("edge01", "immFallback", edge01.immFallback),
+    };
+
+    const edge02Raw = namingRaw.edge02;
+    const edge02 = defaults.naming.edge02;
+    if (edge02Raw !== undefined)
+      checkKeys(
+        asObject(edge02Raw, "policy.naming.edge02"),
+        ["auto", "flowerPreferred", "flowerBackup", "immFallback"],
+        "policy.naming.edge02",
+      );
+    const e2 = {
+      auto: readGroup("edge02", "auto", edge02.auto),
+      flowerPreferred: readGroup(
+        "edge02",
+        "flowerPreferred",
+        edge02.flowerPreferred,
+      ),
+      flowerBackup: readGroup("edge02", "flowerBackup", edge02.flowerBackup),
+      immFallback: readGroup("edge02", "immFallback", edge02.immFallback),
+    };
+
+    const e3 = { ...defaults.naming.edge03 };
+    const edge03Raw = namingRaw.edge03;
+    if (edge03Raw !== undefined) {
+      const obj = asObject(edge03Raw, "policy.naming.edge03");
+      checkKeys(
+        obj,
+        [
+          "auto",
+          "flowerLowMultiplierSuffix",
+          "flowerRegularSuffix",
+          "immFallbackSuffix",
+        ],
+        "policy.naming.edge03",
+      );
+      for (const key of Object.keys(e3) as Array<keyof typeof e3>) {
+        const raw = obj[key];
+        if (raw !== undefined) {
+          e3[key] = nonEmptyString(raw, `policy.naming.edge03.${key}`);
+        }
+      }
+    }
+    naming = { edge01: e1, edge02: e2, edge03: e3 };
+  }
+
+  // -------------------------------------------------------------------------
+  // ingresses
+  // -------------------------------------------------------------------------
+  const ingressesRaw = section(root, "ingresses", "policy");
+  const ingresses: Record<ProviderKey, IngressRule[]> = {
+    flower: [],
+    imm: [],
+  };
+  if (ingressesRaw) {
+    checkKeys(ingressesRaw, PROVIDER_KEYS, "policy.ingresses");
+    for (const provider of PROVIDER_KEYS) {
+      const list = ingressesRaw[provider];
+      if (list === undefined) continue;
+      if (!Array.isArray(list)) {
+        throw new PolicyError(`policy.ingresses.${provider}`, "必须是数组");
+      }
+      const ids = new Set<string>();
+      const servers = new Set<string>();
+      const rules: IngressRule[] = [];
+      for (const [index, rawRule] of list.entries()) {
+        const path = `policy.ingresses.${provider}[${index}]`;
+        const rule = asObject(rawRule, path);
+        checkKeys(rule, ["id", "originalServers"], path);
+        if (rule.id === undefined)
+          throw new PolicyError(`${path}.id`, "缺少必填字段");
+        const id = nonEmptyString(rule.id, `${path}.id`);
+        if (id === "unknown")
+          throw new PolicyError(`${path}.id`, "不能使用保留值 unknown");
+        if (ids.has(id)) throw new PolicyError(`${path}.id`, "入口 id 重复");
+        ids.add(id);
+        if (rule.originalServers === undefined) {
+          throw new PolicyError(`${path}.originalServers`, "缺少必填字段");
+        }
+        const originalServers = stringArray(
+          rule.originalServers,
+          `${path}.originalServers`,
+          {
+            emptyOk: false,
+          },
+        );
+        for (const server of originalServers) {
+          if (servers.has(server)) {
+            throw new PolicyError(
+              `${path}.originalServers`,
+              "同一 provider 的 originalServer 映射重复",
+            );
+          }
+          servers.add(server);
+        }
+        rules.push({ id, originalServers });
+      }
+      ingresses[provider] = rules;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // healthCheck / circuitBreaker / probes
+  // -------------------------------------------------------------------------
+  const healthRaw = section(root, "healthCheck", "policy");
+  let healthCheck = defaults.healthCheck;
+  if (healthRaw) {
+    checkKeys(
+      healthRaw,
+      ["url", "intervalSeconds", "timeoutMs", "lazy"],
+      "policy.healthCheck",
+    );
+    const urlValue =
+      healthRaw.url === undefined
+        ? defaults.healthCheck.url
+        : nonEmptyString(healthRaw.url, "policy.healthCheck.url");
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(urlValue);
+    } catch {
+      throw new PolicyError("policy.healthCheck.url", "必须是合法 URL");
+    }
+    if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+      throw new PolicyError("policy.healthCheck.url", "仅支持 http/https");
+    }
+    if (parsedUrl.username || parsedUrl.password) {
+      throw new PolicyError("policy.healthCheck.url", "不得包含凭据");
+    }
+    healthCheck = {
+      url: urlValue,
+      intervalSeconds:
+        healthRaw.intervalSeconds === undefined
+          ? defaults.healthCheck.intervalSeconds
+          : numberValue(
+              healthRaw.intervalSeconds,
+              "policy.healthCheck.intervalSeconds",
+              {
+                integer: true,
+                min: 10,
+                max: 86400,
+              },
+            ),
+      timeoutMs:
+        healthRaw.timeoutMs === undefined
+          ? defaults.healthCheck.timeoutMs
+          : numberValue(healthRaw.timeoutMs, "policy.healthCheck.timeoutMs", {
+              integer: true,
+              min: 100,
+              max: 60000,
+            }),
+      lazy:
+        healthRaw.lazy === undefined
+          ? defaults.healthCheck.lazy
+          : booleanValue(healthRaw.lazy, "policy.healthCheck.lazy"),
+    };
+  }
+
+  const circuitRaw = section(root, "circuitBreaker", "policy");
+  let circuitBreaker = defaults.circuitBreaker;
+  if (circuitRaw) {
+    checkKeys(circuitRaw, ["maxUnknownRatio"], "policy.circuitBreaker");
+    circuitBreaker = {
+      maxUnknownRatio:
+        circuitRaw.maxUnknownRatio === undefined
+          ? defaults.circuitBreaker.maxUnknownRatio
+          : numberValue(
+              circuitRaw.maxUnknownRatio,
+              "policy.circuitBreaker.maxUnknownRatio",
+              {
+                min: 0,
+                max: 1,
+              },
+            ),
+    };
+  }
+
+  const probesRaw = section(root, "probes", "policy");
+  let probes = defaults.probes;
+  if (probesRaw) {
+    checkKeys(probesRaw, ["chatgpt", "claude"], "policy.probes");
+    const chatRaw = section(probesRaw, "chatgpt", "policy.probes");
+    const claudeRaw = section(probesRaw, "claude", "policy.probes");
+    const chatgpt = { ...defaults.probes.chatgpt };
+    if (chatRaw) {
+      checkKeys(chatRaw, ["enabled"], "policy.probes.chatgpt");
+      chatgpt.enabled =
+        chatRaw.enabled === undefined
+          ? defaults.probes.chatgpt.enabled
+          : booleanValue(chatRaw.enabled, "policy.probes.chatgpt.enabled");
+    }
+    let claudeEnabled: boolean = defaults.probes.claude.enabled;
+    if (claudeRaw) {
+      checkKeys(claudeRaw, ["enabled"], "policy.probes.claude");
+      if (claudeRaw.enabled !== undefined) {
+        claudeEnabled = booleanValue(
+          claudeRaw.enabled,
+          "policy.probes.claude.enabled",
+        );
+      }
+    }
+    if (claudeEnabled) {
+      throw new PolicyError(
+        "policy.probes.claude.enabled",
+        "Claude 探针暂未启用，必须保持 false（0 请求）",
+      );
+    }
+    probes = { chatgpt, claude: { enabled: false } };
+  }
+
+  // -------------------------------------------------------------------------
+  // candidates
+  // -------------------------------------------------------------------------
+  const candidatesRaw = section(root, "candidates", "policy");
+  const candidates: Policy["candidates"] = {
+    flowerLowMultiplier: [],
+    edge01: { imm: [] },
+    edge02: { flower: [], imm: [] },
+    edge03: { flower: [], immByCountry: {} },
+  };
+  if (candidatesRaw) {
+    checkKeys(
+      candidatesRaw,
+      ["flowerLowMultiplier", "edge01", "edge02", "edge03"],
+      "policy.candidates",
+    );
+    if (candidatesRaw.flowerLowMultiplier !== undefined) {
+      candidates.flowerLowMultiplier = stringArray(
+        candidatesRaw.flowerLowMultiplier,
+        "policy.candidates.flowerLowMultiplier",
+      );
+    }
+    const e1 = section(candidatesRaw, "edge01", "policy.candidates");
+    if (e1) {
+      checkKeys(e1, ["imm"], "policy.candidates.edge01");
+      if (e1.imm !== undefined) {
+        candidates.edge01.imm = stringArray(
+          e1.imm,
+          "policy.candidates.edge01.imm",
+        );
+      }
+    }
+    const e2 = section(candidatesRaw, "edge02", "policy.candidates");
+    if (e2) {
+      checkKeys(e2, ["flower", "imm"], "policy.candidates.edge02");
+      if (e2.flower !== undefined) {
+        candidates.edge02.flower = stringArray(
+          e2.flower,
+          "policy.candidates.edge02.flower",
+        );
+      }
+      if (e2.imm !== undefined) {
+        candidates.edge02.imm = stringArray(
+          e2.imm,
+          "policy.candidates.edge02.imm",
+        );
+      }
+    }
+    const e3 = section(candidatesRaw, "edge03", "policy.candidates");
+    if (e3) {
+      checkKeys(e3, ["flower", "immByCountry"], "policy.candidates.edge03");
+      if (e3.flower !== undefined) {
+        candidates.edge03.flower = stringArray(
+          e3.flower,
+          "policy.candidates.edge03.flower",
+        );
+      }
+      if (e3.immByCountry !== undefined) {
+        const map = asObject(
+          e3.immByCountry,
+          "policy.candidates.edge03.immByCountry",
+        );
+        const seen = new Set<string>();
+        const immByCountry: Record<string, string[]> = {};
+        for (const [rawCountry, rawNames] of Object.entries(map)) {
+          const country = normalizeCountryCode(rawCountry);
+          if (!country) {
+            throw new PolicyError(
+              `policy.candidates.edge03.immByCountry.${rawCountry}`,
+              "必须是两位 ISO 国家/地区代码",
+            );
+          }
+          if (Object.prototype.hasOwnProperty.call(immByCountry, country)) {
+            throw new PolicyError(
+              `policy.candidates.edge03.immByCountry.${rawCountry}`,
+              "国家/地区代码重复",
+            );
+          }
+          const names = stringArray(
+            rawNames,
+            `policy.candidates.edge03.immByCountry.${rawCountry}`,
+          );
+          for (const name of names) {
+            if (seen.has(name)) {
+              throw new PolicyError(
+                `policy.candidates.edge03.immByCountry.${rawCountry}`,
+                `候选节点在多个国家白名单中重复：${name}`,
+              );
+            }
+            seen.add(name);
+          }
+          immByCountry[country] = names;
+        }
+        candidates.edge03.immByCountry = immByCountry;
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // edge01 / edge02 / edge03
+  // -------------------------------------------------------------------------
+  const edge01Raw = section(root, "edge01", "policy");
+  let edge01 = defaults.edge01;
+  if (edge01Raw) {
+    checkKeys(
+      edge01Raw,
+      ["immFallbackCount", "immMaxLatencyMs"],
+      "policy.edge01",
+    );
+    edge01 = {
+      immFallbackCount:
+        edge01Raw.immFallbackCount === undefined
+          ? defaults.edge01.immFallbackCount
+          : numberValue(
+              edge01Raw.immFallbackCount,
+              "policy.edge01.immFallbackCount",
+              {
+                integer: true,
+                min: 1,
+                max: 8,
+              },
+            ),
+      immMaxLatencyMs:
+        edge01Raw.immMaxLatencyMs === undefined
+          ? defaults.edge01.immMaxLatencyMs
+          : edge01Raw.immMaxLatencyMs === null
+            ? null
+            : numberValue(
+                edge01Raw.immMaxLatencyMs,
+                "policy.edge01.immMaxLatencyMs",
+                {
+                  min: 0,
+                },
+              ),
+    };
+  }
+
+  const edge02Raw = section(root, "edge02", "policy");
+  let edge02 = defaults.edge02;
+  if (edge02Raw) {
+    checkKeys(
+      edge02Raw,
+      [
+        "adFreeRegions",
+        "preferredTtfbMs",
+        "maxTtfbMs",
+        "preferredType",
+        "toleranceMs",
+        "preferredPatterns",
+      ],
+      "policy.edge02",
+    );
+    const preferredTtfbMs =
+      edge02Raw.preferredTtfbMs === undefined
+        ? defaults.edge02.preferredTtfbMs
+        : numberValue(
+            edge02Raw.preferredTtfbMs,
+            "policy.edge02.preferredTtfbMs",
+            { min: 0 },
+          );
+    const maxTtfbMs =
+      edge02Raw.maxTtfbMs === undefined
+        ? defaults.edge02.maxTtfbMs
+        : numberValue(edge02Raw.maxTtfbMs, "policy.edge02.maxTtfbMs", {
+            min: 1,
+          });
+    if (preferredTtfbMs > maxTtfbMs) {
+      throw new PolicyError(
+        "policy.edge02.preferredTtfbMs",
+        "不能大于 policy.edge02.maxTtfbMs",
+      );
+    }
+    let preferredType: "url-test" | "fallback" = defaults.edge02.preferredType;
+    if (edge02Raw.preferredType !== undefined) {
+      if (
+        edge02Raw.preferredType !== "url-test" &&
+        edge02Raw.preferredType !== "fallback"
+      ) {
+        throw new PolicyError(
+          "policy.edge02.preferredType",
+          "必须是 url-test 或 fallback",
+        );
+      }
+      preferredType = edge02Raw.preferredType;
+    }
+    let preferredPatterns = defaults.edge02.preferredPatterns;
+    if (edge02Raw.preferredPatterns !== undefined) {
+      preferredPatterns = stringArray(
+        edge02Raw.preferredPatterns,
+        "policy.edge02.preferredPatterns",
+      );
+      for (const [index, pattern] of preferredPatterns.entries()) {
+        try {
+          new RegExp(pattern);
+        } catch {
+          throw new PolicyError(
+            `policy.edge02.preferredPatterns[${index}]`,
+            "不是合法正则表达式",
+          );
+        }
+      }
+    }
+    edge02 = {
+      adFreeRegions:
+        edge02Raw.adFreeRegions === undefined
+          ? defaults.edge02.adFreeRegions
+          : countryList(edge02Raw.adFreeRegions, "policy.edge02.adFreeRegions"),
+      preferredTtfbMs,
+      maxTtfbMs,
+      preferredType,
+      toleranceMs:
+        edge02Raw.toleranceMs === undefined
+          ? defaults.edge02.toleranceMs
+          : numberValue(edge02Raw.toleranceMs, "policy.edge02.toleranceMs", {
+              min: 0,
+              max: 60000,
+            }),
+      preferredPatterns,
+    };
+  }
+
+  const edge03Raw = section(root, "edge03", "policy");
+  let edge03 = defaults.edge03;
+  if (edge03Raw) {
+    checkKeys(
+      edge03Raw,
+      [
+        "excludedRegions",
+        "minHealthyDepth",
+        "leadNodes",
+        "leadEgressDomains",
+        "maxTiers",
+        "rejectHosting",
+        "maxAbuserScore",
+      ],
+      "policy.edge03",
+    );
+    let maxAbuserScore = defaults.edge03.maxAbuserScore;
+    if (
+      edge03Raw.maxAbuserScore !== undefined &&
+      edge03Raw.maxAbuserScore !== null
+    ) {
+      maxAbuserScore = numberValue(
+        edge03Raw.maxAbuserScore,
+        "policy.edge03.maxAbuserScore",
+        { min: 0 },
+      );
+    }
+    edge03 = {
+      excludedRegions:
+        edge03Raw.excludedRegions === undefined
+          ? defaults.edge03.excludedRegions
+          : countryList(
+              edge03Raw.excludedRegions,
+              "policy.edge03.excludedRegions",
+            ),
+      minHealthyDepth:
+        edge03Raw.minHealthyDepth === undefined
+          ? defaults.edge03.minHealthyDepth
+          : numberValue(
+              edge03Raw.minHealthyDepth,
+              "policy.edge03.minHealthyDepth",
+              {
+                integer: true,
+                min: 1,
+              },
+            ),
+      leadNodes:
+        edge03Raw.leadNodes === undefined
+          ? defaults.edge03.leadNodes
+          : numberValue(edge03Raw.leadNodes, "policy.edge03.leadNodes", {
+              integer: true,
+              min: 1,
+            }),
+      leadEgressDomains:
+        edge03Raw.leadEgressDomains === undefined
+          ? defaults.edge03.leadEgressDomains
+          : numberValue(
+              edge03Raw.leadEgressDomains,
+              "policy.edge03.leadEgressDomains",
+              {
+                integer: true,
+                min: 1,
+              },
+            ),
+      maxTiers:
+        edge03Raw.maxTiers === undefined
+          ? defaults.edge03.maxTiers
+          : numberValue(edge03Raw.maxTiers, "policy.edge03.maxTiers", {
+              integer: true,
+              min: 2,
+              max: 3,
+            }),
+      rejectHosting:
+        edge03Raw.rejectHosting === undefined
+          ? defaults.edge03.rejectHosting
+          : booleanValue(
+              edge03Raw.rejectHosting,
+              "policy.edge03.rejectHosting",
+            ),
+      maxAbuserScore,
+    };
+  }
+
+  const policy: Policy = {
+    version: 1,
+    providers,
+    managed,
+    naming,
+    ingresses,
+    healthCheck,
+    circuitBreaker,
+    probes,
+    candidates,
+    edge01,
+    edge02,
+    edge03,
+  };
+
+  validateNaming(policy);
+  return policy;
+}
+
+function validateNaming(policy: Policy): void {
+  const e1 = policy.naming.edge01;
+  const e2 = policy.naming.edge02;
+  const e3 = policy.naming.edge03;
+
+  if (!e1.auto.startsWith("⚡ E01 · ")) {
+    throw new PolicyError(
+      "policy.naming.edge01.auto",
+      '必须使用统一前缀 "⚡ E01 · "',
+    );
+  }
+  if (!e1.flowerLowMultiplier.startsWith("E01 · ")) {
+    throw new PolicyError(
+      "policy.naming.edge01.flowerLowMultiplier",
+      '隐藏子组必须使用统一前缀 "E01 · "',
+    );
+  }
+  if (!e1.immFallback.startsWith("E01 · ")) {
+    throw new PolicyError(
+      "policy.naming.edge01.immFallback",
+      '隐藏子组必须使用统一前缀 "E01 · "',
+    );
+  }
+  if (!e2.auto.startsWith("⚡ E02 · ")) {
+    throw new PolicyError(
+      "policy.naming.edge02.auto",
+      '必须使用统一前缀 "⚡ E02 · "',
+    );
+  }
+  for (const key of [
+    "flowerPreferred",
+    "flowerBackup",
+    "immFallback",
+  ] as const) {
+    if (!e2[key].startsWith("E02 · ")) {
+      throw new PolicyError(
+        `policy.naming.edge02.${key}`,
+        '隐藏子组必须使用统一前缀 "E02 · "',
+      );
+    }
+  }
+  if (!e3.auto.startsWith("⚡ E03 · ")) {
+    throw new PolicyError(
+      "policy.naming.edge03.auto",
+      '必须使用统一前缀 "⚡ E03 · "',
+    );
+  }
+  for (const key of [
+    "flowerLowMultiplierSuffix",
+    "flowerRegularSuffix",
+    "immFallbackSuffix",
+  ] as const) {
+    if (/[\r\n]/.test(e3[key]) || e3[key].length === 0) {
+      throw new PolicyError(
+        `policy.naming.edge03.${key}`,
+        "必须是非空且不带换行的后缀",
+      );
+    }
+  }
+  if (
+    new Set([
+      e3.flowerLowMultiplierSuffix,
+      e3.flowerRegularSuffix,
+      e3.immFallbackSuffix,
+    ]).size !== 3
+  ) {
+    throw new PolicyError("policy.naming.edge03", "三个层级后缀必须互不相同");
+  }
+
+  // All fixed group names must be globally unique, otherwise proxy groups and
+  // generated filter groups collide in Mihomo.
+  const fixedNames = [
+    policy.managed.groups.edge01,
+    policy.managed.groups.edge02,
+    policy.managed.groups.edge03,
+    e1.auto,
+    e1.flowerLowMultiplier,
+    e1.immFallback,
+    e2.auto,
+    e2.flowerPreferred,
+    e2.flowerBackup,
+    e2.immFallback,
+    e3.auto,
+  ];
+  const seen = new Set<string>();
+  for (const name of fixedNames) {
+    if (seen.has(name)) {
+      throw new PolicyError("policy.naming", `策略组名重复：${name}`);
+    }
+    seen.add(name);
+  }
+}
+
+export function policyFromYaml(text: string): Policy {
+  const doc = parseDocument(text, { uniqueKeys: true });
+  if (doc.errors.length > 0) {
+    throw new PolicyError("policy", doc.errors[0]?.message ?? "YAML 解析失败");
+  }
+  return parsePolicy(doc.toJS());
+}
+
+export async function loadPolicyFile(path: string): Promise<Policy> {
+  return policyFromYaml(await readFile(path, "utf8"));
+}

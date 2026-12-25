@@ -17,3 +17,19 @@ DEPLOY-INFO.md
 .DS_Store
 coverage/
 preview/
+
+# Edge Builder: private inputs, run state, generated outputs and local env files
+# must never be committed to this public repository.
+private/
+state/
+out/
+.env
+.env.*
+!.env.example
+
+# Edge Builder local test / probe scratch directories.
+.tmp/
+tmp/
+test-tmp/
+.test-tmp/
+.vitest-tmp/

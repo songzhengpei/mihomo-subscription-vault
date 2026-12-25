@@ -1,0 +1,159 @@
+# Edge Builder v4 policy TEMPLATE — placeholders only.
+#
+# Copy this file to private/policy.yaml and replace the placeholders locally.
+# Never commit a real policy: it may contain real node names, domains or
+# provider details from a private subscription. Everything below uses the
+# reserved .invalid TLD and is safe to keep in the public repository.
+
+version: 1
+
+providers:
+  flower:
+    name: Flower
+  imm:
+    name: ImmTelecom
+  # Canonical order for provider `use:` lists and managed.reorderUse.
+  order: [flower, imm]
+
+managed:
+  # Only these three outer groups plus the reserved E01/E02/E03 hidden
+  # namespace are written by Edge Builder. Everything else is left untouched.
+  groups:
+    edge01: Edge 01
+    edge02: Edge 02
+    edge03: Edge 03
+  # Explicit allowlist. Only these existing groups get their `use:` order
+  # corrected; every other group is deliberately left alone.
+  reorderUse:
+    - Edge 01
+    - 香港
+    - 台湾
+    - 新加坡
+    - 美国
+    - 日本
+
+naming:
+  # Generated hidden groups must keep the E01/E02/E03 namespace prefix.
+  edge01:
+    auto: "⚡ E01 · 自动主力"
+    flowerLowMultiplier: "E01 · Flower 0.2x"
+    immFallback: "E01 · IMM 精选兜底"
+  edge02:
+    auto: "⚡ E02 · 自动去广告"
+    flowerPreferred: "E02 · Flower 去广告优选"
+    flowerBackup: "E02 · Flower 去广告备选"
+    immFallback: "E02 · IMM 去广告兜底"
+  edge03:
+    auto: "⚡ E03 · 自动AI"
+    # E03 country tiers are named `E03 · T{n} · <COUNTRY>` with children
+    # `E03 · T{n} · <suffix>`.
+    flowerLowMultiplierSuffix: "Flower 低倍率"
+    flowerRegularSuffix: "Flower 常规"
+    immFallbackSuffix: "IMM 兜底"
+
+# Explicit ingress mapping by EXACT originalServer (never guessed from node
+# names). A node whose server is not listed here is reported as `unknown`.
+ingresses:
+  flower:
+    - id: flower-gz
+      originalServers: [flower-gz.example.invalid]
+    - id: flower-sh
+      originalServers: [flower-sh.example.invalid]
+    - id: flower-bj
+      originalServers: [flower-bj.example.invalid]
+  imm:
+    - id: imm-entry-a
+      originalServers: [imm-entry-a.example.invalid]
+    - id: imm-entry-b
+      originalServers: [imm-entry-b.example.invalid]
+
+healthCheck:
+  # Public, token-free health-check endpoint used only by generated automatic
+  # groups (outer `select` groups intentionally carry no health-check fields).
+  url: "https://cp.cloudflare.com/generate_204"
+  intervalSeconds: 300
+  timeoutMs: 5000
+  lazy: true
+
+circuitBreaker:
+  # Strictly greater than this UNKNOWN ratio freezes the affected edge and
+  # reuses its last-verified selection.
+  maxUnknownRatio: 0.5
+
+probes:
+  # Step 4 of Edge 03's serial purity pipeline.
+  chatgpt:
+    enabled: true
+  # Reserved switch, default false. Claude is not implemented yet and always
+  # costs zero requests; setting this to true is rejected by policy validation.
+  claude:
+    enabled: false
+
+candidates:
+  # E01 baseline: the four low-multiplier experimental Flower nodes. E03 also
+  # treats these nodes as its "Flower 低倍率" layer.
+  flowerLowMultiplier:
+    - flower-penny-01
+    - flower-penny-02
+    - flower-penny-03
+    - flower-penny-04
+  edge01:
+    # IMM whitelist: a few nodes spanning both logical entrances.
+    imm:
+      - imm-entry-a-01
+      - imm-entry-a-02
+      - imm-entry-b-01
+      - imm-entry-b-02
+      - imm-entry-a-03
+      - imm-entry-b-03
+  edge02:
+    # Empty list = any Flower node that has a YouTube observation. A non-empty
+    # list restricts candidates to those exact displayNames.
+    flower: []
+    imm:
+      - imm-entry-a-04
+      - imm-entry-b-04
+  edge03:
+    # Empty list = any Flower node that has a complete purity observation.
+    flower: []
+    # Explicit IMM whitelist by expected country; never a full-provider scan.
+    immByCountry:
+      US:
+        - imm-entry-a-05
+        - imm-entry-b-05
+      SG:
+        - imm-entry-a-06
+        - imm-entry-b-06
+
+edge01:
+  immFallbackCount: 4
+  # null disables the hard cap; selection still prefers ingress / egress
+  # diversity and lower latency. 800 is a starting point for a real policy.
+  immMaxLatencyMs: 800
+
+edge02:
+  # Only these recognized no-ad regions pass admission. The list is policy
+  # data and is fully configurable; the planner ranks solely by measured TTFB.
+  adFreeRegions: [RU, CN, AL, MD, MM, BA, BS, AM]
+  preferredTtfbMs: 400
+  maxTtfbMs: 1200
+  preferredType: url-test
+  toleranceMs: 80
+  # Optional temporary preference only. Leave empty for pure TTFB grading.
+  # A match can promote an already-eligible node to "优选", never bypass a gate.
+  preferredPatterns: []
+
+edge03:
+  # Hard early-stop countries from the purity probe; planner double-checks it.
+  excludedRegions: [CN, HK, MO, RU, BY, KP, IR, SY]
+  # Hysteresis: keep the last verified primary country while it still has at
+  # least minHealthyDepth high-purity Flower nodes. A challenger must first
+  # rank strictly ahead in the Flower-only ranking and then satisfy
+  # (nodeLead >= leadNodes) OR (nodeLead >= 0 AND egressLead >= leadEgressDomains).
+  # Only Flower counts/egress feed the country ranking.
+  minHealthyDepth: 3
+  leadNodes: 2
+  leadEgressDomains: 2
+  maxTiers: 2
+  rejectHosting: false
+  maxAbuserScore: null
