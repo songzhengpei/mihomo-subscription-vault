@@ -284,7 +284,6 @@ function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
       signal?.removeEventListener("abort", onAbort);
       resolve();
     }, ms);
-    timer.unref?.();
     const onAbort = (): void => {
       clearTimeout(timer);
       reject(
@@ -381,6 +380,21 @@ function filterResolverConfig(
   }
   if (resolver.dns) {
     const dns = structuredClone(resolver.dns) as Record<string, unknown>;
+    // Never bind a host DNS port (e.g. 0.0.0.0:1053 collides with OpenClash on
+    // host networking) and never pull fake-ip / rule-set / geoip filters into
+    // the isolated probe engine (which deliberately has no rule-providers).
+    for (const forbidden of [
+      "listen",
+      "enhanced-mode",
+      "fake-ip-range",
+      "fake-ip-filter",
+      "fake-ip-filter-mode",
+      "fake-ip-ttl",
+      "fallback",
+      "fallback-filter",
+    ]) {
+      delete dns[forbidden];
+    }
     for (const key of [
       "nameserver-policy",
       "proxy-server-nameserver-policy",

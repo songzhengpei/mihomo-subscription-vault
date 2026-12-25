@@ -294,6 +294,38 @@ describe("validator / layer 2 actual regex hits", () => {
     expect(header.readBigInt64BE(5)).toBe(0n);
     expect(header.readBigInt64BE(13)).toBe(0n);
   });
+
+  it("resolves YAML merge keys (<<: *anchor) before static and regex validation", async () => {
+    const mergedYaml = [
+      "group_auto: &group_auto { type: url-test, use: [Flower] }",
+      "hk_filter: &hk_filter { filter: '(?i)HK' }",
+      "proxy-providers:",
+      "  Flower: { type: http, url: 'https://mock.example.invalid/flower' }",
+      "proxy-groups:",
+      "  - name: HK-Auto",
+      "    <<: [*group_auto, *hk_filter]",
+      "rules: [MATCH,HK-Auto]",
+    ].join("\n");
+    const root = await newTempRoot();
+    const result = await validateOfflineConfig({
+      mainYaml: mergedYaml,
+      providerSnapshots: {
+        Flower:
+          "proxies:\n  - { name: 'HK-01', type: ss, server: 'hk.example.invalid', port: 443 }\n",
+      },
+      mihomoBinary: process.execPath,
+      mihomoArgs: [MOCK_CORE],
+      tempRoot: root,
+    });
+    expect(result.ok, JSON.stringify(result.issues)).toBe(true);
+    expect(result.regexChecks).toEqual([
+      expect.objectContaining({
+        group: "HK-Auto",
+        ok: true,
+        matchedNames: ["HK-01"],
+      }),
+    ]);
+  });
 });
 
 describe("validator / layer 3 offline mihomo -t in a disposable temp copy", () => {

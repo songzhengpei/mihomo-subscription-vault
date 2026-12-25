@@ -543,6 +543,11 @@ describe("mock-e2e / 88 Flower + 106 IMM isolated two-stage scheduling", () => {
       resolver: {
         dns: {
           enable: true,
+          listen: "0.0.0.0:1053",
+          "enhanced-mode": "fake-ip",
+          "fake-ip-range": "198.18.0.1/16",
+          "fake-ip-filter": ["rule-set:private", "+.example.invalid"],
+          "fallback-filter": { geoip: true },
           "nameserver-policy": {
             "+.example.invalid": ["https://resolver.example.invalid/dns-query"],
             "+.unrelated.invalid": ["https://other.example.invalid/dns-query"],
@@ -570,6 +575,12 @@ describe("mock-e2e / 88 Flower + 106 IMM isolated two-stage scheduling", () => {
         "+.example.invalid": ["https://resolver2.example.invalid/dns-query"],
       },
     });
+    const isolatedDns = built.config.dns as Record<string, unknown>;
+    expect(isolatedDns.listen).toBeUndefined();
+    expect(isolatedDns["enhanced-mode"]).toBeUndefined();
+    expect(isolatedDns["fake-ip-range"]).toBeUndefined();
+    expect(isolatedDns["fake-ip-filter"]).toBeUndefined();
+    expect(isolatedDns["fallback-filter"]).toBeUndefined();
     expect(built.config.hosts).toEqual({
       "entry-0.example.invalid": "127.0.0.1",
       "entry-1.example.invalid": "127.0.0.1",

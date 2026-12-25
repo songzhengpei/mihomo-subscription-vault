@@ -93,7 +93,7 @@ function safeRemoteMessage(value: unknown): string {
 }
 
 function parsedYaml(text: string, label: string): unknown {
-  const document = parseDocument(text, { uniqueKeys: true });
+  const document = parseDocument(text, { uniqueKeys: true, merge: true });
   if (document.errors.length > 0) {
     throw new PublishError(
       label === "plan" ? "PLAN_INVALID" : "READBACK_MISMATCH",

@@ -285,7 +285,7 @@ function stringField(value: unknown, key: string): string | undefined {
 }
 
 export function parseMainSource(text: string): MainSource {
-  const document = parseDocument(text, { uniqueKeys: true });
+  const document = parseDocument(text, { uniqueKeys: true, merge: true });
   if (document.errors.length > 0) {
     throw new InputError(
       `main.source.yaml 解析失败：${document.errors[0]?.message ?? "未知错误"}`,
@@ -664,7 +664,7 @@ export function extractVaultMainReferences(
   downloadToken: string,
 ): VaultMainReferences {
   const baseOrigin = vaultOrigin(baseUrl);
-  const document = parseDocument(mainYaml, { uniqueKeys: true });
+  const document = parseDocument(mainYaml, { uniqueKeys: true, merge: true });
   if (document.errors.length > 0) {
     throw new VaultReadOnlyError(
       "MAIN_INVALID",

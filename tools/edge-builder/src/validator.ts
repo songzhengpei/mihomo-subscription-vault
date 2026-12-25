@@ -95,7 +95,7 @@ export function parseConfigDocument(yaml: string): {
   issues: ValidationIssue[];
 } {
   const issues: ValidationIssue[] = [];
-  const document = parseDocument(yaml, { uniqueKeys: true });
+  const document = parseDocument(yaml, { uniqueKeys: true, merge: true });
   if (document.errors.length > 0) {
     pushIssue(
       issues,
