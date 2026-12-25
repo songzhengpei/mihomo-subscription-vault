@@ -61,6 +61,18 @@ proxy-groups:
   # Edge 01 外层说明（保留）
   - name: Edge 01
     type: select
+    icon: https://icons.example.invalid/edge01.png
+    exclude-type: ss
+    disable-udp: false
+    interface-name: eth0
+    routing-mark: 101
+    exclude-filter: "^legacy-owned$"
+    url: https://stale-health.example.invalid/old-e01
+    interval: 9
+    timeout: 999
+    tolerance: 50
+    lazy: false
+    filter: "^old-e01-filter$"
     proxies: # 地区列表注释
       - "香港" # 香港条目注释
       - "⚡ E01 · 自动主力" # 旧自动项注释
@@ -86,6 +98,19 @@ proxy-groups:
   # Edge 02 旧组说明（保留在 map 上）
   - name: Edge 02
     type: fallback
+    icon: https://icons.example.invalid/edge02.png
+    exclude-type: anytls
+    disable-udp: true
+    interface-name: eth1
+    routing-mark: 202
+    exclude-filter: "^must-be-dropped-on-e02$"
+    use: [Flower]
+    url: https://stale-health.example.invalid/old-e02
+    interval: 8
+    timeout: 888
+    tolerance: 44
+    lazy: true
+    filter: "^old-e02-filter$"
     proxies:
       - E02 · Flower 去广告优选
       - E02 · 旧子组
@@ -138,6 +163,12 @@ interface LooseGroup {
   name: string;
   type?: string;
   hidden?: boolean;
+  icon?: string;
+  "exclude-type"?: string;
+  "disable-udp"?: boolean;
+  "interface-name"?: string;
+  "routing-mark"?: number;
+  "exclude-filter"?: string;
   proxies?: string[];
   use?: string[];
   filter?: string;
@@ -219,6 +250,25 @@ describe("yaml-patcher / lossless, controlled, idempotent AST patch", () => {
     ]);
     expect(groups.get("Edge 01")?.use).toEqual(["Flower", "ImmTelecom"]);
     expect(groups.get("Edge 01")?.url).toBeUndefined();
+    expect(groups.get("Edge 01")?.icon).toBe(
+      "https://icons.example.invalid/edge01.png",
+    );
+    expect(groups.get("Edge 01")?.["exclude-filter"]).toBe("^legacy-owned$");
+    expect(groups.get("Edge 01")?.["exclude-type"]).toBe("ss");
+    expect(groups.get("Edge 01")?.["disable-udp"]).toBe(false);
+    expect(groups.get("Edge 01")?.["interface-name"]).toBe("eth0");
+    expect(groups.get("Edge 01")?.["routing-mark"]).toBe(101);
+    for (const stale of [
+      "interval",
+      "timeout",
+      "tolerance",
+      "lazy",
+      "filter",
+    ]) {
+      expect(
+        groups.get("Edge 01")?.[stale as keyof LooseGroup],
+      ).toBeUndefined();
+    }
 
     // Explicit use reorder only; undeclared groups and single-provider groups
     // are never silently expanded or rewritten.
@@ -271,6 +321,15 @@ describe("yaml-patcher / lossless, controlled, idempotent AST patch", () => {
     ]);
     expect(groups.get("Edge 02")?.hidden).toBeUndefined();
     expect(groups.get("Edge 02")?.use).toBeUndefined();
+    expect(groups.get("Edge 02")?.url).toBeUndefined();
+    expect(groups.get("Edge 02")?.["exclude-filter"]).toBeUndefined();
+    expect(groups.get("Edge 02")?.icon).toBe(
+      "https://icons.example.invalid/edge02.png",
+    );
+    expect(groups.get("Edge 02")?.["exclude-type"]).toBe("anytls");
+    expect(groups.get("Edge 02")?.["disable-udp"]).toBe(true);
+    expect(groups.get("Edge 02")?.["interface-name"]).toBe("eth1");
+    expect(groups.get("Edge 02")?.["routing-mark"]).toBe(202);
 
     // Edge 03 was absent from the source: all its groups are appended.
     expect(groups.get("Edge 03")?.type).toBe("select");
@@ -317,6 +376,72 @@ describe("yaml-patcher / lossless, controlled, idempotent AST patch", () => {
     const roundTwo = patchMainYaml(out, planAfter);
     expect(roundTwo.yaml).toBe(out);
     expect(sha256(roundTwo.yaml)).toBe(sha256(out));
+  });
+
+  it("preserves the allowlisted non-conflicting fields on all three outer roots, and only those roots", () => {
+    const { plan } = patcherFixture();
+    const outerFields = [
+      "icon: https://icons.example.invalid/root.png",
+      "exclude-type: ss",
+      "disable-udp: true",
+      "interface-name: eth9",
+      "routing-mark: 303",
+      'exclude-filter: "^edge01-only$"',
+    ];
+    const source = [
+      "proxy-groups:",
+      "  - name: Edge 01",
+      "    type: select",
+      "    proxies: [DIRECT]",
+      ...outerFields.map((line) => `    ${line}`),
+      "    url: https://stale.example.invalid/e01",
+      "  - name: Edge 02",
+      "    type: fallback",
+      "    proxies: [DIRECT, Edge 01]",
+      "    use: [Flower]",
+      ...outerFields.map((line) => `    ${line}`),
+      '    filter: "^stale-e02$"',
+      "  - name: Edge 03",
+      "    type: fallback",
+      "    proxies: [DIRECT]",
+      "    use: [Flower]",
+      ...outerFields.map((line) => `    ${line}`),
+      "    url: https://stale.example.invalid/e03",
+      "  - name: E01 · Flower 0.2x",
+      "    type: fallback",
+      "    proxies: [DIRECT]",
+      "    icon: https://icons.example.invalid/must-be-dropped.png",
+      '    exclude-filter: "^hidden-must-not-keep$"',
+      "    routing-mark: 999",
+      "rules: [MATCH,DIRECT]",
+    ].join("\n");
+    const first = patchMainYaml(source, plan);
+    const groups = parsedGroups(first.yaml);
+    for (const name of ["Edge 01", "Edge 02", "Edge 03"]) {
+      expect(groups.get(name)?.icon).toBe(
+        "https://icons.example.invalid/root.png",
+      );
+      expect(groups.get(name)?.["exclude-type"]).toBe("ss");
+      expect(groups.get(name)?.["disable-udp"]).toBe(true);
+      expect(groups.get(name)?.["interface-name"]).toBe("eth9");
+      expect(groups.get(name)?.["routing-mark"]).toBe(303);
+      expect(groups.get(name)?.type).toBe("select");
+      expect(groups.get(name)?.url).toBeUndefined();
+      expect(groups.get(name)?.filter).toBeUndefined();
+    }
+    expect(groups.get("Edge 01")?.["exclude-filter"]).toBe("^edge01-only$");
+    expect(groups.get("Edge 02")?.["exclude-filter"]).toBeUndefined();
+    expect(groups.get("Edge 03")?.["exclude-filter"]).toBeUndefined();
+    expect(groups.get("Edge 02")?.use).toBeUndefined();
+    expect(groups.get("Edge 03")?.use).toBeUndefined();
+    // Generated hidden groups never inherit any outer presentation fields.
+    expect(groups.get("E01 · Flower 0.2x")?.type).toBe("fallback");
+    expect(groups.get("E01 · Flower 0.2x")?.icon).toBeUndefined();
+    expect(groups.get("E01 · Flower 0.2x")?.["exclude-filter"]).toBeUndefined();
+    expect(groups.get("E01 · Flower 0.2x")?.["routing-mark"]).toBeUndefined();
+    expect(groups.get("⚡ E01 · 自动主力")?.icon).toBeUndefined();
+    expect(groups.get("⚡ E01 · 自动主力")?.["exclude-filter"]).toBeUndefined();
+    expect(patchMainYaml(first.yaml, plan).yaml).toBe(first.yaml);
   });
 
   it("reports a managed-group diff plus explicit use reorders, without touching unrelated groups", () => {

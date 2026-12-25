@@ -9,5 +9,9 @@ export default defineConfig({
     globals: true,
     environment: "node",
     include: ["test/**/*.test.ts"],
+    // Round 2 tests spawn real local mock-engine children. Capping the number
+    // of Vitest workers keeps Windows process/IPC teardown deterministic under
+    // the repository's 16-core default without weakening any test assertion.
+    maxWorkers: 4,
   },
 });

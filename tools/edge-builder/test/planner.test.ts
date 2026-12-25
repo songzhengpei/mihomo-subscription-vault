@@ -198,12 +198,16 @@ describe("planner / Edge 01 select + two-level fallback", () => {
         country: "US",
         flowerHealthy: 4,
         distinctFlowerEgress: 2,
+        residentialFlower: 0,
+        avgAbuserScore: null,
         egressUnknown: 0,
       },
       {
         country: "SG",
         flowerHealthy: 3,
         distinctFlowerEgress: 3,
+        residentialFlower: 0,
+        avgAbuserScore: null,
         egressUnknown: 0,
       },
     ]);
@@ -318,7 +322,45 @@ describe("planner / Edge 01 select + two-level fallback", () => {
     const codes = plan.alerts.map((alert) => alert.code);
     expect(codes).toContain("INGRESS_UNKNOWN");
     expect(codes).toContain("E01_IMM_INGRESS_COVERAGE_UNCONFIRMED");
+    expect(
+      plan.alerts.filter((alert) => alert.code === "INGRESS_UNKNOWN"),
+    ).toEqual([
+      expect.objectContaining({ severity: "warning", edge: "edge01" }),
+    ]);
     expect(plan.status).toBe("ok"); // warning only; coverage is reported, not fabricated
+  });
+
+  it("downgrades INGRESS_UNKNOWN to info when only unselected non-candidate inventory is unknown", () => {
+    const fixture = healthyFixture();
+    fixture.nodes.push(
+      node("imm", "I-stock-unknown", 99, {
+        ingressId: "unknown",
+        originalServer: "unmapped-stock.example.invalid",
+      }),
+    );
+    const plan = buildPlan(fixture);
+    expect(plan.edges.edge01.ingressCoverage.unknownIngressNodes).toBe(0);
+    expect(plan.inventory.providers.imm.unknownIngress).toBe(1);
+    expect(
+      plan.alerts.filter((alert) => alert.code === "INGRESS_UNKNOWN"),
+    ).toEqual([expect.objectContaining({ severity: "info", edge: "edge01" })]);
+    expect(plan.status).toBe("ok");
+  });
+
+  it("warns on INGRESS_UNKNOWN when a selected non-Edge-01 IMM node has an unknown ingress", () => {
+    const fixture = healthyFixture();
+    const ytId = iid("I-yt-01");
+    fixture.nodes = fixture.nodes.map((item) =>
+      item.id === ytId ? { ...item, ingressId: "unknown" } : item,
+    );
+    const plan = buildPlan(fixture);
+    expect(plan.selections.edge02.immFallback).toContain(ytId);
+    expect(plan.edges.edge01.ingressCoverage.unknownIngressNodes).toBe(0);
+    expect(
+      plan.alerts.filter((alert) => alert.code === "INGRESS_UNKNOWN"),
+    ).toEqual([
+      expect.objectContaining({ severity: "warning", edge: "edge01" }),
+    ]);
   });
 });
 
@@ -718,12 +760,16 @@ describe("planner / Edge 03 country ranking, hysteresis and strict same-country 
         country: "US",
         flowerHealthy: 4,
         distinctFlowerEgress: 2,
+        residentialFlower: 0,
+        avgAbuserScore: null,
         egressUnknown: 0,
       },
       {
         country: "SG",
         flowerHealthy: 3,
         distinctFlowerEgress: 3,
+        residentialFlower: 0,
+        avgAbuserScore: null,
         egressUnknown: 0,
       },
     ]);
@@ -958,6 +1004,177 @@ describe("planner / Edge 03 country ranking, hysteresis and strict same-country 
     });
   });
 
+  it("keeps the previous primary below minHealthyDepth when it is still ranked first", () => {
+    const baseline = buildPlan(healthyFixture());
+    const fixture = healthyFixture();
+    const obs = mutableObs(fixture);
+    // US drops to 2 healthy Flower nodes, but SG only has 1. US remains the
+    // top-ranked country, so it is retained even though it is below min depth.
+    obs.google[fid("F-low-03")] = probe("FAIL");
+    obs.google[fid("F-low-04")] = probe("FAIL");
+    obs.google[fid("F-ai-SG-02")] = probe("FAIL");
+    obs.google[fid("F-ai-SG-03")] = probe("FAIL");
+    const plan = buildPlan({
+      ...fixture,
+      lastVerified: lastVerifiedFromPlan(baseline),
+    });
+    expect(plan.edges.edge03.ranking[0]).toMatchObject({
+      country: "US",
+      flowerHealthy: 2,
+    });
+    expect(plan.edges.edge03.hysteresis).toMatchObject({
+      previousPrimary: "US",
+      selectedPrimary: "US",
+      keptPrevious: true,
+      reason: "previous-below-min-depth",
+      challenger: null,
+      nodeLead: null,
+      egressLead: null,
+    });
+  });
+
+  it("breaks Flower-only ties by residentialFlower before avgAbuserScore and ASCII order", () => {
+    const fixture = healthyFixture();
+    const obs = mutableObs(fixture);
+    obs.google[fid("F-low-04")] = probe("FAIL"); // US: 3 Flower.
+    for (const [name, fingerprint] of [
+      ["F-ai-SG-01", "sg-eg-shared"],
+      ["F-ai-SG-02", "sg-eg-shared"],
+      ["F-ai-SG-03", "sg-eg-3"],
+    ] as const) {
+      obs.ipMeta[fid(name)] = pass({
+        country: "SG",
+        egressFingerprint: fingerprint,
+      });
+    }
+    // Both countries now have 3 healthy Flower / 2 distinct egress.
+    // SG has the better (lower) score, but US has three confirmed residential
+    // nodes. The specified key order makes residential count win first.
+    for (const name of ["F-low-01", "F-low-02", "F-low-03"] as const) {
+      obs.ipMeta[fid(name)] = pass({
+        country: "US",
+        egressFingerprint: name === "F-low-03" ? "us-eg-2" : "us-eg-1",
+        hosting: false,
+        abuserScore: 0.9,
+      });
+    }
+    for (const name of FLOWER_AI_SG) {
+      const previous = obs.ipMeta[fid(name)]?.facts;
+      if (!previous) throw new Error("fixture SG metadata missing");
+      obs.ipMeta[fid(name)] = pass({
+        ...previous,
+        hosting: true,
+        abuserScore: 0.01,
+      });
+    }
+    const plan = buildPlan(fixture);
+    expect(plan.edges.edge03.ranking).toEqual([
+      {
+        country: "US",
+        flowerHealthy: 3,
+        distinctFlowerEgress: 2,
+        residentialFlower: 3,
+        avgAbuserScore: 0.9,
+        egressUnknown: 0,
+      },
+      {
+        country: "SG",
+        flowerHealthy: 3,
+        distinctFlowerEgress: 2,
+        residentialFlower: 0,
+        avgAbuserScore: 0.01,
+        egressUnknown: 0,
+      },
+    ]);
+  });
+
+  it("averages only non-degraded valid abuser scores and ranks no-valid-score last", () => {
+    const makeTied = () => {
+      const fixture = healthyFixture();
+      const obs = mutableObs(fixture);
+      obs.google[fid("F-low-04")] = probe("FAIL"); // US: 3 Flower.
+      for (const [name, fingerprint] of [
+        ["F-ai-SG-01", "sg-eg-shared"],
+        ["F-ai-SG-02", "sg-eg-shared"],
+        ["F-ai-SG-03", "sg-eg-3"],
+      ] as const) {
+        obs.ipMeta[fid(name)] = pass({
+          country: "SG",
+          egressFingerprint: fingerprint,
+          hosting: false,
+          abuserScore: 0.5,
+        });
+      }
+      // Keep residential counts equal at 3; vary only the score component.
+      const usFacts = [
+        {
+          name: "F-low-01",
+          egress: "us-eg-1",
+          abuserScore: 0.1,
+          degraded: false,
+        },
+        {
+          name: "F-low-02",
+          egress: "us-eg-1",
+          abuserScore: 0.3,
+          degraded: false,
+        },
+        {
+          name: "F-low-03",
+          egress: "us-eg-2",
+          abuserScore: 99,
+          degraded: true,
+        },
+      ] as const;
+      for (const item of usFacts) {
+        obs.ipMeta[fid(item.name)] = pass({
+          country: "US",
+          egressFingerprint: item.egress,
+          hosting: false,
+          abuserScore: item.abuserScore,
+          degraded: item.degraded,
+        });
+      }
+      return { fixture, obs };
+    };
+
+    const first = makeTied();
+    const firstPlan = buildPlan(first.fixture);
+    // 99 is degraded and must be excluded: (0.1 + 0.3) / 2 = 0.2, not 33.13.
+    expect(firstPlan.edges.edge03.ranking[0]).toMatchObject({
+      country: "US",
+      residentialFlower: 3,
+      flowerHealthy: 3,
+      avgAbuserScore: 0.2,
+    });
+    expect(firstPlan.edges.edge03.ranking[1]).toMatchObject({
+      country: "SG",
+      residentialFlower: 3,
+      avgAbuserScore: 0.5,
+    });
+
+    const second = makeTied();
+    for (const name of ["F-low-01", "F-low-02", "F-low-03"] as const) {
+      const previous = second.obs.ipMeta[fid(name)]?.facts;
+      if (!previous) throw new Error("fixture US metadata missing");
+      second.obs.ipMeta[fid(name)] = pass({
+        ...previous,
+        abuserScore: 0.01,
+        degraded: true,
+      });
+    }
+    const noValidPlan = buildPlan(second.fixture);
+    expect(noValidPlan.edges.edge03.ranking[0]).toMatchObject({
+      country: "SG",
+      avgAbuserScore: 0.5,
+    });
+    expect(noValidPlan.edges.edge03.ranking[1]).toMatchObject({
+      country: "US",
+      avgAbuserScore: null,
+      residentialFlower: 3,
+    });
+  });
+
   it("enforces excluded regions and required purity checks", () => {
     const fixture = healthyFixture();
     const obs = mutableObs(fixture);
@@ -972,12 +1189,16 @@ describe("planner / Edge 03 country ranking, hysteresis and strict same-country 
         country: "US",
         flowerHealthy: 3,
         distinctFlowerEgress: 2,
+        residentialFlower: 0,
+        avgAbuserScore: null,
         egressUnknown: 0,
       },
       {
         country: "SG",
         flowerHealthy: 2,
         distinctFlowerEgress: 2,
+        residentialFlower: 0,
+        avgAbuserScore: null,
         egressUnknown: 0,
       },
     ]);

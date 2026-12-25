@@ -138,6 +138,7 @@ describe("reporter / evidence-preserving Markdown with strict secret redaction",
 
     const adsRow = rows.get("F-yt-IT-ads");
     expect(adsRow).toBeDefined();
+    expect(adsRow).toContain("| YT:IT |");
     expect(adsRow).toContain("youtube=FAIL");
     expect(adsRow).toContain("未入选：E02：youtube=FAIL");
 
@@ -184,6 +185,48 @@ describe("reporter / evidence-preserving Markdown with strict secret redaction",
 
     // Deterministic rendering for identical context.
     expect(renderReport(reportOptions)).toBe(report);
+  });
+
+  it("shows YT:<gl> country fallback and the country ranking tie-breakers", () => {
+    const fixture = healthyFixture();
+    const ipMeta = fixture.observations.ipMeta as Record<
+      string,
+      ProbeObservation<IpMetaFacts>
+    >;
+    for (const name of ["F-low-01", "F-low-02", "F-low-03", "F-low-04"]) {
+      const observation = ipMeta[makeNodeId("flower", name)];
+      if (!observation?.facts) throw new Error("fixture US metadata missing");
+      observation.facts = {
+        ...observation.facts,
+        hosting: false,
+        abuserScore: 0.12,
+      };
+    }
+    for (const name of ["F-ai-SG-01", "F-ai-SG-02", "F-ai-SG-03"]) {
+      const observation = ipMeta[makeNodeId("flower", name)];
+      if (!observation?.facts) throw new Error("fixture SG metadata missing");
+      observation.facts = {
+        ...observation.facts,
+        hosting: true,
+        abuserScore: 0.3,
+      };
+    }
+    const plan = buildPlan(fixture);
+    const report = renderReport({
+      plan,
+      policy: fixture.policy,
+      nodes: fixture.nodes,
+      observations: fixture.observations,
+    });
+    expect(report).toContain(
+      "Flower 高纯净 4 个，独立出口指纹 2 个（缺指纹 0 个），住宅型(hosting=false) 4 个，平均 abuserScore 0.120",
+    );
+    expect(report).toContain(
+      "Flower 高纯净 3 个，独立出口指纹 3 个（缺指纹 0 个），住宅型(hosting=false) 0 个，平均 abuserScore 0.300",
+    );
+    const adsRow = nodeRows(report).get("F-yt-IT-ads");
+    expect(adsRow).toContain("| YT:IT |");
+    expect(nodeRows(report).get("F-yt-RU-fast")).toContain("| YT:RU |");
   });
 
   it("sanitizes URL credentials, query tokens and subscription/DoH-looking paths", () => {

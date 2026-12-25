@@ -40,6 +40,8 @@ export interface ProbeObservation<TFacts = Record<string, unknown>> {
 
 export interface ConnectivityFacts {
   latencyMs?: number;
+  status?: number;
+  reason?: string;
   /**
    * Optional opaque egress identifier. A 204 probe normally cannot learn it;
    * Round 2 may attach a cached fingerprint from another probe.
@@ -54,6 +56,10 @@ export interface YoutubeFacts {
   gl?: string | null;
   premiumUnavailable?: boolean | null;
   status?: number;
+  /** Probe-side diagnosis; never raw response content. */
+  reason?: string;
+  truncated?: boolean;
+  bytesRead?: number;
 }
 
 export interface IpMetaFacts {
@@ -65,6 +71,7 @@ export interface IpMetaFacts {
   source?: string;
   /** True when the primary metadata source failed and no risk/hosting score exists. */
   degraded?: boolean;
+  reason?: string;
 }
 
 export interface PlannerObservations {
@@ -230,6 +237,10 @@ export interface CountryRankingEntry {
   flowerHealthy: number;
   /** Distinct opaque egress fingerprints among those Flower nodes. */
   distinctFlowerEgress: number;
+  /** Flower nodes positively confirmed as non-hosting (hosting === false). */
+  residentialFlower: number;
+  /** Mean of valid non-degraded abuser scores; null when none is available. */
+  avgAbuserScore: number | null;
   egressUnknown: number;
 }
 
@@ -684,14 +695,36 @@ export function buildPlan(input: PlannerInput): Plan {
       );
     }
   }
-  if (
-    e01Plan.ingressCoverage.unknownIngressNodes > 0 ||
-    inventory.providers.imm.unknownIngress > 0
-  ) {
+  const e01CandidateUnknownIngress = new Set<string>();
+  for (const name of policy.candidates.edge01.imm) {
+    const candidate = byName.imm.get(name);
+    if (candidate?.ingressId === "unknown") {
+      e01CandidateUnknownIngress.add(candidate.id);
+    }
+  }
+  const selectedUnknownIngress = new Set<string>();
+  const selectedImmIds = uniqueIds(
+    sel01.immFallback,
+    sel02.immFallback,
+    ...sel03.tiers.map((tier) => tier.immFallback),
+  );
+  for (const id of selectedImmIds) {
+    if (nodeIndex.get(id)?.ingressId === "unknown") {
+      selectedUnknownIngress.add(id);
+    }
+  }
+  if (e01CandidateUnknownIngress.size > 0 || selectedUnknownIngress.size > 0) {
     addAlert(
       "warning",
       "INGRESS_UNKNOWN",
-      `IMM 节点的 ingressId 为 unknown：清单中 ${inventory.providers.imm.unknownIngress} 个，Edge 01 当前选中 ${e01Plan.ingressCoverage.unknownIngressNodes} 个；无法由 policy.ingresses 按 originalServer 确认入口。`,
+      `IMM 节点的 ingressId 为 unknown：Edge 01 候选中 ${e01CandidateUnknownIngress.size} 个，当前已选 IMM 中 ${selectedUnknownIngress.size} 个；无法由 policy.ingresses 按 originalServer 确认入口。`,
+      "edge01",
+    );
+  } else if (inventory.providers.imm.unknownIngress > 0) {
+    addAlert(
+      "info",
+      "INGRESS_UNKNOWN",
+      `IMM 库存中有 ${inventory.providers.imm.unknownIngress} 个节点 ingressId 为 unknown；它们不在 Edge 01 候选中且未被选择，仅作低优先级提示，不影响自动选择。`,
       "edge01",
     );
   }
@@ -1268,6 +1301,8 @@ interface PurityEvaluation {
   country: string | null;
   egressFingerprint: string | null;
   degradedIpMeta: boolean;
+  residential: boolean;
+  abuserScore: number | null;
 }
 
 function evaluateAiPurity(
@@ -1282,6 +1317,8 @@ function evaluateAiPurity(
       country: null,
       egressFingerprint: null,
       degradedIpMeta: false,
+      residential: false,
+      abuserScore: null,
     };
   }
   const facts = meta.facts;
@@ -1298,7 +1335,18 @@ function evaluateAiPurity(
     facts.egressFingerprint.length > 0
       ? facts.egressFingerprint
       : null;
-  const base = { country, egressFingerprint, degradedIpMeta: degraded };
+  const residential = facts.hosting === false;
+  const abuserScore =
+    !degraded && finiteNonNegative(facts.abuserScore)
+      ? facts.abuserScore
+      : null;
+  const base = {
+    country,
+    egressFingerprint,
+    degradedIpMeta: degraded,
+    residential,
+    abuserScore,
+  };
   if (!country) return { ...base, pure: false };
   if (policy.edge03.excludedRegions.includes(country)) {
     return { ...base, pure: false };
@@ -1333,6 +1381,9 @@ interface CountryStat {
   flowerNodes: NormalizedNode[];
   egress: Set<string>;
   egressUnknown: number;
+  residentialFlower: number;
+  abuserScoreSum: number;
+  abuserScoreCount: number;
 }
 
 interface FreshEdge03 {
@@ -1425,6 +1476,9 @@ function computeFreshEdge03(
         flowerNodes: [],
         egress: new Set<string>(),
         egressUnknown: 0,
+        residentialFlower: 0,
+        abuserScoreSum: 0,
+        abuserScoreCount: 0,
       };
       statByCountry.set(evaluated.country, stat);
     }
@@ -1432,6 +1486,11 @@ function computeFreshEdge03(
     if (evaluated.egressFingerprint)
       stat.egress.add(evaluated.egressFingerprint);
     else stat.egressUnknown += 1;
+    if (evaluated.residential) stat.residentialFlower += 1;
+    if (evaluated.abuserScore !== null) {
+      stat.abuserScoreSum += evaluated.abuserScore;
+      stat.abuserScoreCount += 1;
+    }
   }
   for (const stat of statByCountry.values()) {
     stat.flowerNodes.sort(
@@ -1444,12 +1503,19 @@ function computeFreshEdge03(
       country: stat.country,
       flowerHealthy: stat.flowerNodes.length,
       distinctFlowerEgress: stat.egress.size,
+      residentialFlower: stat.residentialFlower,
+      avgAbuserScore:
+        stat.abuserScoreCount > 0
+          ? stat.abuserScoreSum / stat.abuserScoreCount
+          : null,
       egressUnknown: stat.egressUnknown,
     }))
     .sort(
       (a, b) =>
         b.flowerHealthy - a.flowerHealthy ||
         b.distinctFlowerEgress - a.distinctFlowerEgress ||
+        b.residentialFlower - a.residentialFlower ||
+        compareNullableNumberAsc(a.avgAbuserScore, b.avgAbuserScore) ||
         asciiCompare(a.country, b.country),
     );
 
@@ -1574,7 +1640,7 @@ function decidePrimary(
       selectedPrimary: top,
       summary: makeSummary(
         top,
-        false,
+        top === previous,
         "previous-below-min-depth",
         topOther,
         nodeLead,
@@ -1611,6 +1677,14 @@ function decidePrimary(
       egressLead,
     ),
   };
+}
+
+/** Ascending numeric comparison with "no valid score" last. */
+function compareNullableNumberAsc(a: number | null, b: number | null): number {
+  if (a === null && b === null) return 0;
+  if (a === null) return 1;
+  if (b === null) return -1;
+  return a - b;
 }
 
 function buildEdge03Plan(

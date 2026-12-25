@@ -80,6 +80,20 @@ const GROUP_FIELD_ORDER = [
 const GROUP_FIELD_SET = new Set<string>(GROUP_FIELD_ORDER);
 
 /**
+ * The three outer select groups are the only human-facing roots.  These are
+ * template-owned presentation/routing knobs that the builder does not manage;
+ * keeping them avoids stripping the operator's client-side preferences on
+ * every run.  They must never be preserved on generated (hidden) groups.
+ */
+const PRESERVED_OUTER_FIELDS = [
+  "icon",
+  "exclude-type",
+  "disable-udp",
+  "interface-name",
+  "routing-mark",
+] as const;
+
+/**
  * Applies a validated Plan to the authoritative local main.source.yaml through
  * yaml's Document AST. Only these groups are touched:
  *   - the three managed outer Edge groups;
@@ -136,7 +150,7 @@ export function patchMainYaml(sourceYaml: string, plan: Plan): PatchResult {
     }
     const desired = desiredByName.get(name);
     if (desired) {
-      reconcileGroupMap(doc, item as YAMLMap, desired);
+      reconcileGroupMap(doc, item as YAMLMap, desired, plan);
       handled.add(name);
       nextItems.push(item);
     } else if (isManagedNamespaceName(name, plan)) {
@@ -154,7 +168,7 @@ export function patchMainYaml(sourceYaml: string, plan: Plan): PatchResult {
     const spec = desiredByName.get(name);
     if (!spec) continue;
     const map = doc.createNode({}) as YAMLMap;
-    reconcileGroupMap(doc, map, spec);
+    reconcileGroupMap(doc, map, spec, plan);
     groupsNode.items.push(map);
     handled.add(name);
   }
@@ -321,6 +335,7 @@ function reconcileGroupMap(
   doc: YamlDocument,
   map: YAMLMap,
   spec: ManagedGroupSpec,
+  plan: Plan,
 ): void {
   const entries = fieldEntries(spec);
   const oldPairs = new Map<string, Pair>();
@@ -352,8 +367,23 @@ function reconcileGroupMap(
       nextItems.push(pair);
     }
   }
-  // Fields not present in the desired spec are intentionally dropped: a
-  // managed group is rebuilt from its declared definition on every run.
+  // Only the three human-facing outer selects keep a small allowlist of
+  // template-owned fields.  Everything else is rebuilt from the declared
+  // definition: in particular stale url/interval/timeout/tolerance/lazy/filter
+  // (and old `use` on Edge 02/03) must not survive a structural rewrite.
+  const outerNames = new Set(Object.values(plan.managed.groups));
+  if (outerNames.has(spec.name)) {
+    const preservedKeys: string[] = [...PRESERVED_OUTER_FIELDS];
+    if (spec.name === plan.managed.groups.edge01) {
+      preservedKeys.push("exclude-filter");
+    }
+    for (const key of preservedKeys) {
+      const oldPair = oldPairs.get(key);
+      if (!oldPair) continue;
+      oldPairs.delete(key);
+      nextItems.push(oldPair);
+    }
+  }
   map.items = nextItems;
 }
 

@@ -49,7 +49,8 @@ const DIFF_STATUS_TEXT: Record<GroupDiffStatus, string> = {
 const HYSTERESIS_TEXT: Record<HysteresisReason, string> = {
   "no-previous": "无上一轮主选，直接取 Flower 排名第一",
   "previous-not-ranked": "上一轮主选本轮不在高纯净 Flower 排名中，改取排名第一",
-  "previous-below-min-depth": "上一轮主选低于最低健康纵深，改取排名第一",
+  "previous-below-min-depth":
+    "上一轮主选低于最低健康纵深，改取排名第一（若仍排名第一则保持原主选）",
   "previous-kept":
     "上一轮主选仍满足最低健康纵深，且没有排名更靠前并达到显著领先阈值的挑战国，保持不变",
   "challenger-significant-lead":
@@ -560,10 +561,12 @@ function renderNodeDetails(
       (probe) => `${probe}=${probeState(observations, probe, id)}`,
     ).join(" · ");
     const rawCountry = observations.ipMeta?.[id]?.facts?.country;
-    const country =
-      typeof rawCountry === "string"
-        ? (normalizeCountryCode(rawCountry) ?? "—")
-        : "—";
+    const metaCountry =
+      typeof rawCountry === "string" ? normalizeCountryCode(rawCountry) : null;
+    const rawGl = observations.youtube?.[id]?.facts?.gl;
+    const youtubeGl =
+      typeof rawGl === "string" ? normalizeCountryCode(rawGl) : null;
+    const country = metaCountry ?? (youtubeGl ? `YT:${youtubeGl}` : "—");
     const ttfb = observations.youtube?.[id]?.facts?.ttfbMs;
     const ttfbText = finiteNumber(ttfb) ? `${ttfb} ms` : "—";
     const latency = observations.connectivity?.[id]?.facts?.latencyMs;
@@ -755,8 +758,12 @@ export function renderReport(options: RenderReportOptions): string {
   } else {
     push("- Flower-only 国家排名（仅高纯净 Flower 节点；IMM 不参与）：");
     e3.ranking.forEach((entry, index) => {
+      const averageScore =
+        entry.avgAbuserScore === null
+          ? "无有效分"
+          : entry.avgAbuserScore.toFixed(3);
       push(
-        `  ${index + 1}. ${inlineCode(entry.country)} — Flower 高纯净 ${entry.flowerHealthy} 个，独立出口指纹 ${entry.distinctFlowerEgress} 个（缺指纹 ${entry.egressUnknown} 个）`,
+        `  ${index + 1}. ${inlineCode(entry.country)} — Flower 高纯净 ${entry.flowerHealthy} 个，独立出口指纹 ${entry.distinctFlowerEgress} 个（缺指纹 ${entry.egressUnknown} 个），住宅型(hosting=false) ${entry.residentialFlower} 个，平均 abuserScore ${averageScore}`,
       );
     });
   }
