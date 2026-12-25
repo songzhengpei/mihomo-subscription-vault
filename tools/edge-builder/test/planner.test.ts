@@ -89,7 +89,11 @@ describe("planner / Edge 01 select + two-level fallback", () => {
     expect(outer01.type).toBe("select");
     expect(outer01.hidden).toBeUndefined();
     expect(outer01.use).toEqual(["Flower", "ImmTelecom"]);
-    expect(outer01.proxies).toEqual([plan.edges.edge01.groupNames.auto]);
+    expect(outer01.proxies).toEqual([
+      plan.edges.edge01.groupNames.auto,
+      plan.edges.edge01.groupNames.flowerLowMultiplier,
+      plan.edges.edge01.groupNames.immFallback,
+    ]);
     expect(outer01.url).toBeUndefined();
 
     const auto01 = group(plan, plan.edges.edge01.groupNames.auto);
@@ -301,6 +305,8 @@ describe("planner / Edge 01 select + two-level fallback", () => {
     expect(plan.edges.edge01.preservedGroups).toEqual(["香港", "台湾", "日本"]);
     expect(group(plan, plan.edges.edge01.groupNames.outer).proxies).toEqual([
       plan.edges.edge01.groupNames.auto,
+      plan.edges.edge01.groupNames.flowerLowMultiplier,
+      plan.edges.edge01.groupNames.immFallback,
       "香港",
       "台湾",
       "日本",
@@ -1502,6 +1508,12 @@ describe("planner / Edge 03 country ranking, hysteresis and strict same-country 
 
     const plan = buildPlan(fixture);
     expect(plan.status).toBe("ok");
+    expect(group(plan, "Edge 01").proxies).toEqual([
+      "⚡ E01 · Main",
+      "E01 · 优选",
+      "E01 · 备选",
+      "E01 · IMM 备用",
+    ]);
     expect(group(plan, "⚡ E01 · Main").proxies).toEqual([
       "E01 · 优选",
       "E01 · 备选",

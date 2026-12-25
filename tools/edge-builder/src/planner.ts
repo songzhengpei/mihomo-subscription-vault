@@ -2321,7 +2321,9 @@ function buildEdge01Groups(
     );
   }
   const outerProxies =
-    autoChildren.length > 0 ? [names.auto, ...preserved] : [...preserved];
+    autoChildren.length > 0
+      ? [names.auto, ...autoChildren, ...preserved]
+      : [...preserved];
   return [
     selectGroup(
       policy.managed.groups.edge01,

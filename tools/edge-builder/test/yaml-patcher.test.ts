@@ -241,10 +241,12 @@ describe("yaml-patcher / lossless, controlled, idempotent AST patch", () => {
     expect(outJs.rules).toEqual(["MATCH,DIRECT"]);
 
     const groups = parsedGroups(out);
-    // Edge 01: auto first, then original region groups; use order fixed.
+    // Edge 01: auto first, then E01 subgroups, then original region groups; use order fixed.
     expect(groups.get("Edge 01")?.type).toBe("select");
     expect(groups.get("Edge 01")?.proxies).toEqual([
       "⚡ E01 · 自动主力",
+      "E01 · Flower 0.2x",
+      "E01 · IMM 精选兜底",
       "香港",
       "台湾",
     ]);
