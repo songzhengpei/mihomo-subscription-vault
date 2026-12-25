@@ -2,6 +2,7 @@ import type { ProbeObservation, YoutubeFacts } from "../planner";
 import {
   DESKTOP_BROWSER_USER_AGENT,
   ProbeRequestError,
+  extractNodeErrorCode,
   isAbortError,
   probeHttpRequest,
   throwIfAborted,
@@ -9,7 +10,7 @@ import {
 } from "./http";
 
 export const DEFAULT_YOUTUBE_PREMIUM_URL = "https://www.youtube.com/premium";
-export const YOUTUBE_READ_LIMIT_BYTES = 256 * 1024;
+export const YOUTUBE_READ_LIMIT_BYTES = 2048 * 1024;
 export const YOUTUBE_HEADERS = Object.freeze({
   Cookie: "SOCS=CAI",
   "Accept-Language": "en-US,en;q=0.9",
@@ -221,6 +222,7 @@ export async function probeYoutube(
     };
   } catch (error) {
     if (options.signal?.aborted || isAbortError(error)) throw error;
+    const errorCode = extractNodeErrorCode(error);
     return {
       state: "UNKNOWN",
       facts: {
@@ -228,6 +230,7 @@ export async function probeYoutube(
           error instanceof ProbeRequestError
             ? error.code.toLowerCase()
             : "network",
+        ...(errorCode ? { errorCode } : {}),
       },
     };
   }

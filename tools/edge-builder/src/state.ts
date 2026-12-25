@@ -314,12 +314,19 @@ export const DEFAULT_PROBE_TTL_MS: Readonly<Record<CachedProbeType, number>> = {
 export const CURRENT_PROBE_VERSIONS: Readonly<Record<CachedProbeType, number>> =
   {
     connectivity: 1,
-    youtube: 1,
+    youtube: 2,
     ipMeta: 1,
     google: 1,
-    gemini: 1,
+    gemini: 2,
     chatgpt: 1,
   };
+
+/** Only definitive PASS / FAIL observations are persisted; UNKNOWN is never cached. */
+export function isCacheableObservationState(
+  state: ProbeObservation["state"],
+): boolean {
+  return state === "PASS" || state === "FAIL";
+}
 
 const CACHED_PROBE_TYPES = new Set<string>(Object.keys(DEFAULT_PROBE_TTL_MS));
 
@@ -518,8 +525,11 @@ export async function writeProbeCacheEntry<TFacts>(
   identity: ProbeCacheIdentity,
   observation: ProbeObservation<TFacts>,
   options: WriteProbeCacheOptions = {},
-): Promise<ProbeCacheEntry<TFacts>> {
+): Promise<ProbeCacheEntry<TFacts> | null> {
   assertIdentity(identity);
+  if (!isCacheableObservationState(observation.state)) {
+    return null;
+  }
   const probeVersion =
     identity.probeVersion ?? CURRENT_PROBE_VERSIONS[identity.probeType];
   const now =

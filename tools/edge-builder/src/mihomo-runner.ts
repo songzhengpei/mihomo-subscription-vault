@@ -40,6 +40,7 @@ import {
 import type { IpMetaEndpoints } from "./probes/ip-meta";
 import {
   CURRENT_PROBE_VERSIONS,
+  isCacheableObservationState,
   readCachedProbe,
   writeProbeCacheEntry,
   type CachedProbeType,
@@ -1025,9 +1026,11 @@ interface PreparedStagePlan {
 async function prepareStagePlans(
   plans: readonly NodeProbePlan[],
   chatgptEnabled: boolean,
+  excludedRegions: readonly string[],
   cache: RunnerCacheAccess | null,
   observations: MutablePlannerObservations,
 ): Promise<{ pending: PreparedStagePlan[]; cachedNodeIds: NodeId[] }> {
+  const excludedSet = new Set(excludedRegions.map((c) => c.toUpperCase()));
   const pending: PreparedStagePlan[] = [];
   const cachedNodeIds: NodeId[] = [];
   for (const plan of plans) {
@@ -1039,6 +1042,47 @@ async function prepareStagePlans(
         if (observation) {
           cached[probe] = observation as ProbeObservation<unknown>;
           storeObservation(observations, plan.node.id, probe, observation);
+        }
+      }
+      // Deterministically derive downstream AI SKIPPED steps from cached
+      // early-stop verdicts so UNKNOWN/SKIPPED never need to be stored in cache.
+      if (plan.suites.ai) {
+        const ipMeta = cached.ipMeta as
+          | ProbeObservation<IpMetaFacts>
+          | undefined;
+        const ipCountry =
+          typeof ipMeta?.facts?.country === "string"
+            ? ipMeta.facts.country.toUpperCase()
+            : null;
+        if (ipMeta && (ipMeta.state === "FAIL" || (ipCountry !== null && excludedSet.has(ipCountry)))) {
+          for (const step of ["google", "gemini", "chatgpt"] as const) {
+            if (!required.includes(step) || cached[step] !== undefined) continue;
+            const obs: ProbeObservation = {
+              state: "SKIPPED",
+              facts: { reason: "ip-meta-not-pass" },
+            };
+            cached[step] = obs;
+            storeObservation(observations, plan.node.id, step, obs);
+          }
+        } else if (cached.google?.state === "FAIL") {
+          for (const step of ["gemini", "chatgpt"] as const) {
+            if (!required.includes(step) || cached[step] !== undefined) continue;
+            const obs: ProbeObservation = {
+              state: "SKIPPED",
+              facts: { reason: "google-not-pass" },
+            };
+            cached[step] = obs;
+            storeObservation(observations, plan.node.id, step, obs);
+          }
+        } else if (cached.gemini?.state === "FAIL") {
+          if (required.includes("chatgpt") && cached.chatgpt === undefined) {
+            const obs: ProbeObservation = {
+              state: "SKIPPED",
+              facts: { reason: "gemini-not-pass" },
+            };
+            cached.chatgpt = obs;
+            storeObservation(observations, plan.node.id, "chatgpt", obs);
+          }
         }
       }
     }
@@ -1093,7 +1137,9 @@ async function persistFreshObservations(
         item.plan.node.id,
         probe,
       );
-      if (!observation) continue;
+      if (!observation || !isCacheableObservationState(observation.state)) {
+        continue;
+      }
       await cache.write(item.plan.node, probe, observation);
     }
   }
@@ -1294,6 +1340,7 @@ interface ExecuteStageInput {
   random: () => number;
   executeProbe: NodeProbeExecutor;
   chatgptEnabled: boolean;
+  excludedRegions: readonly string[];
   binary: string;
   args: readonly string[];
   resolver?: EngineResolverConfig;
@@ -1318,6 +1365,7 @@ async function executeStage(
   const prepared = await prepareStagePlans(
     input.plans,
     input.chatgptEnabled,
+    input.excludedRegions,
     input.cache,
     input.observations,
   );
@@ -1567,6 +1615,7 @@ export async function runIsolatedProbes(
     random,
     executeProbe: executor,
     chatgptEnabled: options.policy.probes.chatgpt.enabled,
+    excludedRegions: options.policy.edge03.excludedRegions,
     binary,
     args: options.mihomoArgs ?? [],
     resolver: options.resolver,
@@ -1612,6 +1661,7 @@ export async function runIsolatedProbes(
     random,
     executeProbe: executor,
     chatgptEnabled: options.policy.probes.chatgpt.enabled,
+    excludedRegions: options.policy.edge03.excludedRegions,
     binary,
     args: options.mihomoArgs ?? [],
     resolver: options.resolver,

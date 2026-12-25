@@ -172,7 +172,7 @@ describe("state / probe cache TTL, identity and privacy", () => {
     const entry = await writeProbeCacheEntry(dir, identity, observation, {
       now: 1_000,
     });
-    expect(entry.expiresAt).toBe(1_000 + DEFAULT_PROBE_TTL_MS.connectivity);
+    expect(entry?.expiresAt).toBe(1_000 + DEFAULT_PROBE_TTL_MS.connectivity);
     const raw = await readFile(join(dir, PROBE_CACHE_FILE), "utf8");
     for (const sentinel of [
       "203.0.113.77",
@@ -256,7 +256,7 @@ describe("state / probe cache TTL, identity and privacy", () => {
     await writeProbeCacheEntry(
       dir,
       identity,
-      { state: "UNKNOWN" },
+      { state: "PASS" },
       { now: 10_000, ttlMs: 100 },
     );
     expect(
@@ -292,6 +292,45 @@ describe("state / probe cache TTL, identity and privacy", () => {
       probeType: "google",
       configFingerprint: "fp-a",
     });
+  });
+
+  it("never persists UNKNOWN or SKIPPED observations and bumps youtube/gemini probe versions to 2", async () => {
+    expect(CURRENT_PROBE_VERSIONS.youtube).toBe(2);
+    expect(CURRENT_PROBE_VERSIONS.gemini).toBe(2);
+    const dir = await newStateDir();
+    const identity = {
+      configFingerprint: "fp-unknown",
+      probeVersion: CURRENT_PROBE_VERSIONS.gemini,
+      probeType: "gemini" as const,
+    };
+    const unknownEntry = await writeProbeCacheEntry(
+      dir,
+      identity,
+      { state: "UNKNOWN", facts: { reason: "network" } },
+      { now: 20_000 },
+    );
+    expect(unknownEntry).toBeNull();
+    const skippedEntry = await writeProbeCacheEntry(
+      dir,
+      identity,
+      { state: "SKIPPED", facts: { reason: "google-not-pass" } },
+      { now: 20_000 },
+    );
+    expect(skippedEntry).toBeNull();
+    expect(await readCachedProbe(dir, identity, { now: 20_001 })).toBeNull();
+    const cache = await loadProbeCache(dir);
+    expect(Object.keys(cache.entries)).toEqual([]);
+
+    const failEntry = await writeProbeCacheEntry(
+      dir,
+      identity,
+      { state: "FAIL", facts: { reason: "faq-or-support-redirect" } },
+      { now: 20_000 },
+    );
+    expect(failEntry?.observation.state).toBe("FAIL");
+    expect(await readCachedProbe(dir, identity, { now: 20_001 })).toMatchObject(
+      { state: "FAIL" },
+    );
   });
 
   it("fails closed with StateError on corrupt cache JSON/structure", async () => {

@@ -7,6 +7,7 @@ import type {
 import {
   DESKTOP_BROWSER_USER_AGENT,
   ProbeRequestError,
+  extractNodeErrorCode,
   isAbortError,
   probeHttpRequest,
   throwIfAborted,
@@ -47,6 +48,7 @@ export type AiPurityCachedObservations = Partial<
 export type AiStepFacts = {
   status?: number;
   reason: string;
+  errorCode?: string;
 } & Record<string, unknown>;
 
 export interface AiPurityFacts {
@@ -190,6 +192,7 @@ export async function probeGoogle(
     return { state: "FAIL", facts: { status, reason: `http-${status}` } };
   } catch (error) {
     if (options.signal?.aborted || isAbortError(error)) throw error;
+    const errorCode = extractNodeErrorCode(error);
     return {
       state: "UNKNOWN",
       facts: {
@@ -197,6 +200,7 @@ export async function probeGoogle(
           error instanceof ProbeRequestError
             ? error.code.toLowerCase()
             : "network",
+        ...(errorCode ? { errorCode } : {}),
       },
     };
   }
@@ -323,6 +327,7 @@ export async function probeGemini(
     return { state: "UNKNOWN", facts: { status, reason: `http-${status}` } };
   } catch (error) {
     if (options.signal?.aborted || isAbortError(error)) throw error;
+    const errorCode = extractNodeErrorCode(error);
     return {
       state: "UNKNOWN",
       facts: {
@@ -330,6 +335,7 @@ export async function probeGemini(
           error instanceof ProbeRequestError
             ? error.code.toLowerCase()
             : "network",
+        ...(errorCode ? { errorCode } : {}),
       },
     };
   }
@@ -401,6 +407,7 @@ export async function probeChatGPT(
     return { state: "FAIL", facts: { status, reason: `http-${status}` } };
   } catch (error) {
     if (options.signal?.aborted || isAbortError(error)) throw error;
+    const errorCode = extractNodeErrorCode(error);
     return {
       state: "UNKNOWN",
       facts: {
@@ -408,6 +415,7 @@ export async function probeChatGPT(
           error instanceof ProbeRequestError
             ? error.code.toLowerCase()
             : "network",
+        ...(errorCode ? { errorCode } : {}),
       },
     };
   }

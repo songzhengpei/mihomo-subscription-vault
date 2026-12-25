@@ -59,6 +59,8 @@ export interface YoutubeFacts {
   status?: number;
   /** Probe-side diagnosis; never raw response content. */
   reason?: string;
+  /** Non-sensitive underlying Node network/parser error code. */
+  errorCode?: string;
   truncated?: boolean;
   bytesRead?: number;
 }
@@ -72,6 +74,8 @@ export interface IpMetaFacts {
   source?: string;
   /** True when the primary metadata source failed and no risk/hosting score exists. */
   degraded?: boolean;
+  /** Non-sensitive primary source failure code when degraded (e.g. http-429, timeout). */
+  primaryFailure?: string;
   reason?: string;
 }
 

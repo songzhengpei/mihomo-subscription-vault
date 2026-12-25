@@ -494,10 +494,12 @@ describe("probeIpMeta / three-level failover and privacy", () => {
       country: "FR",
       source: "ipinfo.io",
       degraded: true,
+      primaryFailure: "http-429",
       hosting: null,
       abuserScore: null,
       egressFingerprint: fingerprintEgressIp(backupIp),
     });
+    expect(server.requests[0]?.headers["user-agent"]).toContain("Chrome/");
     expect(server.requests.map((request) => pathName(request.url))).toEqual([
       "/ipapi",
       "/ipinfo",
@@ -839,5 +841,39 @@ describe("probeAiPurity / orthogonal serial early-stop pipeline", () => {
     expect(env.hit("/app")).toBe(0);
     expect(env.hit("/search")).toBe(1);
     expect(env.hit("/")).toBe(1);
+  });
+
+  it("handles >16 KiB response headers on Gemini via 64 KiB maxHeaderSize and records errorCode on network errors", async () => {
+    const hugeCsp = `default-src 'self' ${"https://static.example.invalid ".repeat(800)}`;
+    expect(Buffer.byteLength(hugeCsp)).toBeGreaterThan(20_000);
+    const env = await aiServer({
+      gemini: (_req, res) => {
+        res.writeHead(200, {
+          "content-type": "text/html",
+          "content-security-policy": hugeCsp,
+        });
+        res.end("<html>Gemini OK</html>");
+      },
+    });
+    const ok = await probeAiPurity(env.options);
+    expect(ok.gemini.state).toBe("PASS");
+    expect(ok.state).toBe("PASS");
+
+    const errorServer = await serve((_req, res) => {
+      res.socket?.destroy();
+    });
+    const broken = await probeAiPurity({
+      ...env.options,
+      endpoints: {
+        ...env.options.endpoints,
+        gemini: `${errorServer.baseUrl}/app`,
+      },
+    });
+    expect(broken.gemini.state).toBe("UNKNOWN");
+    expect(broken.gemini.facts?.errorCode).toBe("ECONNRESET");
+  });
+
+  it("sets YOUTUBE_READ_LIMIT_BYTES to 2 MiB while still cutting stream early on match", () => {
+    expect(YOUTUBE_READ_LIMIT_BYTES).toBe(2048 * 1024);
   });
 });

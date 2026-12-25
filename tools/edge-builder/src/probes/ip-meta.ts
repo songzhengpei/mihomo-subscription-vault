@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { IpMetaFacts, ProbeObservation } from "../planner";
 import { normalizeCountryCode } from "../policy";
 import {
+  DESKTOP_BROWSER_USER_AGENT,
   ProbeRequestError,
   probeHttpRequest,
   throwIfAborted,
@@ -178,10 +179,19 @@ function requestFailure(error: unknown): AttemptFailure {
   return "network";
 }
 
+function primaryFailureCode(attempt: Attempt | undefined): string | undefined {
+  if (!attempt || !attempt.failure) return undefined;
+  if (attempt.failure === "http-error" && typeof attempt.status === "number") {
+    return `http-${attempt.status}`;
+  }
+  return attempt.failure;
+}
+
 function factsFor(
   parsed: ParsedSource,
   source: IpMetaSource,
   degraded: boolean,
+  primaryFailure?: string,
 ): IpMetaFacts {
   return {
     country: parsed.country,
@@ -190,6 +200,7 @@ function factsFor(
     abuserScore: parsed.abuserScore,
     source,
     degraded,
+    ...(primaryFailure ? { primaryFailure } : {}),
   };
 }
 
@@ -223,7 +234,10 @@ export async function probeIpMeta(
         signal: options.signal,
         proxyUrl: options.proxyUrl,
         maxBytes,
-        headers: { Accept: "application/json,text/plain;q=0.9,*/*;q=0.1" },
+        headers: {
+          Accept: "application/json,text/plain;q=0.9,*/*;q=0.1",
+          "User-Agent": DESKTOP_BROWSER_USER_AGENT,
+        },
       });
     } catch (error) {
       const failure = requestFailure(error);
@@ -241,9 +255,12 @@ export async function probeIpMeta(
       attempts[attempts.length - 1]!.failure = "invalid-response";
       return null;
     }
+    const primaryFailure = degraded
+      ? primaryFailureCode(attempts[0])
+      : undefined;
     return {
       state: "PASS",
-      facts: factsFor(parsed, source, degraded),
+      facts: factsFor(parsed, source, degraded, primaryFailure),
       evidence: { attempts: structuredClone(attempts) },
     };
   };
@@ -275,6 +292,7 @@ export async function probeIpMeta(
   );
   if (backupTwo) return backupTwo;
 
+  const primaryFailure = primaryFailureCode(attempts[0]);
   return {
     state: "UNKNOWN",
     facts: {
@@ -284,6 +302,7 @@ export async function probeIpMeta(
       abuserScore: null,
       source: "unavailable",
       degraded: true,
+      ...(primaryFailure ? { primaryFailure } : {}),
     },
     evidence: { attempts: structuredClone(attempts) },
   };

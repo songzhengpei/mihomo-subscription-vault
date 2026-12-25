@@ -14,10 +14,33 @@ export type ProbeRequestErrorCode =
 export const DESKTOP_BROWSER_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
+/** 64 KiB header cap so large CSP/Set-Cookie headers (e.g. Gemini) do not trip Node's 16 KiB default. */
+export const DEFAULT_MAX_HEADER_SIZE = 65_536;
+
+const SAFE_ERROR_CODE = /^[A-Z][A-Z0-9_]{1,47}$/;
+
+/** Extracts only a non-sensitive ASCII error code (never raw URLs, IPs, or messages). */
+export function extractNodeErrorCode(error: unknown): string | undefined {
+  if (error instanceof ProbeRequestError) return error.errorCode;
+  if (typeof error !== "object" || error === null) return undefined;
+  const direct = (error as { code?: unknown }).code;
+  if (typeof direct === "string" && SAFE_ERROR_CODE.test(direct)) return direct;
+  const cause = (error as { cause?: unknown }).cause;
+  if (typeof cause === "object" && cause !== null) {
+    const nested = (cause as { code?: unknown }).code;
+    if (typeof nested === "string" && SAFE_ERROR_CODE.test(nested)) {
+      return nested;
+    }
+  }
+  return undefined;
+}
+
 export class ProbeRequestError extends Error {
   constructor(
     public readonly code: ProbeRequestErrorCode,
     message: string,
+    /** Non-sensitive underlying Node error code, e.g. HPE_HEADER_OVERFLOW / ECONNRESET. */
+    public readonly errorCode?: string,
   ) {
     super(message);
     this.name = "ProbeRequestError";
@@ -139,6 +162,7 @@ function openConnectTunnel(
       port: Number(proxy.port || "80"),
       method: "CONNECT",
       path: authority,
+      maxHeaderSize: DEFAULT_MAX_HEADER_SIZE,
       headers: {
         Host: authority,
         ...(proxyAuthorization(proxy)
@@ -155,7 +179,11 @@ function openConnectTunnel(
     connect.setTimeout(0);
     connect.once("error", (error) =>
       fail(
-        new ProbeRequestError("PROXY", `代理 CONNECT 失败：${error.message}`),
+        new ProbeRequestError(
+          "PROXY",
+          `代理 CONNECT 失败：${error.message}`,
+          extractNodeErrorCode(error),
+        ),
       ),
     );
     connect.once("connect", (response, socket, head) => {
@@ -183,7 +211,13 @@ function openConnectTunnel(
         resolve(tunnelSocket as tls.TLSSocket);
       });
       tunnelSocket.once("error", (error) =>
-        fail(new ProbeRequestError("PROXY", `代理 TLS 失败：${error.message}`)),
+        fail(
+          new ProbeRequestError(
+            "PROXY",
+            `代理 TLS 失败：${error.message}`,
+            extractNodeErrorCode(error),
+          ),
+        ),
       );
     });
     connect.end();
@@ -226,6 +260,7 @@ async function issueRequest(
       method: options.method ?? "GET",
       path: `${target.pathname}${target.search}`,
       headers: headersWithHost(headers, target.host),
+      maxHeaderSize: DEFAULT_MAX_HEADER_SIZE,
       createConnection: () => tlsSocket,
     } as RequestOptions);
     onRequest(request);
@@ -266,18 +301,21 @@ async function issueRequest(
       method: options.method ?? "GET",
       path: target.href,
       headers: extraProxyHeaders,
+      maxHeaderSize: DEFAULT_MAX_HEADER_SIZE,
       agent: false,
     });
   } else if (target.protocol === "https:") {
     request = https.request(target, {
       method: options.method ?? "GET",
       headers,
+      maxHeaderSize: DEFAULT_MAX_HEADER_SIZE,
       agent: false,
     });
   } else {
     request = http.request(target, {
       method: options.method ?? "GET",
       headers,
+      maxHeaderSize: DEFAULT_MAX_HEADER_SIZE,
       agent: false,
     });
   }
@@ -412,6 +450,7 @@ export async function probeHttpRequest(
     throw new ProbeRequestError(
       "NETWORK",
       error instanceof Error ? error.message : String(error),
+      extractNodeErrorCode(error),
     );
   } finally {
     clearTimeout(timeout);

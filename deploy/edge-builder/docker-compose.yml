@@ -12,7 +12,6 @@ services:
     # Host networking keeps the isolated 127.0.0.1 probe listeners and outbound
     # traffic in the iStoreOS host namespace for the GID 65534 bypass rule.
     network_mode: host
-    init: true
     read_only: true
     tmpfs:
       - /tmp:size=128m
