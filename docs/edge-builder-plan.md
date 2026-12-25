@@ -1,241 +1,165 @@
-# Mihomo 主配置 `Edge 01 / 02 / 03` 自动化筛选与生成系统设计方案（v3 · 架构收口定稿）
+# Mihomo 主配置 `Edge 01 / 02 / 03` 自动化筛选与生成系统 — 架构规范与施工任务书（v4 · 最终定稿）
 
-> 文档状态：已完成独立架构复审与收口定稿，待拍板后进入 M1（云端实现与纯本地 Mock / 离线内核验证）。  
-> 文档中的所有域名、节点名、Token 与配置路径均为占位示例，不包含任何生产凭据或真实订阅链接。
-
----
-
-## 1. 系统定位与不可逾越的边界
-
-本工具定位为一个**独立、轻量、可随时停用的本地自动化配置构建 CLI**：读取权威本地模板与订阅中心缓存快照 → 在国内家庭宽带低频克制探测 → 生成可解释的 `plan.json` 与无损补丁后的 `main` 配置 → 本地校验 → 由用户显式确认后发布至统一订阅中心。
-
-核心硬边界：
-1. **核心业务零侵入**：`src/` 保持 `main` `d83bbb0` 冻结不动；新代码完全隔离在 `tools/edge-builder/`（含独立 `tsconfig.json` / `vitest.config.ts`）与 `deploy/edge-builder/`。
-2. **明确单一权威编辑权（Single Source of Truth）**：
-   - **本地私有原稿 `private/main.source.yaml`** 是主配置的唯一权威编辑源（人工维护 DNS、规则、锚点与 Provider；Edge Builder 仅更新声明托管的策略组区域）。
-   - **Vault（统一订阅中心）** 承担分发、版本留痕、托管同步与只读快照缓存。
-   - **禁止**使用 `GET /api/providers/main/versions/:id/yaml` 作为无损编辑原稿（经核实该接口返回经 `yaml.dump(noRefs: true)` 重序列化的 `profile.yaml`，会丢失手写注释与 `&airportPrivateDNS` 锚点，破坏 `imm-main-sync` 托管同步）。
-3. **三条清晰的网络与风控边界（实事求是，不含糊承诺）**：
-   - **云端开发 / CI 阶段**：100% 离线与本地 Mock，**0 外部真实请求**，严禁访问个人机场订阅、专属 DoH 或真实机场节点。
-   - **家庭宽带探测阶段**：Builder **0 机场订阅面板拉取**（只读本地文件或 Vault 已缓存快照）；仅在家庭宽带直连（iStoreOS `GID 65534`）下启动最小隔离 Mihomo，按需正常连接本次精选候选节点（IMM 仅 6–10 个候选，仅解析其用到的 2 个入口域名，与正常单客户端上网行为一致）。
-   - **显式发布阶段（`publish`）**：承认调用 `POST /api/providers/main/upload` 会按现有 Vault 机制触发 `imm-main-sync` 与派生同步（已由家庭中继 v2 保护其解析出口走家庭宽带），并在发布前确认链路状态、发布后执行回读验收。
+> **文档角色**：最终架构规范（Single Source of Truth for Implementation）。由主架构师定稿并把关每轮验收与最终上线；执行端（本地开发 Agent）须严格按本规范分轮交付并提交证据复核。  
+> **安全声明**：本仓库为公开仓库。文档中的所有域名、节点名、Token 与路径均为占位示例，**严禁将任何真实订阅链接、个人域名、节点凭据或运行产物提交至 Git**。
 
 ---
 
-## 2. 上游拓扑、Mihomo 语义与排序契约
+## 1. 核心架构红线（不可违反）
 
-### 2.1 两家机场拓扑与流量定位
-- **Flower（主力，大流量优先）**：约 88 个有效节点（`ss`），3 个入口（`gz` / `sh` / `bj`）。全局优先走 Flower。
+1. **订阅中心核心冻结**：严禁修改 `src/` 目录下任何代码（`main` 分支 `d83bbb0` 保持冻结）。所有新增代码必须完全独立存放在 `tools/edge-builder/` 与 `deploy/edge-builder/`。
+2. **权威编辑权与单向数据流**：
+   - 本地私有文件 `private/main.source.yaml` 是主配置的**唯一权威编辑原稿**（人工维护 DNS、规则、`&airportPrivateDNS` 锚点与 Provider；Edge Builder 仅更新声明托管的策略组）。
+   - **严禁**从 `GET /api/providers/main/versions/:id/yaml` 回拉历史配置作为编辑原稿（该接口返回经 `yaml.dump(noRefs: true)` 重序列化的 `profile.yaml`，会永久销毁注释与 `&airportPrivateDNS` 锚点，破坏 `imm-main-sync`）。
+   - Vault 仅用于：只读缓存快照读取、发布分发、版本历史留痕与托管同步。
+3. **三条网络与风控边界**：
+   - **开发与测试阶段（Round 1–3）**：100% 本地 Mock 与离线回环测试，**严禁访问真实机场订阅、查询专属 DoH 或探测真实机场节点**。
+   - **家庭宽带实测阶段（须主架构师验收 + 用户拍板后方可触发）**：Builder **0 机场订阅面板拉取**（只读本地文件或 Vault 已缓存快照）；仅在家庭宽带直连（iStoreOS `GID 65534` 或已确认国内直连的本机）下通过最小隔离 Mihomo 探测精选候选子集。
+   - **显式发布阶段（`publish`）**：承认调用 `POST /api/providers/main/upload` 会按既有 Vault 机制触发 `imm-main-sync`（经已收口的家庭中继 v2 出口），并在发布后执行同步状态检查与分发回读验收。
+4. **敏感信息隔离**：在写入任何业务代码之前，必须先更新 `.gitignore` 忽略 `private/`、`state/`、`out/`、`.env` 与本地测试临时目录；`report.md` 默认脱敏，不输出完整订阅 URL、Token、节点密码与敏感域名。
+
+---
+
+## 2. 上游拓扑与三个出口组最终结构规范
+
+### 2.1 上游机场定位
+- **Flower（主力，大流量优先）**：约 88 个有效节点（`ss`），3 个入口（`gz` / `sh` / `bj`）。全局优先用 Flower。
 - **IMM（ImmTelecom，少流量、严风控，仅作兜底与少量精选）**：约 106 个有效节点（`anytls`），2 个独立国内入口，使用个人专属 DoH。**严禁全量扫描**。
-- **三个出口组流量体量**：`Edge 01`（主力日常） > `Edge 03`（AI 与 Google） > `Edge 02`（YouTube 去广告）。
+- **流量排序**：`Edge 01`（主力日常） > `Edge 03`（AI 与 Google） > `Edge 02`（YouTube 去广告）。
 
-### 2.2 Mihomo 排序与健康检查契约（收口修正）
-1. **层间严格有序，同层保留 Provider 原顺序**：
-   - Mihomo `filter` 只过滤不重排。为避免给每个单节点建隐藏组导致健康检查膨胀，**第一版明确约定：评分决定“入选资格”与“层间优先级（`proxies:` 顺序）”，同一隐藏子组内部保持 Provider 原有顺序**。
-   - 如个别场景确需细分优先级（例如 `Edge 01` 的 IMM 双入口先后顺序、`Edge 02` 的 Flower 荷兰 01/02 置顶），仅按极少逻辑分层（2–3 个隐藏子组）表达，绝不按单节点铺开。
-2. **受控修正 `use:` 顺序**：
-   - 不全局盲扫所有策略组；仅对 `policy.yaml` 中显式声明的 `managed.reorderUse` 列表将 `[ImmTelecom, Flower]` 修正为 `[Flower, ImmTelecom]`。
-3. **动态 Provider 引用 + 离线漂移检查**：
-   - 隐藏子组继续通过 `use:` + 精确转义正则 `filter:` 引用 Provider，保持与后续机场订阅更新自动兼容；同时提供零探测命令 `edge-builder inspect` 随时检查机场是否改名或删除了已选节点。
-4. **运行时健康与构建期纯净度的真实语义**：
-   - 明确约定：`Edge 03` 的“严格锁单国家”语义为——**在最近一次可信构建确定的高纯净国家与节点名单内，按 Mihomo 运行时健康检查结果执行同国内故障转移**；构建完成后的实时出口变化由后续低频重跑或手动触发收敛。
+### 2.2 Mihomo 排序与控制权契约
+- Mihomo `filter` 只过滤不重排；节点顺序由 `proxies:` 顺序 → `use:` 顺序 → Provider 内原顺序决定。
+- **层间严格有序，同层保留 Provider 原顺序**：评分决定“入选资格”与“层间优先级（`proxies:` 顺序）”，同一隐藏子组内部保持 Provider 原序，不按单节点炸开隐藏组。
+- **人类最高控制权（外层 `select` + 首项自动分层 `fallback`）**：三个出口组顶层均采用 `type: select`，第 1 项固定为自动分层 `fallback` 组（平时默认选中，享受全自动故障转移）；当发生突发故障或需要人工指定线路时，用户可在客户端直接点选下方选项立刻锁定、绝不被 `fallback` 抢回。
+- **受控修正 `use:` 顺序**：仅对 `policy.yaml` 中显式声明的 `managed.reorderUse` 列表将 `[ImmTelecom, Flower]` 修正为 `[Flower, ImmTelecom]`，不全局盲扫误伤刻意单选某一机场的组。
+- 所有隐藏自动子组使用统一前缀（`E01 · ` / `E02 · ` / `E03 · `）及 `hidden: true`（外层 `select` 直接暴露给用户点选的分组按需设 `hidden: true` 以保持面板整洁，同时仍可在父 `select` 组内测延迟与点选），每次运行幂等重建。
 
----
-
-## 3. 目录结构与极简 CLI 交互（拒绝碎片化体验）
-
-### 3.1 独立工程目录
+### 2.3 `Edge 01`（主力日常 + 紧急手动全量托底）
 ```text
-mihomo-subscription-vault/
-├── tools/edge-builder/           # 独立 TypeScript 子工程（零改动 src/）
-│   ├── tsconfig.json             # 独立类型检查配置
-│   ├── vitest.config.ts          # 独立测试配置（含本地 Mock 与 Worker 集成测试）
-│   ├── policy.example.yaml       # 策略、探针开关、显式入口映射与白名单模板
-│   ├── src/
-│   │   ├── cli.ts                # 极简 CLI：run / publish / inspect
-│   │   ├── policy.ts             # 策略校验与默认值
-│   │   ├── inputs.ts             # 本地权威原稿 + Vault 只读快照加载 + 节点身份归一化
-│   │   ├── state.ts              # 轻量状态管理（lock、cache、last-verified、runs/）
-│   │   ├── mihomo-runner.ts      # 临时隔离 Mihomo（仅内联候选子集、禁后台 health-check）
-│   │   ├── probes/
-│   │   │   ├── connectivity.ts   # Edge 01：单次轻量 204 连通/延迟
-│   │   │   ├── youtube.ts        # Edge 02：单次轻量 GET /premium（流式截断）
-│   │   │   └── ai-purity.ts      # Edge 03：串行早停管道（IP/ASN → Google/Gemini → OpenAI；Claude 默认关）
-│   │   ├── planner.ts            # 纯函数规划器：四态判定 + 熔断 + 国家滞后 → plan.json
-│   │   ├── yaml-patcher.ts       # yaml Document AST 无损补丁器（保注释/锚点）
-│   │   ├── validator.ts          # 静态结构校验 + 有效命中核对 + 离线 mihomo -t
-│   │   ├── reporter.ts           # 默认脱敏的 Markdown 报告与托管组 Diff
-│   │   └── publisher.ts          # 构建期 CAS 上传 + 同步状态判定 + 分发回读验收
-│   └── test/
-│       ├── planner.test.ts       # 规划、四态熔断、国家滞后、双入口约束单元测试
-│       ├── yaml-patcher.test.ts  # AST 保注释/保 &airportPrivateDNS 锚点幂等测试
-│       ├── mock-probe.test.ts    # 本地 Mock 88 Flower + 106 IMM 端到端探测测试
-│       ├── mihomo-behavior.test.ts # 固定版本 Mihomo 离线回环行为验证（顺序/切/回切/空组）
-│       └── vault-publish.test.ts # 直接复用现有 Worker 测试设施验证 CAS/部分失败/回读
-└── deploy/edge-builder/          # iStoreOS Docker 直连封装（首选生产探测环境）
-    ├── Dockerfile                # node:24-alpine + 固定版本官方 Mihomo
-    ├── docker-compose.yml        # user: "${EDGE_UID:-1000}:65534" 宽带直连 + 私有卷挂载
-    └── .env.example
+Edge 01 (type: select)           ← 保持现有外层架构习惯，修正 use: [Flower, ImmTelecom]
+├── ⚡ E01 · 自动主力              (type: fallback，平时默认选中；仅盯 8 个精选节点，绝不塞其余全量节点)
+│   ├── E01 · Flower 0.2x         (hidden: true, type: fallback, use: [Flower], 4 个低倍率实验性节点)
+│   └── E01 · IMM 精选兜底         (hidden: true, type: fallback, use: [ImmTelecom], ~4 个跨双入口/不同落地低延迟 IMM)
+├── [保留原模板现有地区分组：港/台/新/美/日等，且在 reorderUse 中修正各自 use: [Flower, ImmTelecom]]
+└── use: [Flower, ImmTelecom]     ← 全量单节点按「Flower 在前、IMM 在后」平铺托底，紧急救火秒点秒锁
 ```
+- **核心约束**：`⚡ E01 · 自动主力` 中 4 个 Flower 0.2x 全挂时，**绝不经过 Flower 普通节点过渡**，直接 `fallback` 到约 4 个精选 IMM 节点（优先横跨 IMM 双独立入口与不同落地 IP）。不再在自动 `fallback` 内额外堆叠其余 180 个全量节点，既避免客户端后台测速风控，又通过外层 `select` 保留全部节点与地区分组的即时手动接管权。
 
-### 3.2 极简 3 命令工作流（兼顾体验与确定性）
-既保留“**发布的是已审阅的确定产物，绝不在发布时悄悄重测**”，又避免把日常使用拆成 6–7 条繁琐命令：
-
-1. **`edge-builder run`**（默认一键预览，**不发布**）
-   - 自动完成：环境防呆检查 → 锁定快照与构建期基准 `mainVersion` → 加载缓存 / 家庭宽带受控探测 → 生成不可变 `plan.json` → 无损渲染 `main.generated.yaml` → 静态 + `mihomo -t` 校验 → 输出 `report.md` 与托管组 Diff。
-   - 常用参数：
-     - `--from-cache` / `--offline`：零真实探测，直接复用已有观测结果重算 `plan.json` 与重渲染（调排序策略极快）。
-     - `--probe`：显式允许真实网络探测（在非明确配置自动探测时提供清晰边界，避免误触）。
-2. **`edge-builder publish [--run <id>]`**（显式发布已审阅产物）
-   - 默认读取最近一次通过校验的运行目录（或指定 `--run <id>`），**绝不重新探测或重新渲染**：
-   - 复核 `flower` / `imm` 快照摘要是否漂移 → 携带**构建开始时记录的 `baselineMainVersion`** 作为 `X-Vault-Expected-Version` 上传 → 校验响应体中的 `mainConfigSync` / `aggregateFailed` / `settingsSaved` → 回读 `GET /config/main/<DOWNLOAD_TOKEN>` 核验目标策略组与托管引用 → 通过后更新 `state/last-verified.json` 并归档发布回执。
-3. **`edge-builder inspect`**（零真实探测的配置漂移巡检）
-   - 仅读本地原稿与 Vault 已缓存快照，检查当前线上 `Edge 01 / 02 / 03` 已选节点是否被机场改名、删除、或破坏双入口覆盖。适合挂高频/每周定时巡检，完全零风控成本。
-
-### 3.3 双环境支持定位
-- **iStoreOS Docker（`GID 65534`）**：**首选正式探测与定时运行环境**（复用现有家庭中继的宽带直连网络基础；支持手动 `docker compose run --rm` 与宿主机低频 crontab）。
-- **国内 PC 本地 CLI**：原生共享同一套代码，适合离线调策略、运行 `inspect`、或在用户确认本机处于国内直连（未开全局代理套娃）时应急运行，无需额外跨平台复杂封装。
-
----
-
-## 4. 防风控、并发与节点模型设计
-
-### 4.1 节点统一身份模型（解耦名称、原始域名与逻辑入口）
-所有节点在加载后统一归一化为：
-```ts
-interface NormalizedNode {
-  provider: "Flower" | "ImmTelecom";
-  displayName: string;          // 当前节点名称（用于最终 filter 正则）
-  originalServer: string;       // 原始 server 字段（域名或 IP）
-  port: number;
-  protocol: string;
-  ingressId: string | "unknown";// 逻辑入口：优先由 policy 显式映射，其次原始 server 特征，绝不纯靠名称猜
-  configFingerprint: string;    // 协议/地址/端口/TLS 核心指纹（用于检测“同名换实”漂移与缓存键）
-}
-```
-- **IMM 双入口识别**：优先在 `policy.yaml` 中维护显式逻辑入口映射（按 `originalServer` 域名/模式或显式分组白名单）；当无法可靠识别时标为 `unknown`，在报告中提示“双入口覆盖未确认”而不虚构覆盖成功。
-
-### 4.2 家庭宽带并发与轻量硬护栏
-取消过度复杂的 6 维持久化账本，保留 **3 道简单且绝对可靠的硬护栏**：
-1. **单实例文件锁（`state/run.lock`）**：防止手动与定时任务并发重入。
-2. **单节点内严格串行 + 节点级低并发（4–5）+ 抖动间隔**：
-   - 同一个节点上的探针请求严格顺序执行，绝不并发。
-   - **Flower**：节点级并发默认 **`4`（范围 `1–5`）**，单节点完成后随机抖动 `0.8–1.5s`。
-   - **IMM**：**绝不扫全量 106 个节点**；先合并 `Edge 01 / 02 / 03` 全部 IMM 需求并去重，代码层硬限单轮总候选数 **`immMaxNodesPerRun`（默认 `10`）**，以并发 **`4`（范围 `1–5`）** + 节点间抖动 `1.5–3s` 慢测。
-3. **临时隔离 Mihomo 引擎**：
-   - 仅将本次待测候选子集内联写入临时配置，**不挂 `proxy-providers`、禁用全部 `health-check` / `url-test` / `fallback`**，彻底杜绝 Mihomo 启动时全量并发测速 194 个节点。
-   - 为活跃并发槽位（4–5 个）分别绑定独立回环端口（`127.0.0.1` 随机端口 + `listeners` 定向绑定对应 proxy），避免并发切换全局 selector 导致探针串节点。
-   - 复用托管 `main` 的 `dns` / `hosts` 解析配置（仅作用于这 6–10 个候选节点的入口域名，无全量 DNS 洪泛），并严格限制子进程环境变量（**绝不向 Mihomo 子进程传入 `VAULT_ADMIN_TOKEN`**）。
-
-### 4.3 持久化目录与缓存键
+### 2.4 `Edge 02`（YouTube 去广告 — 完全动态分级，禁止硬编码国家名）
 ```text
-private/                        # 已加入 .gitignore，绝不入库
-├── main.source.yaml            # 唯一权威主配置原稿
-├── policy.yaml                 # 个人策略、IMM 白名单与入口映射
-└── .env                        # 运行时凭据（仅 publish 读取 ADMIN_TOKEN）
-
-state/                          # 已加入 .gitignore，权限 0700
-├── run.lock                    # 单实例运行锁
-├── probe-cache.json            # 观测缓存（键含 configFingerprint + probeVersion）
-├── last-verified.json          # 上一次回读验收通过的可信发布记录与规划快照
-└── runs/<run-id>/              # 不可变单轮产物（manifest / plan / report / main.generated.yaml）
+Edge 02 (type: select)           ← 仅展示精简 4 行，绝不平铺 194 个全量节点
+├── ⚡ E02 · 自动去广告            (type: fallback，平时默认选中)
+│   ├── E02 · Flower 去广告优选    (hidden: true, type: url-test 或 fallback, tolerance: 80ms；实测去广告且低 TTFB 的 Flower 节点)
+│   ├── E02 · Flower 去广告备选    (hidden: true, type: fallback；实测去广告、延迟中等的其余 Flower 节点)
+│   └── E02 · IMM 去广告兜底       (hidden: true, type: fallback；实测去广告且低延迟的 IMM 候选节点)
+├── E02 · Flower 去广告优选        ← 允许在 Edge 02 内直接测延迟并手动锁定
+├── E02 · Flower 去广告备选
+└── E02 · IMM 去广告兜底
 ```
-- 短期缓存 TTL（如连通性 `6h`、YouTube `12h`、AI `24h`）用于防止调试和短时重跑重复发包；`last-verified.json` 承担跨周对比、国家滞后与熔断回退。
+- **核心约束**：**严禁硬编码“荷兰优先”**！一切由实测结果动态决定：只要节点实测可连通、延迟达标、YouTube Premium 不可用且命中公认无广告地区（`RU`/`CN` 及白名单无广告小国），即按免费获取的实测 TTFB 自动分入“优选（如 `≤ 400ms`）”或“备选（`400–1200ms`）”层；一旦某节点未来恢复广告或变慢，自动淘汰或降级。（策略配置中仅保留默认留空的可选 `preferredPatterns` 供临时偏好。）
 
----
-
-## 5. 精简探针矩阵、四态判定与熔断机制
-
-### 5.1 四态观测模型与整轮熔断（吸收 P1 核心防误杀机制）
-所有探针统一返回四态之一，绝不把“外部接口挂了/限流了”当成“节点全坏了”：
-- **`PASS`**：获得明确正面证据（可入选）。
-- **`FAIL`**：获得明确负面证据（如确认地区封锁、确认恢复广告、命中 `/sorry` 验证码，可淘汰）。
-- **`UNKNOWN`**：超时、第三方 IP 接口限流、页面结构异常变化、解析失败等证据不足情况（**不触发直接淘汰**）。
-- **`SKIPPED`**：该探针未启用（如 Claude）、早停跳过或未纳入候选（不作负面计分）。
-
-**整轮熔断保护**：
-- 若某公共外部探针接口在单轮内大面积返回 `UNKNOWN`（如超过 `50%` 候选节点），判定为**外部探针服务异常**，自动冻结受影响出口组（保留 `last-verified.json` 中上一次可信的节点清单）并标红告警。
-- 若原有可信核心节点集突发集体异常（例如 Flower 4 个 0.2x 节点同时全挂，大概率是瞬时线路/家庭网络抖动），冻结自动重排并告警，等待人工确认。
-- 任一必需出口组（`Edge 01 / 02 / 03`）最终有效节点数为 0 时，**硬失败（Fail-Closed）**，禁止发布且不可用 `--force` 绕过。
-
-### 5.2 精简低请求探针矩阵（早停 + 默认关 Claude）
-
-| 出口组 | 候选范围 | 单节点最大 HTTP 请求 | 探针逻辑与早停 |
-| :--- | :--- | :--- | :--- |
-| **`Edge 01`** | Flower 4 个 `0.2x` + IMM 白名单/预筛 4–6 个（跨双入口） | **1 次**（可配 1–2 次） | 轻量 `204` 连通与延迟检测。 |
-| **`Edge 02`** | 固定含 Flower 荷兰 01/02 + 潜在无广告区 Flower 候选 + 2–4 个 IMM 候选（跳过明显有广告的港/台/日/美/新） | **1 次** | 单次无 Cookie `GET https://www.youtube.com/premium`（流式读取至关键字段或 256KB 即截断）。一次拿到：① 连通与延迟；② YouTube 实测 `INNERTUBE_CONTEXT_GL` / `countryCode`（识别送俄 `RU`/送中 `CN`/真实国）；③ Premium 不可用标记（自动识别 IT/GB 等恢复广告并剔除）。 |
-| **`Edge 03`** | 阶段 A 先测 Flower 候选池（跳过港/俄等排除区），得出优势国后再从 IMM 白名单中定向挑少量节点（受全轮 IMM ≤ 10 硬限） | **最多 3–4 次**（不合格第 1 步即停） | **默认关闭 Claude（`probes.claude.enabled: false`）**。<br/>1. **IP/国家/ASN/风控分**（1 次 JSON 接口，支持主备源）：命中 `{CN,HK,MO,RU,BY,KP,IR,SY}` 或高风险直接早停。<br/>2. **Google `/sorry` 验证码 + Gemini 地区入口**（1–2 次极轻 GET，不拉静态资源）：触发验证码或地区不支持即早停。<br/>3. **OpenAI 可达性**（1 次极轻 `GET https://api.openai.com/v1/models` 校验非 403 地区封锁/非 CF 质询，零账号风险；`chatgpt.com/cdn-cgi/trace` 可选开关）。 |
-
-*(注：报告与内部数据结构统一记录原始观测证据，例如“页面与地区信号符合预期”“已启用探针取得正面证据”，方便后续接口变化时仅替换单个探针解析器。)*
-
----
-
-## 6. 三个出口组的分层 `fallback` 规划规则
-
-所有托管隐藏子组使用固定前缀（`E01 · ` / `E02 · ` / `E03 · `）与 `hidden: true`，仅在 `policy.yaml` 明确声明的根组范围内做幂等更新。
-
-### 6.1 `Edge 01`（主力日常，流量最大）
+### 2.5 `Edge 03`（AI 与 Google 专用 — 严格锁单国家 + 切换滞后）
 ```text
-Edge 01 (type: fallback)
-├── E01 · Flower 0.2x          (hidden: true, type: fallback, use: [Flower])
-└── E01 · IMM 精选兜底          (hidden: true, type: fallback, use: [ImmTelecom])
-    # 若需显式区分 IMM 主/备入口顺序，可按双入口拆为 E01 · IMM 入口A / E01 · IMM 入口B 两层
+Edge 03 (type: select)           ← 仅展示精简 3–4 行，绝不平铺 194 个全量节点
+├── ⚡ E03 · 自动AI                (type: fallback，平时默认选中)
+│   ├── E03 · T1 · <主选国>        (hidden: true, type: fallback)
+│   │   ├── E03 · T1 · Flower 低倍率  (若有该国高纯净低倍率节点则生成)
+│   │   ├── E03 · T1 · Flower 常规    (该国高纯净 Flower 常规节点)
+│   │   └── E03 · T1 · IMM 兜底       (该国高纯净 IMM 节点)
+│   └── E03 · T2 · <备选国>        (hidden: true, type: fallback；结构同上，可选 T3)
+├── E03 · T1 · <主选国>            ← 允许在 Edge 03 内直接测延迟并手动锁定到指定国家
+└── E03 · T2 · <备选国>
 ```
-- 保持 4 个 Flower 0.2x 在最前；全挂后**绝不经过 Flower 普通节点**，直接切到约 4 个精选低延迟 IMM 节点（优先覆盖 IMM 双入口 + 不同落地 IP/地区）。
-- **已确认的业务权衡**：此直切策略代表“可用性体验优先于 IMM 用量保守”，极端情况下 Flower 0.2x 集体长时故障会导致日常流量持续走 IMM；本工具保持无常驻监控，由客户端/路由器侧留意流量即可。
-
-### 6.2 `Edge 02`（YouTube 去广告，流量最少）
-```text
-Edge 02 (type: fallback)
-├── E02 · Flower 荷兰优先       (hidden: true, type: fallback, use: [Flower], 精确锁定 Flower 荷兰 01、02)
-├── E02 · Flower 去广告常规     (hidden: true, type: fallback, use: [Flower], 其余通过检测且可连通的 Flower 节点)
-└── E02 · IMM 去广告兜底        (hidden: true, type: fallback, use: [ImmTelecom], 通过检测的 IMM 候选节点)
-```
-- 若 Flower 荷兰 01/02 中某节点实测明确 `FAIL`（超时或恢复广告），自动剔除并在报告顶部醒目告警；若为 `UNKNOWN`（瞬时探测异常），保守保留上一次可信状态并告警。
-
-### 6.3 `Edge 03`（AI 与 Google 专用，流量第二大）
-```text
-Edge 03 (type: fallback)
-├── E03 · T1 · <主选国家>       (hidden: true, type: fallback)
-│   ├── E03 · T1 · Flower 低倍率 (若有高纯净低倍率节点则生成)
-│   ├── E03 · T1 · Flower 常规   (该国高纯净 Flower 常规节点)
-│   └── E03 · T1 · IMM 兜底      (该国高纯净 IMM 节点)
-└── E03 · T2 · <备选国家>       (hidden: true, type: fallback)
-    ├── E03 · T2 · Flower 低倍率 (若有)
-    ├── E03 · T2 · Flower 常规
-    └── E03 · T2 · IMM 兜底
-```
-- **国家梯队排序与切换滞后（防抖 + 消除采样偏差）**：
-  1. **第一梯队资格与主选排序**：先仅基于 **Flower 高纯净可用节点纵深**（同时参考独立出口 IP 数，避免 10 个节点共用 1 个出口 IP 虚高）比较各国，避免“定向补测 IMM 反过来放大第一阶段采样偏差”。
-  2. **国家切换滞后（Hysteresis）**：若 `last-verified.json` 中的当前主选国家本轮仍满足最低健康深度，除非新候选国的高纯净纵深显著领先（例如多出 ≥ 2 个有效节点或更多独立出口域），否则**保持当前主选国家不变**，最大化账号与会话长期稳定性。
-  3. **同国内部优先级**：严格按 `Flower 高纯净低倍率 → Flower 高纯净常规 → IMM 同国高纯净`（国家连续性优先于切换到 T2 国家的 Flower），仅当 T1 全挂才切 T2。
+- **国家排名与防抖规则**：
+  1. **消除采样偏差**：第一梯队主选国排序仅基于 **Flower 高纯净可用节点纵深 + 独立出口 IP 数**（不让阶段 B 定向补测的 IMM 数量反过来放大第一阶段采样偏差）。
+  2. **切换滞后（Hysteresis）**：若 `state/last-verified.json` 中的当前主选国本轮仍满足最低健康纵深（如 ≥ 3 个高纯净 Flower 节点），除非新候选国显著领先（如多出 ≥ 2 个高纯净节点或更多独立出口域），否则保持当前主选国不变。
+  3. **严格同国优先**：同国内部严格按 `Flower 低倍率 → Flower 常规 → IMM`，仅当主选国全部纯净节点失效才切备选国。
 
 ---
 
-## 7. 无损补丁、校验、发布验收与安全卫生
+## 3. 精简探针矩阵、三级防挂降级与并发控制
 
-1. **YAML AST 无损补丁**：使用仓库已有的 `yaml` (`parseDocument`) 仅修改托管根组与托管隐藏子组，完整保留 `main.source.yaml` 的手写注释、`&airportPrivateDNS` 锚点及全部非托管区域；单测强制验证“连续运行两次字节级幂等”。
-2. **三层本地校验**：
-   - **静态结构校验**：无重名、无悬空引用、无循环依赖、无空组。
-   - **有效命中核对**：用各子组正则在对应 Provider 节点集上精确求值，验证每层实际命中数与预期一致。
-   - **离线 `mihomo -t` 校验**：仅在临时副本中将 Provider 指向本地缓存文件（绝不污染最终上传产物），执行固定版本 `mihomo -t -d <tmp> -f <tmp>/main.yaml`。
-3. **CAS 发布与发布后回读验收（`edge-builder publish`）**：
-   - 仅消费构建产物与构建期 `manifest.json`，使用**构建开始时的 `baselineMainVersion`** 作为 `X-Vault-Expected-Version` 调用 `POST /api/providers/main/upload`（`VAULT_ADMIN_TOKEN` 仅在此阶段读取）。
-   - 若返回冲突（409）或依赖快照已变化，立即停止并提示重跑，绝不覆盖中途人工修改。
-   - 严格检查响应体中的 `mainConfigSync.status`、`aggregateFailed`、`settingsSaved`（不把 `ok: true` 直接等同于全链路成功）。
-   - 若上传请求超时，先查询线上当前版本状态再汇报，不盲目重传。
-   - 提交后自动回读 `GET /config/main/<DOWNLOAD_TOKEN>`，确认线上实际分发配置包含预期 `Edge 01 / 02 / 03` 与托管引用；验证通过才写入 `state/last-verified.json`。
-   - **人工恢复（不做自动回滚）**：`state/runs/` 留存上一次已验证配置；若遇异常由用户查看报告后决定在 Vault 后台回滚或重新上传上一份已验证产物，不触发可能带来二次风险的自动回滚。
-4. **敏感信息默认脱敏与忽略**：
-   - `private/`、`state/`、`out/`、`.env` 在第一个原型提交前即加入 `.gitignore`。
-   - `report.md` 默认不打印完整订阅 URL、Token、节点密码与原始完整服务器域名，Diff 默认仅展示托管策略组变更。
+### 3.1 四态观测模型与整轮熔断
+所有探针统一返回 `PASS` | `FAIL` | `UNKNOWN` | `SKIPPED` 并记录原始证据：
+- **`PASS`**：明确正面证据；**`FAIL`**：明确负面证据；**`UNKNOWN`**：超时/限流/接口异常/结构变化（绝不直接当成节点死亡）；**`SKIPPED`**：未启用或早停跳过。
+- **整轮熔断**：
+  - 某公共探针单轮返回 `UNKNOWN` 比例过高（如 `> 50%`）→ 判定外部服务异常，冻结受影响出口组并保留 `last-verified.json` 中的上一次可信节点集。
+  - 核心基线节点突发集体异常（如 Flower 4 个 0.2x 同时全挂）→ 冻结自动重排并标红告警。
+  - 任一必需出口组（`Edge 01 / 02 / 03`）最终有效节点数为 0 → **硬失败（Fail-Closed）**，禁止发布且不可用 `--force` 绕过。
 
----
+### 3.2 各组探针规范（最小 HTTP 请求 + 正交覆盖）
 
-## 8. 精简 3 阶段实施路线
-
-| 里程碑 | 交付内容 | 验收标准 |
+| 出口组 | 候选预筛 | 探针步骤与判定（单节点内严格串行 + 早停） |
 | :--- | :--- | :--- |
-| **M1：云端实现与全套本地验证** | 独立交付 `tools/edge-builder/` 与 `deploy/edge-builder/`；配置独立 `tsconfig.json`、`vitest.config.ts` 与 `.gitignore` | ① 单元测试覆盖四态熔断、国家滞后、双入口约束、AST 保锚点幂等；② 本地 Mock 88 Flower + 106 IMM 端到端通过；③ 复用现有 Worker 测试设施验证 CAS 冲突 / `mainConfigSync` 失败 / 回读验收；④ 离线固定版本 Mihomo 回环测试验证嵌套 `fallback` 顺序、切/回切与健康检查行为；⑤ 原仓库 `npm test` & `npm run typecheck` 全绿。 |
-| **M2：国内家庭宽带首次试跑** *(待你拍板)* | 在 iStoreOS（`GID 65534`）放置私有 `main.source.yaml` 与 `policy.yaml`，手动执行 `edge-builder run --probe` | 人工审阅 `report.md`、各节点实测证据、IMM 请求量与 `main.generated.yaml` Diff。 |
-| **M3：正式发布与低频运维** | 执行 `edge-builder publish` 发布并通过回读验收；按需挂接低频定时 `inspect` 漂移巡检或按需更新 | 客户端实测 `Edge 01 / 02 / 03` 切换行为符合预期，且随时停用本工具不影响 Vault 独立运维。 |
+| **`Edge 01`** | Flower 4 个 `0.2x` + IMM 白名单/预筛 ~6 个（跨双入口） | **仅 1 次请求**：轻量 `204` 连通与延迟检测（如 `https://cp.cloudflare.com/generate_204`）。 |
+| **`Edge 02`** | 预筛潜在无广告区 Flower + 2–3 个 IMM 候选（跳过明确有广告的港/台/日/美/新主流区） | **仅 1 次请求**：无 Cookie 发 `GET https://www.youtube.com/premium`（必带 `Cookie: SOCS=CAI` 绕过欧盟 Consent 同意墙，流式读至提取关键字段或 256KB 即断开）。同时提取：① **实测 TTFB 延迟**（超 `1200ms` 或超时淘汰，免费用于优选/备选分层，不额外跑下载测速）；② **Google 内部 `INNERTUBE_CONTEXT_GL`**；③ **Premium 不可用标记**。准入条件：连通达标 + Premium 不可用 + `gl` 命中公认无广告白名单（`RU`, `CN`, `AL`, `MD`, `MM`, `BA`, `BS`, `AM` 等，可配）；拒绝单纯网络报错/无法确认去广告的节点。 |
+| **`Edge 03`** | 阶段 A 先测 Flower 候选（跳过港/俄等排除区）→ 确定前 2 个优势国 → 阶段 B 定向从 IMM 白名单补测对应国别候选（跨组去重） | **默认关闭 Claude（0 请求）、不测 `api.openai.com`**。4 步串行早停：<br/>1. **出口 IP/国家/属性（1 次，三级防挂降级链）**：主源 `https://api.ipapi.is/`（拿国家 + `isp`/`hosting` + `abuser_score`）→ 失败/限流自动降级备源 1 `https://ipinfo.io/json` → 备源 2 `https://www.cloudflare.com/cdn-cgi/trace`。**硬早停**：超时或出口国落入 `{CN, HK, MO, RU, BY, KP, IR, SY}` 立刻淘汰；主源不可用时仅降级为不加欺诈/家宽分并在报告提示，绝不瘫痪。<br/>2. **Google `/sorry` 验证码与送中（1 次极轻 GET）**：`GET https://www.google.com/search?q=1&hl=en&gbv=1`（不拉静态资源），抓 `302 -> /sorry/index`、`429` 或送中/送港；不通过立刻早停。<br/>3. **Gemini 地区封锁（1 次极轻 GET，与步骤 2 正交互补）**：`GET https://gemini.google.com/app`（只读响应头/前几 KB），专门抓“外标 US/SG 但 Gemini 识别为 HK/CN 的广播 IP”；不通过立刻早停。<br/>4. **ChatGPT 客户端链路（1 次极轻 GET，可开关）**：`GET https://chatgpt.com/`（只读状态码与响应头，校验非 `403` / 非 Cloudflare `cf-mitigated: challenge` / 非地区封锁，贴合安卓/桌面客户端体验）。 |
+
+### 3.3 并发、预算与隔离 Mihomo 引擎（整轮压在 ~1 分钟）
+1. **单实例文件锁（`state/run.lock`）**：防止并发重入。
+2. **单节点内严格串行 + 低并发慢测**：
+   - **Flower（预筛去重 ~45–55 个节点）**：节点级并发默认 **`3`（可配 `1–5`）** + 节点间随机抖动 `0.5–1.0s`（约 35–45 秒）。
+   - **IMM（全轮硬上限 `14` 个去重候选节点，覆盖三组并复用重叠）**：绝不扫全量 106 个；节点级并发默认 **`2`（可配 `1–4`）** + 节点间随机抖动 `1.0–2.0s`（约 20–25 秒）。
+3. **临时隔离 Mihomo 引擎**：
+   - 仅内联本次待测候选节点子集，**不挂 `proxy-providers`，禁用全部 `health-check` / `url-test` / `fallback`**，彻底防止启动瞬间全量并发测速 194 个节点。
+   - 为并发槽位绑定独立 `127.0.0.1` 回环 `listeners` 端口，避免并发串节点。
+   - 复用托管 `main` 的 `dns` / `hosts` 解析配置（仅作用于候选节点的 2 个入口域名）；**严禁向 Mihomo 子进程传递 `VAULT_ADMIN_TOKEN`**。
+4. **节点身份与显式入口映射**：归一化模型分离 `provider`、`displayName`、`originalServer`、`port`、`protocol`、`ingressId`（优先由 `policy.yaml` 按 `originalServer` 显式映射 IMM 双入口，无法确认时标 `unknown` 并在报告告警）与 `configFingerprint`。
+
+---
+
+## 4. 独立工程结构、CLI 契约与发布验收
+
+### 4.1 独立目录布局
+```text
+tools/edge-builder/
+├── tsconfig.json                 # 独立 TS 配置（根目录未覆盖 tools/）
+├── vitest.config.ts              # 独立测试配置
+├── policy.example.yaml           # 规则、探针开关、白名单与显式入口映射模板
+├── src/
+│   ├── cli.ts                    # 极简 3 命令：run / publish / inspect
+│   ├── policy.ts                 # 策略解析与默认值校验
+│   ├── inputs.ts                 # 本地权威原稿 + Vault 只读快照加载 + 节点归一化
+│   ├── state.ts                  # run.lock / probe-cache.json / last-verified.json / runs/<id>/
+│   ├── mihomo-runner.ts          # 临时隔离 Mihomo 探测调度器
+│   ├── probes/
+│   │   ├── connectivity.ts       # Edge 01 轻量 204
+│   │   ├── youtube.ts            # Edge 02 单请求 /premium + SOCS=CAI + TTFB
+│   │   ├── ip-meta.ts            # 三级降级 IP 元数据（ipapi.is → ipinfo → cf trace）
+│   │   └── ai-purity.ts          # Edge 03 正交早停管道（IP → Google → Gemini → ChatGPT）
+│   ├── planner.ts                # 纯函数规划器：四态熔断 + 动态分级 + 国家滞后 → plan.json
+│   ├── yaml-patcher.ts           # yaml Document AST 无损补丁（保注释与 &airportPrivateDNS）
+│   ├── validator.ts              # 静态结构校验 + 正则命中核对 + 离线 mihomo -t
+│   ├── reporter.ts               # 默认脱敏 Markdown 报告与托管组 Diff
+│   └── publisher.ts              # 构建期 CAS 上传 + 同步字段校验 + 分发回读验收
+└── test/
+    ├── planner.test.ts
+    ├── yaml-patcher.test.ts
+    ├── probes.test.ts            # 覆盖 YouTube SOCS/RU/IT/超时、IP 三级降级、Google/Gemini 正交早停
+    ├── mock-e2e.test.ts          # Mock 88 Flower + 106 IMM 端到端（含并发上限与 IMM ≤ 14 断言）
+    ├── mihomo-behavior.test.ts   # 离线固定版本 Mihomo 回环验证（select/fallback/url-test/空组/测速次数）
+    └── vault-publish.test.ts     # 复用现有 Worker 测试设施验证 CAS 冲突、mainConfigSync 失败、回读验收
+
+deploy/edge-builder/
+├── Dockerfile                    # node:24-alpine + 固定版本官方 Mihomo
+├── docker-compose.yml            # user: "${EDGE_UID:-1000}:65534" 宽带直连（iStoreOS 首选环境）
+└── .env.example
+```
+
+### 4.2 极简 3 命令交互
+- **`edge-builder run [--from-cache] [--probe]`**（默认预览，**不发布**）：加锁 → 锁定 `baselineMainVersion` 与依赖摘要 → 缓存/受控探测 → 产出不可变 `runs/<id>/manifest.json` + `plan.json` → AST 无损渲染 `main.generated.yaml` → 三层校验 → 输出脱敏 `report.md` 与托管组 Diff。
+- **`edge-builder publish [--run <id>]`**：仅消费已通过校验的确定产物（绝不重测/重渲染）；核对 `flower` / `imm` 快照摘要无漂移 → 携带构建期 `baselineMainVersion` 作为 `X-Vault-Expected-Version` 调用 `POST /api/providers/main/upload` → 严格校验响应体中 `mainConfigSync.status !== "failed"`、`aggregateFailed !== true`、`settingsSaved !== false` → 回读 `GET /config/main/<DOWNLOAD_TOKEN>` 验证线上实际配置 → 通过后写入 `state/last-verified.json`（不启用自动回滚，异常保留记录供人工恢复）。
+- **`edge-builder inspect`**：纯离线/零真实探测巡检，核对当前线上配置选中的节点是否被机场改名、删除或破坏双入口覆盖。
+
+---
+
+## 5. 本地开发 Agent 分轮交付与架构验收门禁
+
+为确保代码质量与架构不跑偏，本地开发 Agent 须按以下 **4 个清晰轮次** 推进；**每完成一轮必须停止并向用户汇总本轮产出与验证证据，经主架构师审核通过后再进入下一轮**：
+
+| 轮次 | 本轮交付范围 | 必须提交给主架构师的验收证据 |
+| :--- | :--- | :--- |
+| **Round 1：骨架、规划器与 AST 无损补丁（纯离线）** | ① 更新 `.gitignore` 防敏感文件泄露；② 建立 `tools/edge-builder/` 独立 `tsconfig.json` / `vitest.config.ts` / `policy.example.yaml`；③ 实现 `policy.ts`、`inputs.ts`（节点归一化 + 显式入口映射）、`planner.ts`（四态熔断 + Edge 01/02/03 全部规则 + 国家滞后 + 消除采样偏差）、`yaml-patcher.ts`（保注释与 `&airportPrivateDNS` 锚点幂等补丁）、`reporter.ts`（脱敏报告与 Diff）。 | `planner.test.ts` 与 `yaml-patcher.test.ts` 全部通过；两轮连续渲染字节级幂等证明；`git status` 确认 `src/` 零改动。 |
+| **Round 2：探针管道、隔离 Mihomo 引擎与离线内核验证** | ① 实现 `state.ts`（`run.lock` + 缓存 + `last-verified` + `runs/`）；② 实现 4 个探针（`connectivity`、`youtube` 含 `SOCS=CAI` 与 TTFB、`ip-meta` 三级降级链、`ai-purity` 正交早停）；③ 实现 `mihomo-runner.ts`（隔离配置 + 独立回环槽位 + 并发 3/2 + IMM ≤ 14 硬限 + 环境变量隔离）；④ 实现 `validator.ts`（静态 + 正则命中 + 离线 `mihomo -t`）。 | `probes.test.ts`、`mock-e2e.test.ts`（验证 IMM 实测节点数 ≤ 14、单节点严格串行、并发上限、三级 IP 降级）与 `mihomo-behavior.test.ts`（真实离线 Mihomo 二进制在回环 Mock 上验证 `Edge 01/02/03` 外层 `select` + 嵌套 `fallback`/`url-test` 故障切换、回切与健康检查行为）全部通过。 |
+| **Round 3：Vault 只读加载、CAS 发布验收、CLI 与 Docker 封装** | ① 补齐 `inputs.ts` Vault 只读快照加载与 `inspect` 漂移检查；② 实现 `publisher.ts`（构建期 CAS、超时查状态不盲传、`mainConfigSync` 部分失败拦截、`/config/main/<token>` 回读验收）；③ 组装 `cli.ts`（`run` / `publish` / `inspect`）；④ 编写 `deploy/edge-builder/`（`Dockerfile`、`docker-compose.yml` 含 `GID 65534`、`.env.example`）。 | `vault-publish.test.ts`（直接复用本仓库现有 Worker + Mock R2 测试设施验证正常发布、CAS 409 冲突、依赖漂移拦截、`mainConfigSync` 失败告警、回读不匹配失败）通过；原仓库 `npm test` & `npm run typecheck` 全绿；`tools/edge-builder` 独立 typecheck & test 全绿。 |
+| **Round 4：家庭宽带首次预览试跑（严禁擅自提前执行！）** | **仅在前三轮经主架构师审核通过且用户明确拍板后启动**：在家庭宽带直连环境放置私有 `private/main.source.yaml` 与 `private/policy.yaml`，执行 `edge-builder run --probe`（不发布）。 | 将脱敏后的 `report.md`、实测耗时、IMM 请求统计与托管组 Diff 发回主架构师复核，确认无误后再拍板执行 `edge-builder publish` 上线。 |
