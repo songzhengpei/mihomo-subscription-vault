@@ -14,10 +14,12 @@ import {
 import { probeConnectivity } from "../src/probes/connectivity";
 import { probeIpMeta, fingerprintEgressIp } from "../src/probes/ip-meta";
 import {
+  DEFAULT_YOUTUBE_TIMEOUT_MS,
   YOUTUBE_READ_LIMIT_BYTES,
   parseYoutubeSignals,
   probeYoutube,
 } from "../src/probes/youtube";
+import { probeHttpRequest, type ProbeHttpOptions } from "../src/probes/http";
 
 interface RecordedRequest {
   url: string;
@@ -132,51 +134,105 @@ describe("probeConnectivity / one request and loopback proxy transport", () => {
 });
 
 describe("probeYouTube / single streamed request", () => {
-  it("sends SOCS=CAI + Accept-Language, parses RU premium-unavailable and closes before 256 KiB", async () => {
-    let timer: NodeJS.Timeout | undefined;
-    const prefix =
-      '<html><script>ytcfg.set({"INNERTUBE_CONTEXT_GL":"RU","premiumUnavailable":true});</script>';
+  it("sends SOCS=CAI + Accept-Language + Accept-Encoding: gzip and parses RU premium-unavailable once on completion", async () => {
+    const html =
+      '<html><script>ytcfg.set({"INNERTUBE_CONTEXT_GL":"RU","premiumUnavailable":true});</script><body>ok</body></html>';
     const server = await serve((_req, res) => {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-      res.write(prefix);
-      timer = setInterval(() => {
-        if (!res.destroyed) res.write(Buffer.alloc(64 * 1024, 0x78));
-      }, 10);
-      timer.unref?.();
-      res.on("close", () => {
-        if (timer) clearInterval(timer);
-      });
+      res.end(html);
     });
-    try {
-      const result = await probeYoutube({
-        url: `${server.baseUrl}/premium`,
-        timeoutMs: 1000,
+    const result = await probeYoutube({
+      url: `${server.baseUrl}/premium`,
+      timeoutMs: 1000,
+    });
+    expect(result.state).toBe("PASS");
+    expect(result.facts).toMatchObject({
+      gl: "RU",
+      premiumUnavailable: true,
+      truncated: false,
+      bytesRead: Buffer.byteLength(html, "utf8"),
+    });
+    expect(result.facts?.ttfbMs).toBeGreaterThanOrEqual(0);
+    expect(server.requests).toHaveLength(1);
+    expect(server.requests[0]).toMatchObject({
+      method: "GET",
+      url: "/premium",
+    });
+    expect(server.requests[0]?.headers.cookie).toBe("SOCS=CAI");
+    expect(server.requests[0]?.headers["accept-language"]).toBe(
+      "en-US,en;q=0.9",
+    );
+    expect(server.requests[0]?.headers["accept-encoding"]).toBe("gzip");
+    expect(server.requests[0]?.headers["user-agent"]).toContain("Mozilla/5.0");
+    expect(server.requests[0]?.headers["user-agent"]).toContain("Chrome/");
+  });
+
+  it("defaults timeoutMs to 8000, omits per-chunk stopWhen, and handles 1 MiB gzip HTML cleanly for PASS and FAIL", async () => {
+    const seenOptions: ProbeHttpOptions[] = [];
+    const padding = "<div>" + "a".repeat(250) + "</div>";
+    const bigBlock = padding.repeat(3600); // ~940 KiB decoded HTML
+    const ruHtml = `<!doctype html><html><script>ytcfg.set({"INNERTUBE_CONTEXT_GL":"RU"});</script><body>${bigBlock}<h1>YouTube Premium is not available in your country</h1></body></html>`;
+    const deHtml = `<!doctype html><html><script>ytcfg.set({"INNERTUBE_CONTEXT_GL":"DE"});</script><body>${bigBlock}<script>var ytInitialData={"lpOfferCardViewModel":{"premiumPurchaseButtonRenderer":{}}};</script></body></html>`;
+    expect(Buffer.byteLength(ruHtml, "utf8")).toBeGreaterThan(900 * 1024);
+    expect(Buffer.byteLength(deHtml, "utf8")).toBeGreaterThan(900 * 1024);
+
+    const ruGzip = zlib.gzipSync(Buffer.from(ruHtml, "utf8"));
+    const deGzip = zlib.gzipSync(Buffer.from(deHtml, "utf8"));
+    const server = await serve((req, res) => {
+      res.writeHead(200, {
+        "content-type": "text/html; charset=utf-8",
+        "content-encoding": "gzip",
       });
-      expect(result.state).toBe("PASS");
-      expect(result.facts).toMatchObject({
-        gl: "RU",
-        premiumUnavailable: true,
-        truncated: false,
-      });
-      expect(result.facts?.ttfbMs).toBeGreaterThanOrEqual(0);
-      expect(result.facts?.bytesRead).toBeLessThan(YOUTUBE_READ_LIMIT_BYTES);
-      expect(result.facts?.bytesRead).toBeLessThan(prefix.length + 64 * 1024);
-      expect(server.requests).toHaveLength(1);
-      expect(server.requests[0]).toMatchObject({
-        method: "GET",
-        url: "/premium",
-      });
-      expect(server.requests[0]?.headers.cookie).toBe("SOCS=CAI");
-      expect(server.requests[0]?.headers["accept-language"]).toBe(
-        "en-US,en;q=0.9",
-      );
-      expect(server.requests[0]?.headers["user-agent"]).toContain(
-        "Mozilla/5.0",
-      );
-      expect(server.requests[0]?.headers["user-agent"]).toContain("Chrome/");
-    } finally {
-      if (timer) clearInterval(timer);
+      res.end(req.url === "/ru" ? ruGzip : deGzip);
+    });
+
+    const spyClient = async (options: ProbeHttpOptions) => {
+      seenOptions.push(options);
+      return probeHttpRequest(options);
+    };
+
+    const ruRes = await probeYoutube({
+      url: `${server.baseUrl}/ru`,
+      httpClient: spyClient,
+    });
+    const deRes = await probeYoutube({
+      url: `${server.baseUrl}/de`,
+      httpClient: spyClient,
+    });
+
+    expect(seenOptions).toHaveLength(2);
+    for (const opts of seenOptions) {
+      expect(opts.timeoutMs).toBe(DEFAULT_YOUTUBE_TIMEOUT_MS);
+      expect(opts.timeoutMs).toBe(8000);
+      expect(opts.stopWhen).toBeUndefined();
+      expect(opts.maxBytes).toBe(YOUTUBE_READ_LIMIT_BYTES);
     }
+    expect(ruRes.state).toBe("PASS");
+    expect(ruRes.facts).toMatchObject({
+      gl: "RU",
+      premiumUnavailable: true,
+      truncated: false,
+      status: 200,
+    });
+    expect(ruRes.facts?.ttfbMs).toBeGreaterThanOrEqual(0);
+    expect(deRes.state).toBe("FAIL");
+    expect(deRes.facts).toMatchObject({
+      gl: "DE",
+      premiumUnavailable: false,
+      reason: "premium-purchase-signals",
+      truncated: false,
+      status: 200,
+    });
+    expect(deRes.facts?.ttfbMs).toBeGreaterThanOrEqual(0);
+
+    // Generic probeHttpRequest still honors stopWhen for other callers.
+    const generic = await probeHttpRequest({
+      url: `${server.baseUrl}/ru`,
+      maxBytes: 2 * 1024 * 1024,
+      stopWhen: (_body, bytesRead) => bytesRead >= 32 * 1024,
+    });
+    expect(generic.stoppedEarly).toBe(true);
+    expect(generic.bytesRead).toBeLessThan(256 * 1024);
   });
 
   it("extracts IT gl and marks an explicit ads-restored marker FAIL (not UNKNOWN)", async () => {

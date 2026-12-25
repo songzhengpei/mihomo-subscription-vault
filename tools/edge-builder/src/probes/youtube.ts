@@ -11,6 +11,7 @@ import {
 
 export const DEFAULT_YOUTUBE_PREMIUM_URL = "https://www.youtube.com/premium";
 export const YOUTUBE_READ_LIMIT_BYTES = 2048 * 1024;
+export const DEFAULT_YOUTUBE_TIMEOUT_MS = 8_000;
 export const YOUTUBE_HEADERS = Object.freeze({
   Cookie: "SOCS=CAI",
   "Accept-Language": "en-US,en;q=0.9",
@@ -138,17 +139,10 @@ export function parseYoutubeSignals(html: string): ParsedYoutubeSignals {
   };
 }
 
-function foundDecisiveFields(body: Buffer): boolean {
-  const text = body.toString("utf8");
-  const parsed = parseYoutubeSignals(text);
-  return parsed.gl !== null && parsed.premiumUnavailable !== null;
-}
-
 /**
  * One GET (no account cookies, only the synthetic consent cookie) with
- * streaming parse (gzip-decoded when compressed). The socket is cut as soon as
- * both fields are observed or after 2 MiB decoded, whichever comes first.
- * TTFB is first wire body byte latency.
+ * gzip-decoded streaming up to the hard 2 MiB decoded cap, then a single
+ * parse pass over the buffered HTML. TTFB is first wire body byte latency.
  */
 export async function probeYoutube(
   options: YoutubeProbeOptions = {},
@@ -160,11 +154,10 @@ export async function probeYoutube(
       url: options.url ?? DEFAULT_YOUTUBE_PREMIUM_URL,
       method: "GET",
       headers: YOUTUBE_HEADERS,
-      timeoutMs: options.timeoutMs ?? 5000,
+      timeoutMs: options.timeoutMs ?? DEFAULT_YOUTUBE_TIMEOUT_MS,
       signal: options.signal,
       proxyUrl: options.proxyUrl,
       maxBytes: options.maxBytes ?? YOUTUBE_READ_LIMIT_BYTES,
-      stopWhen: (body) => foundDecisiveFields(body),
     });
     const text = response.body.toString("utf8");
     const parsed = parseYoutubeSignals(text);

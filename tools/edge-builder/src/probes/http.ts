@@ -407,9 +407,6 @@ export async function probeHttpRequest(
     let stoppedEarly = false;
     const chunks: Buffer[] = [];
     headerAt = performance.now();
-    response.once("data", () => {
-      if (firstByteAt === null) firstByteAt = performance.now();
-    });
     const useGunzip =
       isGzipContentEncoding(response.headers) &&
       response.statusCode !== 204 &&
@@ -423,6 +420,9 @@ export async function probeHttpRequest(
         gunzip.destroy(error);
       });
       response.pipe(gunzip);
+      response.prependOnceListener("data", () => {
+        if (firstByteAt === null) firstByteAt = performance.now();
+      });
       readable = gunzip;
     }
     try {
