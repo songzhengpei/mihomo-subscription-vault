@@ -68,6 +68,8 @@ export interface Policy {
     edge01: {
       auto: string;
       flowerLowMultiplier: string;
+      /** Optional explicit hidden names for edge01.flowerLowMultiplierTiers (each starting with `E01 · `). */
+      flowerLowMultiplierTierNames: string[];
       immFallback: string;
     };
     edge02: {
@@ -78,7 +80,11 @@ export interface Policy {
     };
     edge03: {
       auto: string;
-      /** E03 tier detail groups are named `E03 · T{n} · <suffix>`. */
+      /** Include `T1 / T2 / T3` prefix in E03 tier group names (default true). */
+      includeTierNumber: boolean;
+      /** How to display dynamic ISO country codes in E03 tier names (`code` = JP, `zh` = 日本). */
+      countryLabelStyle: "code" | "zh";
+      /** E03 tier detail groups are named `E03 · T{n} · <suffix>` or `E03 · <country> · <suffix>`. */
       flowerLowMultiplierSuffix: string;
       flowerRegularSuffix: string;
       immFallbackSuffix: string;
@@ -176,6 +182,7 @@ export function createDefaultPolicy(): Policy {
       edge01: {
         auto: "⚡ E01 · 自动主力",
         flowerLowMultiplier: "E01 · Flower 0.2x",
+        flowerLowMultiplierTierNames: [],
         immFallback: "E01 · IMM 精选兜底",
       },
       edge02: {
@@ -186,6 +193,8 @@ export function createDefaultPolicy(): Policy {
       },
       edge03: {
         auto: "⚡ E03 · 自动AI",
+        includeTierNumber: true,
+        countryLabelStyle: "code",
         flowerLowMultiplierSuffix: "Flower 低倍率",
         flowerRegularSuffix: "Flower 常规",
         immFallbackSuffix: "IMM 兜底",
@@ -517,12 +526,20 @@ export function parsePolicy(input: unknown): Policy {
 
     const edge01Raw = namingRaw.edge01;
     const edge01 = defaults.naming.edge01;
-    if (edge01Raw !== undefined)
+    let edge01Obj: Obj | undefined;
+    if (edge01Raw !== undefined) {
+      edge01Obj = asObject(edge01Raw, "policy.naming.edge01");
       checkKeys(
-        asObject(edge01Raw, "policy.naming.edge01"),
-        ["auto", "flowerLowMultiplier", "immFallback"],
+        edge01Obj,
+        [
+          "auto",
+          "flowerLowMultiplier",
+          "flowerLowMultiplierTierNames",
+          "immFallback",
+        ],
         "policy.naming.edge01",
       );
+    }
     const e1 = {
       auto: readGroup("edge01", "auto", edge01.auto),
       flowerLowMultiplier: readGroup(
@@ -530,6 +547,13 @@ export function parsePolicy(input: unknown): Policy {
         "flowerLowMultiplier",
         edge01.flowerLowMultiplier,
       ),
+      flowerLowMultiplierTierNames:
+        edge01Obj?.flowerLowMultiplierTierNames === undefined
+          ? [...edge01.flowerLowMultiplierTierNames]
+          : stringArray(
+              edge01Obj.flowerLowMultiplierTierNames,
+              "policy.naming.edge01.flowerLowMultiplierTierNames",
+            ),
       immFallback: readGroup("edge01", "immFallback", edge01.immFallback),
     };
 
@@ -560,13 +584,40 @@ export function parsePolicy(input: unknown): Policy {
         obj,
         [
           "auto",
+          "includeTierNumber",
+          "countryLabelStyle",
           "flowerLowMultiplierSuffix",
           "flowerRegularSuffix",
           "immFallbackSuffix",
         ],
         "policy.naming.edge03",
       );
-      for (const key of Object.keys(e3) as Array<keyof typeof e3>) {
+      if (obj.auto !== undefined) {
+        e3.auto = nonEmptyString(obj.auto, "policy.naming.edge03.auto");
+      }
+      if (obj.includeTierNumber !== undefined) {
+        e3.includeTierNumber = booleanValue(
+          obj.includeTierNumber,
+          "policy.naming.edge03.includeTierNumber",
+        );
+      }
+      if (obj.countryLabelStyle !== undefined) {
+        if (
+          obj.countryLabelStyle !== "code" &&
+          obj.countryLabelStyle !== "zh"
+        ) {
+          throw new PolicyError(
+            "policy.naming.edge03.countryLabelStyle",
+            '必须是 "code" 或 "zh"',
+          );
+        }
+        e3.countryLabelStyle = obj.countryLabelStyle;
+      }
+      for (const key of [
+        "flowerLowMultiplierSuffix",
+        "flowerRegularSuffix",
+        "immFallbackSuffix",
+      ] as const) {
         const raw = obj[key];
         if (raw !== undefined) {
           e3[key] = nonEmptyString(raw, `policy.naming.edge03.${key}`);
@@ -1141,15 +1192,128 @@ export function parsePolicy(input: unknown): Policy {
   return policy;
 }
 
+const ZH_COUNTRY_LABELS: Readonly<Record<string, string>> = {
+  AE: "阿联酋",
+  AL: "阿尔巴尼亚",
+  AM: "亚美尼亚",
+  AR: "阿根廷",
+  AT: "奥地利",
+  AU: "澳大利亚",
+  BA: "波黑",
+  BE: "比利时",
+  BG: "保加利亚",
+  BR: "巴西",
+  BS: "巴哈马",
+  BY: "白俄罗斯",
+  CA: "加拿大",
+  CH: "瑞士",
+  CL: "智利",
+  CN: "中国",
+  CO: "哥伦比亚",
+  CZ: "捷克",
+  DE: "德国",
+  DK: "丹麦",
+  EE: "爱沙尼亚",
+  ES: "西班牙",
+  FI: "芬兰",
+  FR: "法国",
+  GB: "英国",
+  GR: "希腊",
+  HK: "香港",
+  HU: "匈牙利",
+  ID: "印尼",
+  IE: "爱尔兰",
+  IL: "以色列",
+  IN: "印度",
+  IT: "意大利",
+  JP: "日本",
+  KR: "韩国",
+  LU: "卢森堡",
+  LV: "拉脱维亚",
+  MD: "摩尔多瓦",
+  MM: "缅甸",
+  MO: "澳门",
+  MX: "墨西哥",
+  MY: "马来西亚",
+  NL: "荷兰",
+  NO: "挪威",
+  NZ: "新西兰",
+  PH: "菲律宾",
+  PL: "波兰",
+  PT: "葡萄牙",
+  RO: "罗马尼亚",
+  RU: "俄罗斯",
+  SE: "瑞典",
+  SG: "新加坡",
+  TH: "泰国",
+  TR: "土耳其",
+  TW: "台湾",
+  UA: "乌克兰",
+  US: "美国",
+  VN: "越南",
+  ZA: "南非",
+};
+
+let zhRegionDisplayNames: Intl.DisplayNames | null | undefined;
+
+export function formatCountryLabel(
+  countryCode: string,
+  style: "code" | "zh",
+): string {
+  const normalized = normalizeCountryCode(countryCode) ?? countryCode.trim();
+  if (style !== "zh") return normalized;
+  const direct = ZH_COUNTRY_LABELS[normalized];
+  if (direct) return direct;
+  if (zhRegionDisplayNames === undefined) {
+    try {
+      zhRegionDisplayNames = new Intl.DisplayNames(["zh-Hans"], {
+        type: "region",
+      });
+    } catch {
+      zhRegionDisplayNames = null;
+    }
+  }
+  try {
+    const formatted = zhRegionDisplayNames?.of(normalized);
+    if (formatted && formatted.trim().length > 0) return formatted.trim();
+  } catch {
+    // Fall back to ISO country code when runtime ICU does not recognize it.
+  }
+  return normalized;
+}
+
+/**
+ * Matches `<icon> <prefix> · <label>` where `<icon>` is a non-alphanumeric
+ * single token (such as ⚡, 🍿, 🌐, 🎬, ✨) so managed auto groups stay cleanly
+ * inside the reserved namespace without colliding with ordinary text groups.
+ */
+export function isManagedAutoGroupName(name: string, prefix: string): boolean {
+  const marker = ` ${prefix} · `;
+  const idx = name.indexOf(marker);
+  if (idx <= 0) return false;
+  const leading = name.slice(0, idx);
+  if (/\s/.test(leading) || /[A-Za-z0-9]/.test(leading)) return false;
+  const rest = name.slice(idx + marker.length);
+  return rest.trim().length > 0 && !/[\r\n]/.test(name);
+}
+
+/** A group name belongs to a managed hidden namespace for one edge prefix. */
+export function isManagedNamespaceGroupName(
+  name: string,
+  prefix: string,
+): boolean {
+  return name.startsWith(`${prefix} · `) || isManagedAutoGroupName(name, prefix);
+}
+
 function validateNaming(policy: Policy): void {
   const e1 = policy.naming.edge01;
   const e2 = policy.naming.edge02;
   const e3 = policy.naming.edge03;
 
-  if (!e1.auto.startsWith("⚡ E01 · ")) {
+  if (!isManagedAutoGroupName(e1.auto, "E01")) {
     throw new PolicyError(
       "policy.naming.edge01.auto",
-      '必须使用统一前缀 "⚡ E01 · "',
+      '必须使用统一前缀 "<图标> E01 · "（如 "⚡ E01 · Main"）',
     );
   }
   if (!e1.flowerLowMultiplier.startsWith("E01 · ")) {
@@ -1158,16 +1322,24 @@ function validateNaming(policy: Policy): void {
       '隐藏子组必须使用统一前缀 "E01 · "',
     );
   }
+  for (const [index, tierName] of e1.flowerLowMultiplierTierNames.entries()) {
+    if (!tierName.startsWith("E01 · ")) {
+      throw new PolicyError(
+        `policy.naming.edge01.flowerLowMultiplierTierNames[${index}]`,
+        '隐藏子组必须使用统一前缀 "E01 · "',
+      );
+    }
+  }
   if (!e1.immFallback.startsWith("E01 · ")) {
     throw new PolicyError(
       "policy.naming.edge01.immFallback",
       '隐藏子组必须使用统一前缀 "E01 · "',
     );
   }
-  if (!e2.auto.startsWith("⚡ E02 · ")) {
+  if (!isManagedAutoGroupName(e2.auto, "E02")) {
     throw new PolicyError(
       "policy.naming.edge02.auto",
-      '必须使用统一前缀 "⚡ E02 · "',
+      '必须使用统一前缀 "<图标> E02 · "（如 "🍿 E02 · Stream"）',
     );
   }
   for (const key of [
@@ -1182,10 +1354,10 @@ function validateNaming(policy: Policy): void {
       );
     }
   }
-  if (!e3.auto.startsWith("⚡ E03 · ")) {
+  if (!isManagedAutoGroupName(e3.auto, "E03")) {
     throw new PolicyError(
       "policy.naming.edge03.auto",
-      '必须使用统一前缀 "⚡ E03 · "',
+      '必须使用统一前缀 "<图标> E03 · "（如 "🌐 E03 · AI"）',
     );
   }
   for (const key of [
@@ -1212,25 +1384,29 @@ function validateNaming(policy: Policy): void {
 
   // All fixed group names must be globally unique, otherwise proxy groups and
   // generated filter groups collide in Mihomo.
+  const e1TierNames = policy.edge01.flowerLowMultiplierTiers.map(
+    (_, index) =>
+      e1.flowerLowMultiplierTierNames[index] ??
+      (index === 0
+        ? `${e1.flowerLowMultiplier} · 优选`
+        : index === 1
+          ? `${e1.flowerLowMultiplier} · 备选`
+          : `${e1.flowerLowMultiplier} · 梯队 ${index + 1}`),
+  );
   const fixedNames = [
     policy.managed.groups.edge01,
     policy.managed.groups.edge02,
     policy.managed.groups.edge03,
     e1.auto,
-    e1.flowerLowMultiplier,
+    ...(policy.edge01.flowerLowMultiplierTiers.length > 0
+      ? e1TierNames
+      : [e1.flowerLowMultiplier]),
     e1.immFallback,
     e2.auto,
     e2.flowerPreferred,
     e2.flowerBackup,
     e2.immFallback,
     e3.auto,
-    ...policy.edge01.flowerLowMultiplierTiers.map((_, index) =>
-      index === 0
-        ? `${e1.flowerLowMultiplier} · 优选`
-        : index === 1
-          ? `${e1.flowerLowMultiplier} · 备选`
-          : `${e1.flowerLowMultiplier} · 梯队 ${index + 1}`,
-    ),
   ];
   const seen = new Set<string>();
   for (const name of fixedNames) {

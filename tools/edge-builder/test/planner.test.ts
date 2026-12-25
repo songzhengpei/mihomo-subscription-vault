@@ -1475,4 +1475,60 @@ describe("planner / Edge 03 country ranking, hysteresis and strict same-country 
       "E02_DEGRADED_TO_EDGE01",
     );
   });
+
+  it("renders custom auto icons, Edge 01 tier names, and unnumbered Chinese Edge 03 country names", () => {
+    const fixture = healthyFixture();
+    fixture.policy.edge01.flowerLowMultiplierTiers = [
+      [FLOWER_LOW[0], FLOWER_LOW[1]],
+      [FLOWER_LOW[2], FLOWER_LOW[3]],
+    ];
+    fixture.policy.edge02.fallbackToEdge01 = true;
+    fixture.policy.naming.edge01.auto = "⚡ E01 · Main";
+    fixture.policy.naming.edge01.flowerLowMultiplierTierNames = [
+      "E01 · 优选",
+      "E01 · 备选",
+    ];
+    fixture.policy.naming.edge01.immFallback = "E01 · IMM 备用";
+    fixture.policy.naming.edge02.auto = "🍿 E02 · Media";
+    fixture.policy.naming.edge02.flowerPreferred = "E02 · 优选";
+    fixture.policy.naming.edge02.flowerBackup = "E02 · 备选";
+    fixture.policy.naming.edge02.immFallback = "E02 · IMM 备用";
+    fixture.policy.naming.edge03.auto = "🌐 E03 · AI";
+    fixture.policy.naming.edge03.includeTierNumber = false;
+    fixture.policy.naming.edge03.countryLabelStyle = "zh";
+    fixture.policy.naming.edge03.flowerLowMultiplierSuffix = "低倍率";
+    fixture.policy.naming.edge03.flowerRegularSuffix = "常规";
+    fixture.policy.naming.edge03.immFallbackSuffix = "IMM 备用";
+
+    const plan = buildPlan(fixture);
+    expect(plan.status).toBe("ok");
+    expect(group(plan, "⚡ E01 · Main").proxies).toEqual([
+      "E01 · 优选",
+      "E01 · 备选",
+      "E01 · IMM 备用",
+    ]);
+    expect(group(plan, "🍿 E02 · Media").proxies).toEqual([
+      "E02 · 优选",
+      "E02 · 备选",
+      "E02 · IMM 备用",
+      "⚡ E01 · Main",
+    ]);
+    expect(group(plan, "🌐 E03 · AI").proxies).toEqual([
+      "E03 · 美国",
+      "E03 · 新加坡",
+    ]);
+    expect(group(plan, "Edge 03").proxies).toEqual([
+      "🌐 E03 · AI",
+      "E03 · 美国",
+      "E03 · 新加坡",
+    ]);
+    expect(group(plan, "E03 · 美国").proxies).toEqual([
+      "E03 · 美国 · 低倍率",
+      "E03 · 美国 · IMM 备用",
+    ]);
+    expect(group(plan, "E03 · 新加坡").proxies).toEqual([
+      "E03 · 新加坡 · 常规",
+      "E03 · 新加坡 · IMM 备用",
+    ]);
+  });
 });

@@ -566,4 +566,44 @@ describe("yaml-patcher / lossless, controlled, idempotent AST patch", () => {
       patchMainYaml(degradedPatched.yaml, degradedPlan).yaml,
     );
   });
+
+  it("cleanly replaces legacy ⚡ E02/E03 and T1/T2 names with custom icons and localized Edge 03 names", () => {
+    const initial = patcherFixture();
+    const first = patchMainYaml(MAIN_SOURCE, initial.plan);
+    expect(parsedGroups(first.yaml).has("⚡ E02 · 自动去广告")).toBe(true);
+    expect(parsedGroups(first.yaml).has("⚡ E03 · 自动AI")).toBe(true);
+    expect(parsedGroups(first.yaml).has("E03 · T1 · US")).toBe(true);
+
+    const renamed = healthyFixture();
+    renamed.policy.naming.edge01.auto = "⚡ E01 · Main";
+    renamed.policy.naming.edge02.auto = "🍿 E02 · Media";
+    renamed.policy.naming.edge03.auto = "🌐 E03 · AI";
+    renamed.policy.naming.edge03.includeTierNumber = false;
+    renamed.policy.naming.edge03.countryLabelStyle = "zh";
+    renamed.policy.naming.edge03.flowerLowMultiplierSuffix = "低倍率";
+    renamed.policy.naming.edge03.flowerRegularSuffix = "常规";
+    renamed.policy.naming.edge03.immFallbackSuffix = "IMM 备用";
+    renamed.existing = extractExistingTopology(
+      parseMainSource(first.yaml),
+      renamed.policy,
+    );
+    const plan = buildPlan(renamed);
+    const patched = patchMainYaml(first.yaml, plan);
+    const groups = parsedGroups(patched.yaml);
+
+    expect(groups.has("⚡ E02 · 自动去广告")).toBe(false);
+    expect(groups.has("⚡ E03 · 自动AI")).toBe(false);
+    expect(groups.has("E03 · T1 · US")).toBe(false);
+    expect(groups.has("⚡ E01 · Main")).toBe(true);
+    expect(groups.has("🍿 E02 · Media")).toBe(true);
+    expect(groups.has("🌐 E03 · AI")).toBe(true);
+    expect(groups.has("E03 · 美国")).toBe(true);
+    expect(groups.has("E03 · 新加坡")).toBe(true);
+    expect(groups.get("Edge 03")?.proxies).toEqual([
+      "🌐 E03 · AI",
+      "E03 · 美国",
+      "E03 · 新加坡",
+    ]);
+    expect(patched.yaml).toBe(patchMainYaml(patched.yaml, plan).yaml);
+  });
 });

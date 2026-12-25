@@ -225,4 +225,59 @@ describe("policy / defaults, example template and strict validation", () => {
         .fallbackToEdge01,
     ).toBe(true);
   });
+
+  it("supports custom icon prefixes, Edge 01 tier names, and localized unnumbered Edge 03 naming", () => {
+    const custom = parsePolicy({
+      version: 1,
+      candidates: {
+        flowerLowMultiplier: ["F-low-1", "F-low-2"],
+      },
+      edge01: {
+        flowerLowMultiplierTiers: [["F-low-1"], ["F-low-2"]],
+      },
+      naming: {
+        edge01: {
+          auto: "⚡ E01 · Main",
+          flowerLowMultiplierTierNames: ["E01 · 优选", "E01 · 备选"],
+          immFallback: "E01 · IMM 备用",
+        },
+        edge02: {
+          auto: "🍿 E02 · Media",
+          flowerPreferred: "E02 · 优选",
+          flowerBackup: "E02 · 备选",
+          immFallback: "E02 · IMM 备用",
+        },
+        edge03: {
+          auto: "🌐 E03 · AI",
+          includeTierNumber: false,
+          countryLabelStyle: "zh",
+          flowerLowMultiplierSuffix: "低倍率",
+          flowerRegularSuffix: "常规",
+          immFallbackSuffix: "IMM 备用",
+        },
+      },
+    });
+    expect(custom.naming.edge01.auto).toBe("⚡ E01 · Main");
+    expect(custom.naming.edge01.flowerLowMultiplierTierNames).toEqual([
+      "E01 · 优选",
+      "E01 · 备选",
+    ]);
+    expect(custom.naming.edge02.auto).toBe("🍿 E02 · Media");
+    expect(custom.naming.edge03.auto).toBe("🌐 E03 · AI");
+    expect(custom.naming.edge03.includeTierNumber).toBe(false);
+    expect(custom.naming.edge03.countryLabelStyle).toBe("zh");
+
+    // Reject alphanumeric leading prefixes and invalid style/prefix values.
+    const invalidNamingCases = [
+      { naming: { edge01: { auto: "My E01 · Main" } } },
+      { naming: { edge02: { auto: "E02 · Media" } } },
+      { naming: { edge03: { auto: "🌐 E02 · AI" } } },
+      { naming: { edge01: { flowerLowMultiplierTierNames: ["优选"] } } },
+      { naming: { edge03: { countryLabelStyle: "en" } } },
+      { naming: { edge03: { includeTierNumber: "no" } } },
+    ];
+    for (const bad of invalidNamingCases) {
+      expect(() => parsePolicy(bad)).toThrow(PolicyError);
+    }
+  });
 });

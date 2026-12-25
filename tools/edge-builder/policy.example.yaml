@@ -35,23 +35,28 @@ managed:
     - 日本
 
 naming:
-  # Generated hidden groups must keep the E01/E02/E03 namespace prefix.
+  # Generated hidden groups keep the E01/E02/E03 namespace prefix; auto groups
+  # may use any single non-alphanumeric icon before `E01 · ` / `E02 · ` / `E03 · `.
   edge01:
-    auto: "⚡ E01 · 自动主力"
+    auto: "⚡ E01 · Main"
     flowerLowMultiplier: "E01 · Flower 0.2x"
-    immFallback: "E01 · IMM 精选兜底"
+    # Optional custom names for edge01.flowerLowMultiplierTiers:
+    # flowerLowMultiplierTierNames: ["E01 · 优选", "E01 · 备选"]
+    immFallback: "E01 · IMM 备用"
   edge02:
-    auto: "⚡ E02 · 自动去广告"
-    flowerPreferred: "E02 · Flower 去广告优选"
-    flowerBackup: "E02 · Flower 去广告备选"
-    immFallback: "E02 · IMM 去广告兜底"
+    auto: "🍿 E02 · Media"
+    flowerPreferred: "E02 · 优选"
+    flowerBackup: "E02 · 备选"
+    immFallback: "E02 · IMM 备用"
   edge03:
-    auto: "⚡ E03 · 自动AI"
-    # E03 country tiers are named `E03 · T{n} · <COUNTRY>` with children
-    # `E03 · T{n} · <suffix>`.
-    flowerLowMultiplierSuffix: "Flower 低倍率"
-    flowerRegularSuffix: "Flower 常规"
-    immFallbackSuffix: "IMM 兜底"
+    auto: "🌐 E03 · AI"
+    # Set includeTierNumber: false to omit T1/T2/T3 (`E03 · 日本` instead of `E03 · T1 · JP`).
+    includeTierNumber: false
+    # Country label format for E03 tier groups: "code" (JP/SG/US) or "zh" (日本/新加坡/美国).
+    countryLabelStyle: zh
+    flowerLowMultiplierSuffix: "低倍率"
+    flowerRegularSuffix: "常规"
+    immFallbackSuffix: "IMM 备用"
 
 # Explicit ingress mapping by EXACT originalServer (never guessed from node
 # names). A node whose server is not listed here is reported as `unknown`.

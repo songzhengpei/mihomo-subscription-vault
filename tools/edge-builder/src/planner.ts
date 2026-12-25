@@ -2,6 +2,8 @@ import type { ExistingTopology, NodeId, NormalizedNode } from "./inputs";
 import {
   EDGE_IDS,
   EDGE_PREFIX,
+  formatCountryLabel,
+  isManagedNamespaceGroupName,
   normalizeCountryCode,
   type EdgeId,
   type Policy,
@@ -421,8 +423,7 @@ export function matchesFlowerExcludePattern(
 
 /** A name is in the reserved generated namespace for exactly one edge. */
 export function isManagedHiddenGroupName(name: string, edge: EdgeId): boolean {
-  const prefix = EDGE_PREFIX[edge];
-  return name.startsWith(`${prefix} · `) || name.startsWith(`⚡ ${prefix} · `);
+  return isManagedNamespaceGroupName(name, EDGE_PREFIX[edge]);
 }
 
 // ---------------------------------------------------------------------------
@@ -1900,18 +1901,24 @@ function buildEdge03Plan(
   const tiers: Edge03TierPlan[] = selection.tiers.map((tier) => ({
     tier: tier.tier,
     country: tier.country,
-    groupName: edge03CountryGroupName(tier.tier, tier.country),
+    groupName: edge03CountryGroupName(policy, tier.tier, tier.country),
     childGroupNames: {
       flowerLowMultiplier: edge03TierChildName(
+        policy,
         tier.tier,
+        tier.country,
         policy.naming.edge03.flowerLowMultiplierSuffix,
       ),
       flowerRegular: edge03TierChildName(
+        policy,
         tier.tier,
+        tier.country,
         policy.naming.edge03.flowerRegularSuffix,
       ),
       immFallback: edge03TierChildName(
+        policy,
         tier.tier,
+        tier.country,
         policy.naming.edge03.immFallbackSuffix,
       ),
     },
@@ -2159,6 +2166,8 @@ export function edge01LowTierGroupName(
   policy: Policy,
   tierIndex: number,
 ): string {
+  const custom = policy.naming.edge01.flowerLowMultiplierTierNames[tierIndex];
+  if (custom) return custom;
   const base = policy.naming.edge01.flowerLowMultiplier;
   if (tierIndex === 0) return `${base} · 优选`;
   if (tierIndex === 1) return `${base} · 备选`;
@@ -2189,12 +2198,35 @@ function resolveEdge01LowTiers(
   });
 }
 
-function edge03CountryGroupName(tier: number, country: string): string {
-  return `${EDGE_PREFIX.edge03} · T${tier} · ${country}`;
+function edge03CountryGroupName(
+  policy: Policy,
+  tier: number,
+  country: string,
+): string {
+  const label = formatCountryLabel(
+    country,
+    policy.naming.edge03.countryLabelStyle,
+  );
+  if (policy.naming.edge03.includeTierNumber) {
+    return `${EDGE_PREFIX.edge03} · T${tier} · ${label}`;
+  }
+  return `${EDGE_PREFIX.edge03} · ${label}`;
 }
 
-function edge03TierChildName(tier: number, suffix: string): string {
-  return `${EDGE_PREFIX.edge03} · T${tier} · ${suffix}`;
+function edge03TierChildName(
+  policy: Policy,
+  tier: number,
+  country: string,
+  suffix: string,
+): string {
+  if (policy.naming.edge03.includeTierNumber) {
+    return `${EDGE_PREFIX.edge03} · T${tier} · ${suffix}`;
+  }
+  const label = formatCountryLabel(
+    country,
+    policy.naming.edge03.countryLabelStyle,
+  );
+  return `${EDGE_PREFIX.edge03} · ${label} · ${suffix}`;
 }
 
 function buildManagedGroups(
@@ -2381,7 +2413,11 @@ function buildEdge03Groups(
   const tierChildGroups: ManagedGroupSpec[] = [];
   const countryNames: string[] = [];
   for (const tier of selection.tiers) {
-    const tierCountryName = edge03CountryGroupName(tier.tier, tier.country);
+    const tierCountryName = edge03CountryGroupName(
+      policy,
+      tier.tier,
+      tier.country,
+    );
     countryNames.push(tierCountryName);
     const childNames: string[] = [];
     const pushChild = (
@@ -2390,7 +2426,12 @@ function buildEdge03Groups(
       provider: ProviderKey,
     ): void => {
       if (ids.length === 0) return;
-      const childName = edge03TierChildName(tier.tier, suffix);
+      const childName = edge03TierChildName(
+        policy,
+        tier.tier,
+        tier.country,
+        suffix,
+      );
       childNames.push(childName);
       tierChildGroups.push(
         withHealth(policy, {

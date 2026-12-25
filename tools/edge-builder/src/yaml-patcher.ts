@@ -9,6 +9,7 @@ import {
   type YAMLSeq,
 } from "yaml";
 import type { ManagedGroupSpec, Plan } from "./planner";
+import { isManagedNamespaceGroupName } from "./policy";
 
 type YamlDocument = ReturnType<typeof parseDocument>;
 
@@ -232,8 +233,7 @@ function findGroup(seq: YAMLSeq, name: string): YAMLMap | undefined {
 
 function isManagedNamespaceName(name: string, plan: Plan): boolean {
   for (const prefix of plan.managed.hiddenPrefixes) {
-    if (name.startsWith(`${prefix} · `) || name.startsWith(`⚡ ${prefix} · `))
-      return true;
+    if (isManagedNamespaceGroupName(name, prefix)) return true;
   }
   return false;
 }
