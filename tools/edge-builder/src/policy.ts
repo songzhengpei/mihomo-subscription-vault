@@ -82,6 +82,8 @@ export interface Policy {
       auto: string;
       /** Include `T1 / T2 / T3` prefix in E03 tier group names (default true). */
       includeTierNumber: boolean;
+      /** Prefix dynamic E03 country/layer groups with the icon from `auto` (default false). */
+      includeIcon: boolean;
       /** How to display dynamic ISO country codes in E03 tier names (`code` = JP, `zh` = 日本). */
       countryLabelStyle: "code" | "zh";
       /** E03 tier detail groups are named `E03 · T{n} · <suffix>` or `E03 · <country> · <suffix>`. */
@@ -194,6 +196,7 @@ export function createDefaultPolicy(): Policy {
       edge03: {
         auto: "⚡ E03 · 自动AI",
         includeTierNumber: true,
+        includeIcon: false,
         countryLabelStyle: "code",
         flowerLowMultiplierSuffix: "Flower 低倍率",
         flowerRegularSuffix: "Flower 常规",
@@ -585,6 +588,7 @@ export function parsePolicy(input: unknown): Policy {
         [
           "auto",
           "includeTierNumber",
+          "includeIcon",
           "countryLabelStyle",
           "flowerLowMultiplierSuffix",
           "flowerRegularSuffix",
@@ -599,6 +603,12 @@ export function parsePolicy(input: unknown): Policy {
         e3.includeTierNumber = booleanValue(
           obj.includeTierNumber,
           "policy.naming.edge03.includeTierNumber",
+        );
+      }
+      if (obj.includeIcon !== undefined) {
+        e3.includeIcon = booleanValue(
+          obj.includeIcon,
+          "policy.naming.edge03.includeIcon",
         );
       }
       if (obj.countryLabelStyle !== undefined) {
@@ -1297,6 +1307,16 @@ export function isManagedAutoGroupName(name: string, prefix: string): boolean {
   return rest.trim().length > 0 && !/[\r\n]/.test(name);
 }
 
+/** Extracts the leading icon token from `<icon> <prefix> · <label>`, if present. */
+export function extractManagedGroupIcon(
+  name: string,
+  prefix: string,
+): string | null {
+  if (!isManagedAutoGroupName(name, prefix)) return null;
+  const idx = name.indexOf(` ${prefix} · `);
+  return idx > 0 ? name.slice(0, idx) : null;
+}
+
 /** A group name belongs to a managed hidden namespace for one edge prefix. */
 export function isManagedNamespaceGroupName(
   name: string,
@@ -1313,33 +1333,33 @@ function validateNaming(policy: Policy): void {
   if (!isManagedAutoGroupName(e1.auto, "E01")) {
     throw new PolicyError(
       "policy.naming.edge01.auto",
-      '必须使用统一前缀 "<图标> E01 · "（如 "⚡ E01 · Main"）',
+      '必须使用统一前缀 "<图标> E01 · "（如 "⚡ E01 · 主力"）',
     );
   }
-  if (!e1.flowerLowMultiplier.startsWith("E01 · ")) {
+  if (!isManagedNamespaceGroupName(e1.flowerLowMultiplier, "E01")) {
     throw new PolicyError(
       "policy.naming.edge01.flowerLowMultiplier",
-      '隐藏子组必须使用统一前缀 "E01 · "',
+      '隐藏子组必须使用统一前缀 "E01 · " 或 "<图标> E01 · "',
     );
   }
   for (const [index, tierName] of e1.flowerLowMultiplierTierNames.entries()) {
-    if (!tierName.startsWith("E01 · ")) {
+    if (!isManagedNamespaceGroupName(tierName, "E01")) {
       throw new PolicyError(
         `policy.naming.edge01.flowerLowMultiplierTierNames[${index}]`,
-        '隐藏子组必须使用统一前缀 "E01 · "',
+        '隐藏子组必须使用统一前缀 "E01 · " 或 "<图标> E01 · "',
       );
     }
   }
-  if (!e1.immFallback.startsWith("E01 · ")) {
+  if (!isManagedNamespaceGroupName(e1.immFallback, "E01")) {
     throw new PolicyError(
       "policy.naming.edge01.immFallback",
-      '隐藏子组必须使用统一前缀 "E01 · "',
+      '隐藏子组必须使用统一前缀 "E01 · " 或 "<图标> E01 · "',
     );
   }
   if (!isManagedAutoGroupName(e2.auto, "E02")) {
     throw new PolicyError(
       "policy.naming.edge02.auto",
-      '必须使用统一前缀 "<图标> E02 · "（如 "🍿 E02 · Stream"）',
+      '必须使用统一前缀 "<图标> E02 · "（如 "🍿 E02 · 去广"）',
     );
   }
   for (const key of [
@@ -1347,17 +1367,17 @@ function validateNaming(policy: Policy): void {
     "flowerBackup",
     "immFallback",
   ] as const) {
-    if (!e2[key].startsWith("E02 · ")) {
+    if (!isManagedNamespaceGroupName(e2[key], "E02")) {
       throw new PolicyError(
         `policy.naming.edge02.${key}`,
-        '隐藏子组必须使用统一前缀 "E02 · "',
+        '隐藏子组必须使用统一前缀 "E02 · " 或 "<图标> E02 · "',
       );
     }
   }
   if (!isManagedAutoGroupName(e3.auto, "E03")) {
     throw new PolicyError(
       "policy.naming.edge03.auto",
-      '必须使用统一前缀 "<图标> E03 · "（如 "🌐 E03 · AI"）',
+      '必须使用统一前缀 "<图标> E03 · "（如 "🌐 E03 · 纯净"）',
     );
   }
   for (const key of [

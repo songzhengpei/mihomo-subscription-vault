@@ -1542,5 +1542,42 @@ describe("planner / Edge 03 country ranking, hysteresis and strict same-country 
       "E03 · 新加坡 · 常规",
       "E03 · 新加坡 · IMM 备用",
     ]);
+
+    // When includeIcon is enabled and E01/E02 subgroups carry icons, every E0x subgroup shows its icon.
+    fixture.policy.naming.edge01.auto = "⚡ E01 · 主力";
+    fixture.policy.naming.edge01.flowerLowMultiplierTierNames = [
+      "⚡ E01 · 港新 0.2x",
+      "⚡ E01 · 美日 0.2x",
+    ];
+    fixture.policy.naming.edge01.immFallback = "⚡ E01 · IMM 精选";
+    fixture.policy.naming.edge02.auto = "🍿 E02 · 去广";
+    fixture.policy.naming.edge02.flowerPreferred = "🍿 E02 · Flower 去广";
+    fixture.policy.naming.edge02.flowerBackup = "🍿 E02 · Flower 候选";
+    fixture.policy.naming.edge02.immFallback = "🍿 E02 · IMM 去广";
+    fixture.policy.naming.edge03.auto = "🌐 E03 · 纯净";
+    fixture.policy.naming.edge03.includeIcon = true;
+    fixture.policy.naming.edge03.immFallbackSuffix = "IMM 精选";
+    const iconPlan = buildPlan(fixture);
+    expect(group(iconPlan, "Edge 01").proxies).toEqual([
+      "⚡ E01 · 主力",
+      "⚡ E01 · 港新 0.2x",
+      "⚡ E01 · 美日 0.2x",
+      "⚡ E01 · IMM 精选",
+    ]);
+    expect(group(iconPlan, "🍿 E02 · 去广").proxies).toEqual([
+      "🍿 E02 · Flower 去广",
+      "🍿 E02 · Flower 候选",
+      "🍿 E02 · IMM 去广",
+      "⚡ E01 · 主力",
+    ]);
+    expect(group(iconPlan, "Edge 03").proxies).toEqual([
+      "🌐 E03 · 纯净",
+      "🌐 E03 · 美国",
+      "🌐 E03 · 新加坡",
+    ]);
+    expect(group(iconPlan, "🌐 E03 · 美国").proxies).toEqual([
+      "🌐 E03 · 美国 · 低倍率",
+      "🌐 E03 · 美国 · IMM 精选",
+    ]);
   });
 });

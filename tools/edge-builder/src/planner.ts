@@ -2,6 +2,7 @@ import type { ExistingTopology, NodeId, NormalizedNode } from "./inputs";
 import {
   EDGE_IDS,
   EDGE_PREFIX,
+  extractManagedGroupIcon,
   formatCountryLabel,
   isManagedNamespaceGroupName,
   normalizeCountryCode,
@@ -2306,19 +2307,31 @@ function resolveEdge01LowTiers(
   });
 }
 
+function edge03Prefix(policy: Policy): string {
+  if (policy.naming.edge03.includeIcon) {
+    const icon = extractManagedGroupIcon(
+      policy.naming.edge03.auto,
+      EDGE_PREFIX.edge03,
+    );
+    if (icon) return `${icon} ${EDGE_PREFIX.edge03}`;
+  }
+  return EDGE_PREFIX.edge03;
+}
+
 function edge03CountryGroupName(
   policy: Policy,
   tier: number,
   country: string,
 ): string {
+  const prefix = edge03Prefix(policy);
   const label = formatCountryLabel(
     country,
     policy.naming.edge03.countryLabelStyle,
   );
   if (policy.naming.edge03.includeTierNumber) {
-    return `${EDGE_PREFIX.edge03} · T${tier} · ${label}`;
+    return `${prefix} · T${tier} · ${label}`;
   }
-  return `${EDGE_PREFIX.edge03} · ${label}`;
+  return `${prefix} · ${label}`;
 }
 
 function edge03TierChildName(
@@ -2327,14 +2340,15 @@ function edge03TierChildName(
   country: string,
   suffix: string,
 ): string {
+  const prefix = edge03Prefix(policy);
   if (policy.naming.edge03.includeTierNumber) {
-    return `${EDGE_PREFIX.edge03} · T${tier} · ${suffix}`;
+    return `${prefix} · T${tier} · ${suffix}`;
   }
   const label = formatCountryLabel(
     country,
     policy.naming.edge03.countryLabelStyle,
   );
-  return `${EDGE_PREFIX.edge03} · ${label} · ${suffix}`;
+  return `${prefix} · ${label} · ${suffix}`;
 }
 
 function buildManagedGroups(

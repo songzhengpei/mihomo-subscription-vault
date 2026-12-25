@@ -279,5 +279,48 @@ describe("policy / defaults, example template and strict validation", () => {
     for (const bad of invalidNamingCases) {
       expect(() => parsePolicy(bad)).toThrow(PolicyError);
     }
+
+    // Icon-prefixed hidden subgroups for E01/E02 and includeIcon for E03.
+    const iconed = parsePolicy({
+      version: 1,
+      candidates: {
+        flowerLowMultiplier: ["F-low-1", "F-low-2"],
+      },
+      edge01: {
+        flowerLowMultiplierTiers: [["F-low-1"], ["F-low-2"]],
+      },
+      naming: {
+        edge01: {
+          auto: "⚡ E01 · 主力",
+          flowerLowMultiplierTierNames: [
+            "⚡ E01 · 港新 0.2x",
+            "⚡ E01 · 美日 0.2x",
+          ],
+          immFallback: "⚡ E01 · IMM 精选",
+        },
+        edge02: {
+          auto: "🍿 E02 · 去广",
+          flowerPreferred: "🍿 E02 · Flower 去广",
+          flowerBackup: "🍿 E02 · Flower 候选",
+          immFallback: "🍿 E02 · IMM 去广",
+        },
+        edge03: {
+          auto: "🌐 E03 · 纯净",
+          includeTierNumber: false,
+          includeIcon: true,
+          countryLabelStyle: "zh",
+          flowerLowMultiplierSuffix: "低倍率",
+          flowerRegularSuffix: "常规",
+          immFallbackSuffix: "IMM 精选",
+        },
+      },
+    });
+    expect(iconed.naming.edge01.flowerLowMultiplierTierNames).toEqual([
+      "⚡ E01 · 港新 0.2x",
+      "⚡ E01 · 美日 0.2x",
+    ]);
+    expect(iconed.naming.edge01.immFallback).toBe("⚡ E01 · IMM 精选");
+    expect(iconed.naming.edge02.flowerPreferred).toBe("🍿 E02 · Flower 去广");
+    expect(iconed.naming.edge03.includeIcon).toBe(true);
   });
 });
