@@ -4,17 +4,21 @@ import { sortingScript } from "./sorting.ts";
 import { loginForm, loginScript, loginStyles } from "./login.ts";
 import { styles } from "./styles.ts";
 import {
-  masthead,
+  renderMasthead,
+  renderHeading,
   sheetHeading,
-  heading,
   subscriptions,
   utilityDialogs,
 } from "./workspace.ts";
 import { workspaceScript } from "./workspace-client.ts";
 import { libraryHtml, libraryScript } from "./library.ts";
 import { activityHtml, activityScript } from "./activity.ts";
+import { edgeHtml, edgeScript } from "./edge.ts";
 
-export function getAdminHtml(relayAvailable = false): string {
+export function getAdminHtml(
+  relayAvailable = false,
+  edgeAvailable = false,
+): string {
   return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -35,9 +39,9 @@ export function getAdminHtml(relayAvailable = false): string {
   ${loginForm}
 
   <div id="main-screen" style="display:none">
-    ${masthead}
+    ${renderMasthead(edgeAvailable)}
     <main class="workspace"><div class="page">
-      ${heading}
+      ${renderHeading(edgeAvailable)}
       <div id="tab-list" class="tab-content active">
         ${subscriptions}
         <div id="add-subscription-section" class="modal-overlay">
@@ -92,6 +96,7 @@ export function getAdminHtml(relayAvailable = false): string {
           </form>
         </div>
       </div>
+      ${edgeAvailable ? edgeHtml : ""}
       ${libraryHtml}
       ${activityHtml}
     </div></main>
@@ -239,6 +244,7 @@ export function getAdminHtml(relayAvailable = false): string {
   <script>
     ${workspaceScript}
     ${activityScript}
+    ${edgeAvailable ? edgeScript : ""}
     function openWorkspace() {
       loggedIn=true;
       document.getElementById('auth-screen').style.display = 'none';
@@ -259,6 +265,7 @@ export function getAdminHtml(relayAvailable = false): string {
       savingOrder=false;
       copyingLlm=false;
       closeMenu();resetActivity();
+      if (typeof resetEdge === 'function') resetEdge();
       if(byId('confirm-dialog').open) byId('confirm-dialog').close();
       document.querySelectorAll('.modal-overlay.show').forEach(dismissModal);
       providersLoaded=historyLoaded=webdavLoaded=llmLoaded=false;

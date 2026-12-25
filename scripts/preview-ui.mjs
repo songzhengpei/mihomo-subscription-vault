@@ -412,6 +412,245 @@ function installPreview(zip, startOnLogin, appName, defaultWebDAVPath) {
     );
   }
   logUpdate("hk", Date.now() - 600900, null, Date.now() - 600000);
+  let edgeJob = null;
+  let edgeLastVerified = {
+    verifiedAt: new Date(Date.now() - 18 * 3600000).toISOString(),
+    mainVersion: "20261224T131500Z-ab12cd34",
+    counts: { edge01: 28, edge02: 12, edge03: 16 },
+    primaryCountry: "US",
+  };
+  let edgeReceipt = {
+    runId: "20261224T131000Z-live",
+    publishedVersionId: "20261224T131500Z-ab12cd34",
+    acceptedAt: new Date(Date.now() - 18 * 3600000).toISOString(),
+    mainConfigSyncStatus: "updated",
+  };
+  const edgeRuns = [
+    {
+      runId: "20261225T141500Z-cand",
+      createdAt: new Date(Date.now() - 12 * 60000).toISOString(),
+      planStatus: "ready",
+      validationOk: true,
+      previewOnly: false,
+      baselineMainVersion: "20261224T131500Z-ab12cd34",
+      mode: "probe",
+      isPublished: false,
+      canPublish: true,
+      edges: [
+        {
+          edge: "edge01",
+          title: "Edge 01 · 主力低倍率",
+          subtitle: "主力低倍率与双入口兜底",
+          effectiveNodes: 29,
+          frozen: false,
+          degraded: false,
+          groups: [
+            {
+              label: "Flower 低倍率",
+              nodes: [
+                "香港 01 · 0.5x",
+                "香港 02 · 0.5x",
+                "新加坡 01 · 0.5x",
+                "日本 03 · 0.5x",
+                "台湾 02 · 0.5x",
+              ],
+            },
+            {
+              label: "IMM 兜底",
+              nodes: ["IMM 香港 A", "IMM 日本 B", "IMM 新加坡 C"],
+            },
+          ],
+          addedNodes: ["日本 03 · 0.5x", "台湾 02 · 0.5x"],
+          removedNodes: ["日本 01 · 0.5x"],
+          metaLines: ["IMM 入口覆盖：4 个"],
+        },
+        {
+          edge: "edge02",
+          title: "Edge 02 · 流媒体无广告",
+          subtitle: "流媒体无广告优选",
+          effectiveNodes: 12,
+          frozen: false,
+          degraded: false,
+          groups: [
+            {
+              label: "无广优选",
+              nodes: ["阿尔巴尼亚 01", "澳门 02", "摩尔多瓦 01"],
+            },
+            {
+              label: "流媒体备选",
+              nodes: ["缅甸 01", "俄罗斯 02"],
+            },
+          ],
+          addedNodes: ["澳门 02"],
+          removedNodes: ["澳门 01"],
+          metaLines: ["TTFB 182–340 ms"],
+        },
+        {
+          edge: "edge03",
+          title: "Edge 03 · AI 与 Google 纯净",
+          subtitle: "AI 与 Google 高纯净线路",
+          effectiveNodes: 16,
+          frozen: false,
+          degraded: false,
+          groups: [
+            {
+              label: "T1 · US 主选",
+              nodes: ["美国 圣何塞 01", "美国 洛杉矶 04", "美国 西雅图 02"],
+            },
+            {
+              label: "T2 · JP 备选",
+              nodes: ["日本 东京 05", "日本 大阪 02"],
+            },
+          ],
+          addedNodes: [],
+          removedNodes: [],
+          metaLines: ["主选地区：US（保持稳定）"],
+        },
+      ],
+      alerts: [],
+      probeStats: { attempted: 46, succeeded: 44, failed: 2 },
+      diff: null,
+      validationIssues: [],
+      diagnosis: null,
+    },
+    {
+      runId: "20261224T131000Z-live",
+      createdAt: new Date(Date.now() - 18 * 3600000).toISOString(),
+      planStatus: "ready",
+      validationOk: true,
+      previewOnly: false,
+      baselineMainVersion: "20261223T110000Z-prev",
+      mode: "probe",
+      isPublished: true,
+      canPublish: false,
+      edges: [
+        {
+          edge: "edge01",
+          title: "Edge 01 · 主力低倍率",
+          subtitle: "主力低倍率与双入口兜底",
+          effectiveNodes: 28,
+          frozen: false,
+          degraded: false,
+          groups: [
+            {
+              label: "Flower 低倍率",
+              nodes: ["香港 01 · 0.5x", "香港 02 · 0.5x", "日本 01 · 0.5x"],
+            },
+          ],
+          addedNodes: [],
+          removedNodes: [],
+          metaLines: ["IMM 入口覆盖：4 个"],
+        },
+        {
+          edge: "edge02",
+          title: "Edge 02 · 流媒体无广告",
+          subtitle: "流媒体无广告优选",
+          effectiveNodes: 12,
+          frozen: false,
+          degraded: false,
+          groups: [
+            {
+              label: "无广优选",
+              nodes: ["阿尔巴尼亚 01", "澳门 01", "摩尔多瓦 01"],
+            },
+          ],
+          addedNodes: [],
+          removedNodes: [],
+          metaLines: ["TTFB 195–360 ms"],
+        },
+        {
+          edge: "edge03",
+          title: "Edge 03 · AI 与 Google 纯净",
+          subtitle: "AI 与 Google 高纯净线路",
+          effectiveNodes: 16,
+          frozen: false,
+          degraded: false,
+          groups: [
+            {
+              label: "T1 · US 主选",
+              nodes: ["美国 圣何塞 01", "美国 洛杉矶 04"],
+            },
+          ],
+          addedNodes: [],
+          removedNodes: [],
+          metaLines: ["主选地区：US（保持稳定）"],
+        },
+      ],
+      alerts: [],
+      probeStats: { attempted: 46, succeeded: 45, failed: 1 },
+      diff: null,
+      validationIssues: [],
+      diagnosis: null,
+    },
+    {
+      runId: "20261224T080500Z-blk",
+      createdAt: new Date(Date.now() - 23 * 3600000).toISOString(),
+      planStatus: "blocked",
+      validationOk: false,
+      previewOnly: false,
+      baselineMainVersion: "20261223T110000Z-prev",
+      mode: "probe",
+      isPublished: false,
+      canPublish: false,
+      edges: [
+        {
+          edge: "edge01",
+          title: "Edge 01 · 主力低倍率",
+          subtitle: "主力低倍率与双入口兜底",
+          effectiveNodes: 28,
+          frozen: true,
+          degraded: true,
+          groups: [],
+          addedNodes: [],
+          removedNodes: [],
+          metaLines: [],
+        },
+        {
+          edge: "edge02",
+          title: "Edge 02 · 流媒体无广告",
+          subtitle: "流媒体无广告优选",
+          effectiveNodes: 12,
+          frozen: true,
+          degraded: true,
+          groups: [],
+          addedNodes: [],
+          removedNodes: [],
+          metaLines: [],
+        },
+        {
+          edge: "edge03",
+          title: "Edge 03 · AI 与 Google 纯净",
+          subtitle: "AI 与 Google 高纯净线路",
+          effectiveNodes: 16,
+          frozen: true,
+          degraded: true,
+          groups: [],
+          addedNodes: [],
+          removedNodes: [],
+          metaLines: [],
+        },
+      ],
+      alerts: [],
+      probeStats: { attempted: 46, succeeded: 6, failed: 40 },
+      diff: null,
+      validationIssues: [
+        { code: "PROBE_FAILURE_RATE", message: "探针失败率超过熔断阈值" },
+      ],
+      diagnosis: {
+        category: "network",
+        code: "PLAN_BLOCKED",
+        headline: "探针大面积失败（40/46），已触发安全熔断保护",
+        explanation:
+          "当前网络或上游机场出现明显波动，程序已自动阻止覆盖线上 main 配置，避免产生不可用订阅。",
+        nextActions: [
+          "无需修改程序或底板，建议等待 5–15 分钟网络恢复后重新点击「全量检测」。",
+          "若家里宽带或机场正在维护，线上旧版 main 仍可正常使用。",
+        ],
+        copyText:
+          "[Edge Builder 脱敏诊断包]\n分类: network\n错误码: PLAN_BLOCKED\n记录: 20261224T080500Z-blk\n探针: 6/46 通过",
+      },
+    },
+  ];
   // No real fetch fallback, including for fixed links and unrecognized requests.
   window.fetch = async function (input, options = {}) {
     const u = new URL(
@@ -686,6 +925,153 @@ function installPreview(zip, startOnLogin, appName, defaultWebDAVPath) {
             "请先导出本页的演示 ZIP，再选择该文件模拟导入。不会读取实际文件内容。",
           );
     }
+    if (path === "/api/edge/status" && method === "GET") {
+      return reply({
+        ok: true,
+        demoMode: true,
+        lockStatus: edgeJob?.status === "running" ? "held" : "none",
+        job: edgeJob,
+        lastVerified: edgeLastVerified,
+        latestReceipt: edgeReceipt,
+        runs: edgeRuns.map((r) => ({
+          runId: r.runId,
+          createdAt: r.createdAt,
+          planStatus: r.planStatus,
+          validationOk: r.validationOk,
+          previewOnly: r.previewOnly,
+          isPublished: r.isPublished,
+          issueCount: r.validationIssues.length,
+        })),
+      });
+    }
+    if (path === "/api/edge/jobs" && method === "POST") {
+      const action = body.action || "probe";
+      edgeJob = {
+        id: "demo-job-" + ++seq,
+        action,
+        status: "running",
+        startedAt: now(),
+      };
+      setTimeout(() => {
+        if (action === "inspect") {
+          edgeJob = {
+            ...edgeJob,
+            status: "succeeded",
+            finishedAt: now(),
+            inspectReport: { ok: true, command: "inspect" },
+            message: "漂移巡检完成：未发现节点改名或删除。",
+          };
+          return;
+        }
+        const id = "20261225T" + String(seq).padStart(6, "0") + "Z-demo";
+        const base = clone(edgeRuns[0]);
+        base.runId = id;
+        base.createdAt = now();
+        base.mode = action === "reuse" ? "reuse" : "probe";
+        base.isPublished = false;
+        base.canPublish = true;
+        edgeRuns.unshift(base);
+        edgeJob = {
+          ...edgeJob,
+          status: "succeeded",
+          finishedAt: now(),
+          runId: id,
+          message:
+            action === "reuse"
+              ? "已快速重套宝塔底板并完成三层校验，请审阅变更清单。"
+              : "全量检测与三层校验完成，请审阅下方变更清单。",
+        };
+      }, 1400);
+      return reply({ ok: true, job: edgeJob }, 202);
+    }
+    const edgeReportMatch = path.match(/^\/api\/edge\/runs\/([^/]+)\/report$/);
+    if (edgeReportMatch && method === "GET") {
+      const target = edgeRuns.find(
+        (r) => r.runId === decodeURIComponent(edgeReportMatch[1]),
+      );
+      if (!target) return fail("找不到检测报告", 404);
+      return reply({
+        ok: true,
+        runId: target.runId,
+        reportMd:
+          "# Edge Builder 优选报告 (" +
+          target.runId +
+          ")\n\n" +
+          "- 状态: " +
+          target.planStatus +
+          " · 三层校验: " +
+          (target.validationOk ? "通过" : "拦截") +
+          "\n" +
+          "- Edge 01: " +
+          target.edges[0].effectiveNodes +
+          " 节点（低倍率 + IMM 双入口兜底）\n" +
+          "- Edge 02: " +
+          target.edges[1].effectiveNodes +
+          " 节点（YouTube 无广告优选）\n" +
+          "- Edge 03: " +
+          target.edges[2].effectiveNodes +
+          " 节点（AI / Google 纯净线路）\n",
+      });
+    }
+    const edgePublishMatch = path.match(
+      /^\/api\/edge\/runs\/([^/]+)\/publish$/,
+    );
+    if (edgePublishMatch && method === "POST") {
+      const target = edgeRuns.find(
+        (r) => r.runId === decodeURIComponent(edgePublishMatch[1]),
+      );
+      if (!target || !target.canPublish)
+        return fail("该记录不可发布，请先通过校验", 409);
+      edgeJob = {
+        id: "demo-pub-" + ++seq,
+        action: "publish",
+        status: "running",
+        startedAt: now(),
+        runId: target.runId,
+      };
+      setTimeout(() => {
+        edgeRuns.forEach((r) => {
+          r.isPublished = r.runId === target.runId;
+          r.canPublish = !r.isPublished && r.validationOk && !r.previewOnly;
+        });
+        const acceptedAt = now();
+        const publishedVersionId = "20261225T154000Z-edge" + seq;
+        edgeReceipt = {
+          runId: target.runId,
+          publishedVersionId,
+          acceptedAt,
+          mainConfigSyncStatus: "updated",
+        };
+        edgeLastVerified = {
+          verifiedAt: acceptedAt,
+          mainVersion: publishedVersionId,
+          counts: {
+            edge01: target.edges[0].effectiveNodes,
+            edge02: target.edges[1].effectiveNodes,
+            edge03: target.edges[2].effectiveNodes,
+          },
+          primaryCountry: "US",
+        };
+        edgeJob = {
+          ...edgeJob,
+          status: "succeeded",
+          finishedAt: acceptedAt,
+          publishedVersionId,
+          acceptedAt,
+          message: "已发布到统一订阅中心并完成读回验收。",
+        };
+      }, 1200);
+      return reply({ ok: true, job: edgeJob }, 202);
+    }
+    const edgeDetailMatch = path.match(/^\/api\/edge\/runs\/([^/]+)$/);
+    if (edgeDetailMatch && method === "GET") {
+      const target = edgeRuns.find(
+        (r) => r.runId === decodeURIComponent(edgeDetailMatch[1]),
+      );
+      return target
+        ? reply({ ok: true, run: clone(target) })
+        : fail("找不到检测记录", 404);
+    }
     return fail("此操作在离线演示中不可用。", 404);
   };
   document.addEventListener("DOMContentLoaded", () => {
@@ -833,7 +1219,7 @@ async function buildHtml() {
   );
 
   // In production the Worker chooses the initial screen from the session cookie.
-  const admin = getAdminHtml().replace(
+  const admin = getAdminHtml(true, true).replace(
     "queueMicrotask(openWorkspace);",
     "queueMicrotask(previewSignedIn ? openWorkspace : showAuthScreen);",
   );

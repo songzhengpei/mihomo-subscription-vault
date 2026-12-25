@@ -425,7 +425,7 @@ describe("console-server API & authentication", () => {
       const reportBody = (await reportRes.json()) as { reportMd: string };
       expect(reportBody.reportMd).toContain("All green.");
 
-      // Publish pinned run.
+      // Publish pinned run (sync mode).
       const pubRes = await fetch(`${handle.url}/api/runs/${runId}/publish`, {
         method: "POST",
         headers: { Cookie: cookie, "Content-Type": "application/json" },
@@ -433,6 +433,38 @@ describe("console-server API & authentication", () => {
       });
       expect(pubRes.status).toBe(200);
       expect(invoked).toContainEqual(["publish", "--run", runId]);
+
+      // Publish pinned run (async mode for Cloudflare Worker VPC proxy).
+      const asyncPub = await fetch(
+        `${handle.url}/api/runs/${runId}/publish?async=1`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: "Bearer secret-pass-42",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ async: true }),
+        },
+      );
+      expect(asyncPub.status).toBe(202);
+      const asyncBody = (await asyncPub.json()) as {
+        ok: boolean;
+        job: { action: string; status: string; runId: string };
+      };
+      expect(asyncBody.ok).toBe(true);
+      expect(asyncBody.job.action).toBe("publish");
+      expect(asyncBody.job.runId).toBe(runId);
+
+      // Wait briefly for the async publish runner to resolve and verify status.
+      await new Promise((r) => setTimeout(r, 30));
+      const afterAsync = await fetch(`${handle.url}/api/status`, {
+        headers: { Authorization: "Bearer secret-pass-42" },
+      });
+      const afterBody = (await afterAsync.json()) as {
+        job: { status: string; publishedVersionId?: string };
+      };
+      expect(afterBody.job.status).toBe("succeeded");
+      expect(afterBody.job.publishedVersionId).toBe("v-20261225-02");
     } finally {
       await handle.close();
     }

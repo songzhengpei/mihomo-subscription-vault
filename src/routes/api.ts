@@ -45,6 +45,7 @@ import {
 } from "../services/webdav-client.ts";
 import type { WebDAVConfig } from "../types.ts";
 import { handleLlmApi } from "./llm-api.ts";
+import { handleEdgeApi } from "./edge-api.ts";
 
 function json<T>(data: T, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -105,6 +106,10 @@ export async function handleApi(
   // the provider subscription routes below.
   const llmResponse = await handleLlmApi(request, env, path);
   if (llmResponse) return llmResponse;
+
+  // Home router Edge Builder VPC console proxy: owns /api/edge/*.
+  const edgeResponse = await handleEdgeApi(request, env, path);
+  if (edgeResponse) return edgeResponse;
 
   if (path === "/api/activity") {
     if (!verifyAdminAuth(request, env))

@@ -49,6 +49,8 @@ services:
       args:
         MIHOMO_VERSION: "${MIHOMO_VERSION:-v1.19.35}"
     image: edge-builder:local
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
     user: "${EDGE_UID:-1000}:65534"
     working_dir: /app
     network_mode: host
@@ -62,10 +64,11 @@ services:
       VAULT_DOWNLOAD_TOKEN: "${VAULT_DOWNLOAD_TOKEN:-}"
       VAULT_ADMIN_TOKEN: "${VAULT_ADMIN_TOKEN:-}"
       EDGE_MAIN_SOURCE_URL: "${EDGE_MAIN_SOURCE_URL:-}"
-      # Bind to router LAN IP or 0.0.0.0 (iStoreOS WAN firewall blocks external ingress).
-      EDGE_CONSOLE_HOST: "${EDGE_CONSOLE_HOST:-0.0.0.0}"
-      EDGE_CONSOLE_PORT: "${EDGE_CONSOLE_PORT:-8788}"
-      # Required passcode (>= 6 chars). Server refuses to start without it.
+      # Loopback-only by default for Cloudflare Tunnel / Workers VPC Service
+      # (port 8789 avoids the 8788 port used by mihomo-subscription-relay).
+      EDGE_CONSOLE_HOST: "${EDGE_CONSOLE_HOST:-127.0.0.1}"
+      EDGE_CONSOLE_PORT: "${EDGE_CONSOLE_PORT:-8789}"
+      # Required bearer/passcode (>= 6 chars). Server refuses to start without it.
       EDGE_CONSOLE_PASSCODE: "${EDGE_CONSOLE_PASSCODE:-}"
       EDGE_PRIVATE_DIR: /app/private
       EDGE_STATE_DIR: /app/state
@@ -80,4 +83,16 @@ services:
         source: ../../state
         target: /app/state
     command: ["serve", "--require-gid", "65534"]
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:' + (process.env.EDGE_CONSOLE_PORT || '8789') + '/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     restart: unless-stopped

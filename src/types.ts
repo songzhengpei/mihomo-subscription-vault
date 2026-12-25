@@ -4,6 +4,8 @@ export interface Env {
   BROWSER?: Fetcher;
   UPSTREAM_RELAY?: Fetcher;
   RELAY_HEALTH_TOKEN?: string;
+  EDGE_CONSOLE?: Fetcher;
+  EDGE_CONSOLE_TOKEN?: string;
   ADMIN_TOKEN: string;
   ADMIN_USERNAME?: string;
   ADMIN_PASSWORD_HASH?: string;

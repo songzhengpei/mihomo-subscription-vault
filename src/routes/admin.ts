@@ -4,9 +4,12 @@ import { getLoginHtml } from "../ui/login.ts";
 export function handleAdmin(
   authenticated: boolean,
   relayAvailable = false,
+  edgeAvailable = false,
 ): Response {
   return new Response(
-    authenticated ? getAdminHtml(relayAvailable) : getLoginHtml(),
+    authenticated
+      ? getAdminHtml(relayAvailable, edgeAvailable)
+      : getLoginHtml(),
     {
       status: 200,
       headers: {

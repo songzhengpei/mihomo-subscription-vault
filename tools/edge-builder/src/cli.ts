@@ -887,12 +887,12 @@ async function commandServe(
 ): Promise<number> {
   const { io, env, paths } = context;
   requireGid(io, parsed.requireGid);
-  const host = parsed.host ?? env.EDGE_CONSOLE_HOST?.trim() ?? "0.0.0.0";
+  const host = parsed.host ?? env.EDGE_CONSOLE_HOST?.trim() ?? "127.0.0.1";
   const port =
     parsed.port ??
     (env.EDGE_CONSOLE_PORT
       ? requiredNumber(env.EDGE_CONSOLE_PORT.trim(), "EDGE_CONSOLE_PORT")
-      : 8788);
+      : 8789);
   const handle = await startConsoleServer({
     stateDir: paths.stateDir,
     host,

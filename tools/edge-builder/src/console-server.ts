@@ -27,7 +27,7 @@ import {
   renderManifestJson,
 } from "./console-ui";
 
-export type ConsoleJobAction = "probe" | "reuse" | "inspect";
+export type ConsoleJobAction = "probe" | "reuse" | "inspect" | "publish";
 
 export interface ConsoleCommandResult {
   exitCode: number;
@@ -60,6 +60,8 @@ export interface ActiveJobState {
   startedAt: string;
   finishedAt?: string;
   runId?: string;
+  publishedVersionId?: string;
+  acceptedAt?: string;
   inspectReport?: unknown;
   diagnosis?: DiagnosisSummary;
   message?: string;
@@ -1001,8 +1003,9 @@ export async function startConsoleServer(
             ok: false,
             error: {
               code: "LOCK_HELD",
-              message: "后台仍有检测任务运行中，请稍候再发布。",
+              message: "后台仍有任务运行中，请稍候再发布。",
             },
+            job: activeJob,
           });
           return;
         }
@@ -1014,6 +1017,112 @@ export async function startConsoleServer(
           });
           return;
         }
+        const body = await readJsonBody(req).catch(() => ({}));
+        const asyncMode =
+          url.searchParams.get("async") === "1" ||
+          (isRecord(body) && body.async === true);
+
+        if (asyncMode) {
+          const id = `job-${nowFn().getTime().toString(36)}-${randomBytes(3).toString("hex")}`;
+          const job: ActiveJobState = {
+            id,
+            action: "publish",
+            status: "running",
+            startedAt: nowFn().toISOString(),
+            runId,
+          };
+          activeJob = job;
+
+          void (async () => {
+            try {
+              if (options.demoMode) {
+                publishedRunOverride = runId;
+                const acceptedAt = nowFn().toISOString();
+                const publishedVersionId = `demo-v${nowFn().getTime().toString().slice(-4)}`;
+                activeJob = {
+                  ...job,
+                  status: "succeeded",
+                  finishedAt: acceptedAt,
+                  publishedVersionId,
+                  acceptedAt,
+                  message: "已发布到统一订阅中心并完成读回验收。",
+                };
+                return;
+              }
+              const result = await runCommand(["publish", "--run", runId]);
+              const outJson = parseJsonSafe(result.stdout);
+              const errJson = parseJsonSafe(result.stderr);
+              const finishedAt = nowFn().toISOString();
+              if (
+                result.exitCode === 0 &&
+                isRecord(outJson) &&
+                outJson.ok === true
+              ) {
+                const publishedVersionId =
+                  typeof outJson.publishedVersionId === "string"
+                    ? outJson.publishedVersionId
+                    : undefined;
+                const acceptedAt =
+                  typeof outJson.acceptedAt === "string"
+                    ? outJson.acceptedAt
+                    : finishedAt;
+                activeJob = {
+                  ...job,
+                  status: "succeeded",
+                  finishedAt,
+                  ...(publishedVersionId ? { publishedVersionId } : {}),
+                  acceptedAt,
+                  message: "已发布到统一订阅中心并完成读回验收。",
+                };
+                return;
+              }
+              const errObj =
+                isRecord(errJson) && isRecord(errJson.error)
+                  ? errJson.error
+                  : null;
+              const diagnosis = diagnoseOutcome({
+                errorCode:
+                  errObj && typeof errObj.code === "string"
+                    ? errObj.code
+                    : "UPLOAD_FAILED",
+                errorMessage:
+                  errObj && typeof errObj.message === "string"
+                    ? errObj.message
+                    : "发布失败，线上配置未写入验收状态。",
+                errorDetails:
+                  errObj && isRecord(errObj.details) ? errObj.details : null,
+                runId,
+                action: "publish",
+              });
+              activeJob = {
+                ...job,
+                status: "failed",
+                finishedAt,
+                diagnosis,
+                message: diagnosis.headline,
+              };
+            } catch (error) {
+              const diagnosis = diagnoseOutcome({
+                errorCode: "UPLOAD_FAILED",
+                errorMessage:
+                  error instanceof Error ? error.message : String(error),
+                runId,
+                action: "publish",
+              });
+              activeJob = {
+                ...job,
+                status: "failed",
+                finishedAt: nowFn().toISOString(),
+                diagnosis,
+                message: diagnosis.headline,
+              };
+            }
+          })();
+
+          sendJson(res, 202, { ok: true, job });
+          return;
+        }
+
         if (options.demoMode) {
           publishedRunOverride = runId;
           sendJson(res, 200, {
@@ -1079,8 +1188,8 @@ export async function startConsoleServer(
     }
   });
 
-  const host = options.host ?? "0.0.0.0";
-  const port = options.port ?? 8788;
+  const host = options.host ?? "127.0.0.1";
+  const port = options.port ?? 8789;
   await new Promise<void>((resolveListen, rejectListen) => {
     server.once("error", rejectListen);
     server.listen(port, host, () => {

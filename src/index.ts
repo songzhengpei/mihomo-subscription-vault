@@ -84,6 +84,7 @@ export default {
         return handleAdmin(
           await hasValidAdminSession(request, env),
           !!env.UPSTREAM_RELAY,
+          !!env.EDGE_CONSOLE,
         );
       }
 

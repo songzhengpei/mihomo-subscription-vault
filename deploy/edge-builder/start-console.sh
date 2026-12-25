@@ -22,13 +22,19 @@ else
     docker compose up -d edge-console
 fi
 
+host=$(awk -F= '/^EDGE_CONSOLE_HOST=/{print $2; exit}' .env 2>/dev/null | tr -d '\r"' || true)
+[ -n "$host" ] || host="127.0.0.1"
 port=$(awk -F= '/^EDGE_CONSOLE_PORT=/{print $2; exit}' .env 2>/dev/null | tr -d '\r"' || true)
-[ -n "$port" ] || port="8788"
+[ -n "$port" ] || port="8789"
 
-lan_ip=$(ip -4 addr show br-lan 2>/dev/null | awk '/inet /{split($2,a,"/"); print a[1]; exit}' || true)
-echo "Edge Console started."
-if [ -n "$lan_ip" ]; then
-    echo "Open on Android browser (LAN & Tailscale): http://${lan_ip}:${port}"
+echo "Edge Console started on ${host}:${port}."
+if [ "$host" = "127.0.0.1" ]; then
+    echo "Listening on loopback for Cloudflare Workers VPC Service (EDGE_CONSOLE)."
 else
-    echo "Open on Android browser (LAN & Tailscale): http://<router-lan-ip>:${port}"
+    lan_ip=$(ip -4 addr show br-lan 2>/dev/null | awk '/inet /{split($2,a,"/"); print a[1]; exit}' || true)
+    if [ -n "$lan_ip" ]; then
+        echo "Open on LAN / Tailscale: http://${lan_ip}:${port}"
+    else
+        echo "Open on LAN / Tailscale: http://<router-lan-ip>:${port}"
+    fi
 fi

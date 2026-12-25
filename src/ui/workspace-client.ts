@@ -25,6 +25,7 @@ let loggedIn = false,
 let backToRow = null;
 function goTab(name, push = true) {
   if (!loggedIn || !Object.hasOwn(pages, name)) return;
+  if (name === 'edge' && !byId('tab-edge')) name = 'list';
   closeMenu();
   cancelProviderDrag();
   const previous = currentTab;
@@ -44,9 +45,14 @@ function goTab(name, push = true) {
   byId('add-provider').hidden = name !== 'list';
   byId('llm-add-trigger').hidden = name !== 'llm';
   byId('llm-add-trigger').disabled = !llmStoreAvailable;
+  const edgeActions = byId('edge-actions');
+  if (edgeActions) edgeActions.hidden = name !== 'edge';
   document.querySelector('.return').hidden = name !== 'history';
   if (push && location.hash !== '#' + name) history.pushState({}, '', '#' + name);
   if (name === 'list' && !providersLoaded) loadProviders();
+  if (name === 'edge' && typeof loadEdgeStatus === 'function') {
+    if (!edgeLoaded || edgeStatus?.job?.status === 'running') loadEdgeStatus({ silent: edgeLoaded });
+  }
   if (name === 'history' && !historyLoaded) loadHistory();
   if (name === 'backup' && !webdavLoaded) {
     webdavLoaded = true;
@@ -164,6 +170,10 @@ function dismissModal(panel = document.querySelector('.modal-overlay.show')) {
     byId('find-results').replaceChildren();
   }
   if (panel.id === 'meta-modal') byId('meta-content').textContent = '';
+  if (panel.id === 'edge-report-modal') {
+    const body = byId('edge-report-body');
+    if (body) body.textContent = '';
+  }
   panel.classList.remove('show');
 }
 const focusable =
