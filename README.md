@@ -6,7 +6,7 @@
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/songzhengpei/mihomo-subscription-vault)
 
-[先在本地试用](#先在本地试用) · [部署自己的实例](#部署自己的实例) · [使用手册](docs/usage.md) · [开发与 Agent 指南](docs/maintenance.md)
+[先在本地试用](#先在本地试用) · [部署自己的实例](#部署自己的实例) · [使用手册](docs/usage.md) · [AI Agent 入口](AGENTS.md) · [文档索引](docs/INDEX.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/subscriptions-dark.png">
@@ -64,7 +64,7 @@ node scripts/preview-ui.mjs --html-only
 ## 按需深入
 
 - **使用与排障**　[更换订阅、上传文件、回滚与备份](docs/usage.md) · [支持的订阅格式](docs/subscription-format-support.md) · [访问被拒绝怎么办](docs/deployment.md#订阅访问被拒绝)
-- **部署与升级**　[命令行部署与自定义域名](docs/deployment.md) · [可选的家庭中继](docs/private-upstream-relay.md) · [安全说明](SECURITY.md)
-- **开发者与 Agent**　[从任务定位源码、测试和发布步骤](docs/maintenance.md) · [兼容性验收记录](docs/subscription-compatibility-validation.md)
+- **部署与运维**　[命令行部署与自定义域名](docs/deployment.md) · [可选的家庭中继](docs/private-upstream-relay.md) · [远程自动化部署与路由器运维](docs/ops-remote-deploy-runbook.md) · [安全说明](SECURITY.md)
+- **开发者与 AI Agent**　[AI Agent 总入口与部署矩阵](AGENTS.md) · [全局防风控设计](docs/anti-risk-control-design.md) · [源码维护指南](docs/maintenance.md) · [全部文档索引](docs/INDEX.md)
 
 采用 [MIT 许可证](LICENSE)。

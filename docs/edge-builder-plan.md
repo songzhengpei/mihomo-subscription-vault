@@ -1,13 +1,13 @@
 # Mihomo 主配置 `Edge 01 / 02 / 03` 自动化筛选与生成系统 — 架构规范与施工任务书（v4 · 最终定稿）
 
-> **文档角色**：最终架构规范（Single Source of Truth for Implementation）。由主架构师定稿并把关每轮验收与最终上线；执行端（本地开发 Agent）须严格按本规范分轮交付并提交证据复核。  
+> **现行状态提示**：本文档记录 Edge Builder 最初的分轮建设规范（Round 1–3 已完工，早期第 1 条“`src/` 冻结”仅针对首期解耦阶段；目前「节点优选」管理页与 `/api/edge/*` 已原生集成进 `src/`，全局防风控与三端运维请一律以根目录 [`AGENTS.md`](../AGENTS.md)、[`anti-risk-control-design.md`](anti-risk-control-design.md) 和 [`ops-remote-deploy-runbook.md`](ops-remote-deploy-runbook.md) 为准）。
 > **安全声明**：本仓库为公开仓库。文档中的所有域名、节点名、Token 与路径均为占位示例，**严禁将任何真实订阅链接、个人域名、节点凭据或运行产物提交至 Git**。
 
 ---
 
 ## 1. 核心架构红线（不可违反）
 
-1. **订阅中心核心冻结**：严禁修改 `src/` 目录下任何代码（`main` 分支 `d83bbb0` 保持冻结）。所有新增代码必须完全独立存放在 `tools/edge-builder/` 与 `deploy/edge-builder/`。
+1. **首期解耦边界（历史注记）**：首期建设时曾要求不改 `src/`；现行规则见 [`AGENTS.md`](../AGENTS.md)（改 `src/` 与改 `tools/edge-builder/` 按各自部署矩阵独立发布）。
 2. **权威编辑权与单向数据流**：
    - 本地私有文件 `private/main.source.yaml` 是主配置的**唯一权威编辑原稿**（人工维护 DNS、规则、`&airportPrivateDNS` 锚点与 Provider；Edge Builder 仅更新声明托管的策略组）。
    - **严禁**从 `GET /api/providers/main/versions/:id/yaml` 回拉历史配置作为编辑原稿（该接口返回经 `yaml.dump(noRefs: true)` 重序列化的 `profile.yaml`，会永久销毁注释与 `&airportPrivateDNS` 锚点，破坏 `imm-main-sync`）。

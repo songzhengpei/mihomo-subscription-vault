@@ -119,4 +119,4 @@ HTTP 200 的登录页、错误文字或 Cloudflare 验证页都不算。建议�
 
 选择「仅直连」「仅浏览器」或「仅私有中继」时，只使用指定路径。自动模式下，若浏览器重试仍受限且已绑定私有中继，可继续尝试中继。不同订阅可以使用不同路径。
 
-家庭出口可使用常开的 iStoreOS 路由器或 Linux NAS，运行 Relay 与 cloudflared。需要 Docker Engine、Compose v2、Bash 和 UDP 7844 出站。Relay 处理请求时会收到完整上游地址，无需把订阅 Token 保存到设备。登录、验证码和下载授权仍请在服务商官网完成。旧版 VPS 或 Tailscale 方案见[迁移参考](vps-relay-legacy.md)。
+家庭出口可使用常开的 iStoreOS 路由器或 Linux NAS，运行 Relay 与 cloudflared。需要 Docker Engine、Compose v2、Bash 和 UDP 7844 出站。Relay 处理请求时会收到完整上游地址，无需把订阅 Token 保存到设备。登录、验证码和下载授权仍请在服务商官网完成。旧版 VPS 或 Tailscale 方案见[迁移参考](archive/vps-relay-legacy.md)。

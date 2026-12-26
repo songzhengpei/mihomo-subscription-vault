@@ -1,15 +1,20 @@
 # 开发与 Agent 指南
 
-[项目首页](../README.md) · [用户操作](usage.md) · [部署和升级](deployment.md) · [安全说明](../SECURITY.md)
+[AI Agent 总入口](../AGENTS.md) · [文档总索引](INDEX.md) · [全局防风控](anti-risk-control-design.md) · [远程运维手册](ops-remote-deploy-runbook.md) · [项目首页](../README.md) · [安全说明](../SECURITY.md)
+
+> **先读 [`AGENTS.md`](../AGENTS.md)**：三端架构、变更→部署决策矩阵（改了什么需要上线哪一端、要不要更新中继）、云端/本地环境自检和全局防风控红线均以根目录 `AGENTS.md` 为准。本文补充 Worker 内部实现细节。
 
 ## 接手一个任务
 
-先用 `git status --short --branch` 确认当前分支和已有改动。按下表找到入口，再读同一行的测试。文档中的历史设计记录保留了当时的决策，当前行为以源码和回归测试为准。
+先用 `git status --short --branch` 确认当前分支和已有改动。按下表找到入口，再读同一行的测试。`docs/archive/` 中的历史设计记录仅保留背景决策，当前行为以源码和回归测试为准。
 
 | 任务 | 先读这里 | 对应测试 |
 | --- | --- | --- |
 | 改名称、页面、登录和移动布局 | [品牌与主题](../src/ui/identity.ts)、[登录](../src/ui/login.ts)、[页面组装](../src/ui/admin-html.ts)、[样式](../src/ui/styles.ts) | [管理页](../test/admin-html.test.ts)、[初始化](../test/setup.test.ts) |
 | 改订阅列表、全部更新、排序和更新记录 | [页面交互](../src/ui/workspace-client.ts)、[排序](../src/ui/sorting.ts)、[更新记录](../src/ui/activity.ts) | [交互](../test/modal-interactions.test.ts)、[排序](../test/sorting.test.ts)、[记录](../test/activity.test.ts) |
+| 改「节点优选」前端与 Worker 代理接口 | [Edge API 代理](../src/routes/edge-api.ts)、[节点优选前端](../src/ui/edge.ts)、[工作台壳](../src/ui/workspace.ts) | [Edge API](../test/edge-api.test.ts)、[管理页](../test/admin-html.test.ts) |
+| 改 Edge Builder 优选引擎、探针、防风控与控制台 | [策略](../tools/edge-builder/src/policy.ts)、[探针调度](../tools/edge-builder/src/mihomo-runner.ts)、[规划](../tools/edge-builder/src/planner.ts)、[状态与冷却](../tools/edge-builder/src/state.ts)、[控制台](../tools/edge-builder/src/console-server.ts) | `npx vitest run --config tools/edge-builder/vitest.config.ts` |
+| 改家庭上游中继（`:8788`）与自愈脚本 | [中继服务](../scripts/upstream-relay.mjs)、[中继镜像](../deploy/vps-relay/)、[隧道守护](../deploy/relay-watch.sh) | [中继](../test/upstream-relay.test.ts)、[iStoreOS 脚本](../test/istoreos-relay.test.ts)、`sh test/relay-watch.sh deploy/relay-watch.sh` |
 | 改订阅识别、校验、发布 | [更新](../src/services/updater.ts)、[格式转换](../src/services/subscription-converter.ts)、[存储](../src/services/storage.ts) | [校验](../test/validator.test.ts)、[发布](../test/storage-version-publish.test.ts) |
 | 查客户端拿到的节点或配置 | [路由入口](../src/index.ts)、[节点](../src/routes/provider.ts)、[完整配置](../src/routes/config.ts)、[主配置同步](../src/services/imm-main-sync.ts) | [节点输出](../test/provider-materialize.test.ts)、[配置下载](../test/config-route.test.ts) |
 | 改小火箭 URI 或排查节点跳过 | [下载路由](../src/routes/shadowrocket.ts)、[渲染与版本](../src/services/shadowrocket-renderer.ts)、[安全 hosts 展开](../src/services/shadowrocket-hosts.ts)、[协议序列化](../src/services/shadowrocket-serializer.ts) | [协议与 hosts](../test/shadowrocket-serializer.test.ts)、[下载与鉴权](../test/shadowrocket-route.test.ts) |

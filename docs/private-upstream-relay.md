@@ -152,7 +152,7 @@ npx wrangler vpc service update <SERVICE_ID> --name <CURRENT_NAME> --type http -
 2. 两台设备同时在线时无法指定命中哪台。家庭设备健康后，先停旧 Tunnel，再停项目专用的旧 Relay 和出口容器。此时从 Worker 的私有绑定测试 `GET /health` 和 `POST /fetch`，用无凭据测试订阅验证节点解析、手动上传、ZIP 回导和再次在线更新。测试用独立桶。重启家庭容器后复测。
 3. 若失败，重新启动旧设备的专用容器，停掉异常连接器。若更换过 Service ID，恢复原绑定并重新部署。保留原桶、下载 Token 和域名。连通性恢复前还可以手动上传。
 4. 家庭路径独立通过后再移除旧容器、专用镜像和旧主机的 Tunnel Token。不要清空 Docker，不要移除仍在使用的 Tunnel 或 VPC Service。Tailscale 设备状态和历史配置按私密回退资料单独保护。若要轮换共享 Tunnel Token，先准备好新连接器的切换窗口。
-5. 有效授权窗口内用真实来源验收。中继能下载测试文件不代表机场会接受过期链接。旧方案的完整操作另见 [VPS 兼容手册](vps-relay-legacy.md)。
+5. 有效授权窗口内用真实来源验收。中继能下载测试文件不代表机场会接受过期链接。旧方案的完整操作另见 [VPS 兼容手册](archive/vps-relay-legacy.md)。
 
 ## 隧道自动恢复
 
