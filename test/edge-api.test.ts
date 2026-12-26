@@ -113,7 +113,7 @@ describe("handleEdgeApi", () => {
     const r2 = await handleEdgeApi(
       authedRequest("/api/edge/jobs", {
         method: "POST",
-        body: JSON.stringify({ action: "reuse" }),
+        body: JSON.stringify({ action: "sync-main" }),
       }),
       env,
       "/api/edge/jobs",

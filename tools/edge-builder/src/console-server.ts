@@ -27,7 +27,12 @@ import {
   renderManifestJson,
 } from "./console-ui";
 
-export type ConsoleJobAction = "probe" | "reuse" | "inspect" | "publish";
+export type ConsoleJobAction =
+  | "probe"
+  | "reuse"
+  | "inspect"
+  | "publish"
+  | "sync-main";
 
 export interface ConsoleCommandResult {
   exitCode: number;
@@ -650,7 +655,9 @@ export async function startConsoleServer(
         ? ["inspect"]
         : [
             "run",
-            action === "reuse" ? "--reuse-verified" : "--probe",
+            action === "reuse" || action === "sync-main"
+              ? "--reuse-verified"
+              : "--probe",
             ...(options.requireGid !== undefined
               ? ["--require-gid", String(options.requireGid)]
               : []),
@@ -682,6 +689,89 @@ export async function startConsoleServer(
         if (result.exitCode === 0 && isRecord(outJson) && outJson.ok === true) {
           const runId =
             typeof outJson.runId === "string" ? outJson.runId : undefined;
+          if (action === "sync-main") {
+            const validationOk = outJson.validationOk === true;
+            const previewOnly = outJson.previewOnly === true;
+            const blocked = outJson.planStatus === "blocked";
+            if (!runId || !validationOk || previewOnly || blocked) {
+              const diagnosis = diagnoseOutcome({
+                errorCode: blocked
+                  ? "PLAN_BLOCKED"
+                  : !validationOk
+                    ? "VALIDATION_FAILED"
+                    : "INVALID_ARGS",
+                errorMessage: previewOnly
+                  ? "当前处于仅预览模式，无法自动发布主配置。"
+                  : "主配置未通过安全校验，已阻止覆盖线上版本。",
+                runId,
+                action: "sync-main",
+              });
+              activeJob = {
+                ...job,
+                status: "failed",
+                finishedAt,
+                ...(runId ? { runId } : {}),
+                diagnosis,
+                message: diagnosis.headline,
+              };
+              return;
+            }
+            const pubResult = await runCommand(["publish", "--run", runId]);
+            const pubOut = parseJsonSafe(pubResult.stdout);
+            const pubErr = parseJsonSafe(pubResult.stderr);
+            const pubFinishedAt = nowFn().toISOString();
+            if (
+              pubResult.exitCode === 0 &&
+              isRecord(pubOut) &&
+              pubOut.ok === true
+            ) {
+              const publishedVersionId =
+                typeof pubOut.publishedVersionId === "string"
+                  ? pubOut.publishedVersionId
+                  : undefined;
+              const acceptedAt =
+                typeof pubOut.acceptedAt === "string"
+                  ? pubOut.acceptedAt
+                  : pubFinishedAt;
+              activeJob = {
+                ...job,
+                status: "succeeded",
+                finishedAt: pubFinishedAt,
+                runId,
+                ...(publishedVersionId ? { publishedVersionId } : {}),
+                acceptedAt,
+                message: "主配置已更新并完成读回验收。",
+              };
+              return;
+            }
+            const pubErrObj =
+              isRecord(pubErr) && isRecord(pubErr.error) ? pubErr.error : null;
+            const diagnosis = diagnoseOutcome({
+              errorCode:
+                pubErrObj && typeof pubErrObj.code === "string"
+                  ? pubErrObj.code
+                  : "UPLOAD_FAILED",
+              errorMessage:
+                pubErrObj && typeof pubErrObj.message === "string"
+                  ? pubErrObj.message
+                  : "主配置发布失败，线上版本未受影响。",
+              errorDetails:
+                pubErrObj && isRecord(pubErrObj.details)
+                  ? pubErrObj.details
+                  : null,
+              runId,
+              action: "publish",
+            });
+            activeJob = {
+              ...job,
+              status: "failed",
+              finishedAt: pubFinishedAt,
+              runId,
+              diagnosis,
+              message: diagnosis.headline,
+            };
+            return;
+          }
           activeJob = {
             ...job,
             status: "succeeded",
@@ -689,7 +779,7 @@ export async function startConsoleServer(
             ...(runId ? { runId } : {}),
             message:
               action === "reuse"
-                ? "已快速重套宝塔底板并完成三层校验，请审阅变更清单。"
+                ? "已拉取最新规则并完成三层校验，请审阅变更清单。"
                 : "检测与三层校验完成，请审阅下方变更清单。",
           };
           return;
@@ -932,7 +1022,12 @@ export async function startConsoleServer(
         const body = await readJsonBody(req);
         const action =
           isRecord(body) && typeof body.action === "string" ? body.action : "";
-        if (action !== "probe" && action !== "reuse" && action !== "inspect") {
+        if (
+          action !== "probe" &&
+          action !== "reuse" &&
+          action !== "inspect" &&
+          action !== "sync-main"
+        ) {
           sendJson(res, 400, {
             ok: false,
             error: { code: "INVALID_ARGS", message: "未知任务类型" },

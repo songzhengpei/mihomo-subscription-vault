@@ -2,7 +2,7 @@ import type { Env } from "../types.ts";
 import { verifyAdminAuth } from "../security/auth.ts";
 
 const SAFE_RUN_ID_RE = /^[A-Za-z0-9._-]+$/;
-const ALLOWED_JOB_ACTIONS = new Set(["probe", "reuse", "inspect"]);
+const ALLOWED_JOB_ACTIONS = new Set(["probe", "reuse", "inspect", "sync-main"]);
 const UPSTREAM_ORIGIN = "http://edge-console.internal";
 const UPSTREAM_TIMEOUT_MS = 15_000;
 

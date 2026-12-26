@@ -967,7 +967,34 @@ function installPreview(zip, startOnLogin, appName, defaultWebDAVPath) {
         const base = clone(edgeRuns[0]);
         base.runId = id;
         base.createdAt = now();
-        base.mode = action === "reuse" ? "reuse" : "probe";
+        base.mode =
+          action === "reuse" || action === "sync-main" ? "reuse" : "probe";
+        if (action === "sync-main") {
+          edgeRuns.forEach((r) => {
+            r.isPublished = false;
+            r.canPublish = r.validationOk && !r.previewOnly;
+          });
+          base.isPublished = true;
+          base.canPublish = false;
+          edgeRuns.unshift(base);
+          const acceptedAt = now();
+          edgeReceipt = {
+            runId: id,
+            publishedVersionId: id,
+            acceptedAt,
+            mainConfigSyncStatus: "updated",
+          };
+          edgeJob = {
+            ...edgeJob,
+            status: "succeeded",
+            finishedAt: acceptedAt,
+            runId: id,
+            publishedVersionId: id,
+            acceptedAt,
+            message: "主配置已更新并完成读回验收。",
+          };
+          return;
+        }
         base.isPublished = false;
         base.canPublish = true;
         edgeRuns.unshift(base);
@@ -978,7 +1005,7 @@ function installPreview(zip, startOnLogin, appName, defaultWebDAVPath) {
           runId: id,
           message:
             action === "reuse"
-              ? "已快速重套宝塔底板并完成三层校验，请审阅变更清单。"
+              ? "已拉取最新规则并完成三层校验，请审阅变更清单。"
               : "全量检测与三层校验完成，请审阅下方变更清单。",
         };
       }, 1400);

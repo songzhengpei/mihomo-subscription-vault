@@ -346,8 +346,13 @@ function folderTone(slug) {
   return hash % 8;
 }
 
+function isEdgeMainManaged(provider) {
+  return Boolean(byId('tab-edge') && provider?.slug === 'main' && !provider?.sourceUrl);
+}
+
 function updateLabel(provider, busy) {
   if (busy) return '更新中';
+  if (isEdgeMainManaged(provider)) return '更新';
   return provider?.sourceUrl ? '更新' : '上传更新';
 }
 function nodeCell(p, busy) {
@@ -878,9 +883,88 @@ async function runUpdate(prefix, slug, name, url, userAgent, fetchMode, dnsMode)
     }
   }
 }
+async function quickUpdateMainViaEdge(p) {
+  const slug = p.slug;
+  if (pending.has(slug)) {
+    showToast('主配置正在更新，请稍候');
+    return 'skipped';
+  }
+  const generation = sessionGeneration;
+  const active = () => loggedIn && generation === sessionGeneration;
+  const startedAt = Date.now();
+  pending.add(slug);
+  setRowBusy(slug, true);
+  const activity = startUpdate(slug, p.name || slug, 'edge');
+  let outcome = 'failure';
+  try {
+    const startRes = await api('/api/edge/jobs', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'sync-main' }),
+    });
+    if (!active()) return 'failure';
+    if (!startRes?.ok || !startRes.job?.id) {
+      const msg = startRes?.error?.message || '主配置未更新：无法启动路由器更新任务';
+      finishUpdate(activity, { ok: false, error: { message: msg } });
+      showToast(msg, 'error');
+      return 'failure';
+    }
+    const jobId = startRes.job.id;
+    let finalJob = startRes.job;
+    const deadline = Date.now() + 90_000;
+    while (active() && finalJob?.status === 'running' && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 2000));
+      if (!active()) return 'failure';
+      const st = await api('/api/edge/status');
+      if (!active()) return 'failure';
+      if (st?.ok && st.job && st.job.id === jobId) {
+        finalJob = st.job;
+      } else if (!st?.ok) {
+        finalJob = {
+          status: 'failed',
+          message: st?.error?.message || '主配置未更新：查询路由器状态失败',
+        };
+        break;
+      }
+    }
+    if (!active()) return 'failure';
+    if (typeof edgeLoaded !== 'undefined') edgeLoaded = false;
+    if (finalJob?.status === 'succeeded') {
+      outcome = 'success';
+      invalidateSecondaryViews();
+      await loadProviders({ silent: true });
+      if (!active()) return outcome;
+      const latest = cachedProviders.find((item) => item.slug === slug);
+      finishUpdate(activity, {
+        ok: true,
+        data: {
+          fetchMethod: 'edge',
+          elapsedMs: Date.now() - startedAt,
+          nodeCount: latest?.nodeCount ?? p.nodeCount,
+          isNew: true,
+        },
+      });
+      if (currentTab === 'history') loadHistory({ silent: true });
+      showToast('主配置已更新并完成验收', 'ok');
+      return outcome;
+    }
+    const reason =
+      finalJob?.status === 'running'
+        ? '主配置仍在路由器后台处理，请前往「优选」查看进度'
+        : '主配置未更新：' + (finalJob?.message || '校验未通过，请前往「优选」查看详情');
+    finishUpdate(activity, { ok: false, error: { message: reason } });
+    showToast(reason, 'error');
+    return 'failure';
+  } finally {
+    if (active()) {
+      pending.delete(slug);
+      setRowBusy(slug, false);
+    }
+  }
+}
 async function quickUpdate(slug, batch = false) {
   const p = cachedProviders.find((p) => p.slug === slug);
   if (batch && !canBatchUpdate(p)) return 'skipped';
+  if (!batch && isEdgeMainManaged(p)) return quickUpdateMainViaEdge(p);
   if (!p || !p.sourceUrl) return openEditModal(slug);
   return runUpdate(
     batch ? 'batch' : 'quick',

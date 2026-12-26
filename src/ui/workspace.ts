@@ -61,7 +61,7 @@ export function renderHeading(edgeAvailable = false): string {
     ? `
     <div id="edge-actions" class="edge-head-actions" hidden>
       <button id="edge-inspect-btn" class="btn btn-outline" onclick="triggerEdgeJob('inspect')" title="检查机场节点是否改名或删除，不触发探针">漂移巡检</button>
-      <button id="edge-reuse-btn" class="btn btn-outline" onclick="triggerEdgeJob('reuse')" title="沿用上次已验节点，快速重新套用最新宝塔底板">套用底板</button>
+      <button id="edge-reuse-btn" class="btn btn-outline" onclick="triggerEdgeJob('reuse')" title="沿用上次已验证节点，拉取最新规则生成待审核清单">更新规则</button>
       <button id="edge-probe-btn" class="btn btn-primary" onclick="triggerEdgeJob('probe')" title="刷新机场订阅并重新测速筛出最新优选清单">${svg("refresh-cw", 16)}全量检测</button>
     </div>`
     : "";

@@ -92,14 +92,15 @@ export const edgeScript = String.raw`
 
     const edgeActionLabels = {
       probe: '全量检测',
-      reuse: '套用底板',
+      reuse: '更新规则',
+      'sync-main': '更新主配置',
       inspect: '漂移巡检',
       publish: '发布到 main',
     };
 
     const edgeCategoryMeta = {
       network: { label: '网络波动', tone: 'warn' },
-      config: { label: '底板或配置问题', tone: 'bad' },
+      config: { label: '规则或配置问题', tone: 'bad' },
       code: { label: '程序内部异常', tone: 'bad' },
     };
 
@@ -202,8 +203,13 @@ export const edgeScript = String.raw`
     function renderEdgeDiagnosisCard(diag, extraTitle = '') {
       if (!diag) return '';
       const meta = edgeCategoryMeta[diag.category] || { label: '异常阻断', tone: 'bad' };
-      const actions = Array.isArray(diag.nextActions) ? diag.nextActions : [];
-      const rawText = diag.copyText || '';
+      const bodyText = diag.suggestion || diag.explanation || '';
+      const items = Array.isArray(diag.evidence) && diag.evidence.length
+        ? diag.evidence
+        : Array.isArray(diag.nextActions)
+          ? diag.nextActions
+          : [];
+      const rawText = diag.diagnosticBundle || diag.copyText || '';
       edgeDiagnosisPayload = rawText;
       return (
         '<div class="edge-diag tone-' + meta.tone + '">' +
@@ -211,10 +217,10 @@ export const edgeScript = String.raw`
         '<span class="edge-pill tone-' + meta.tone + '">' + esc(meta.label) + '</span>' +
         '<strong>' + esc(extraTitle || diag.headline || '任务未通过校验') + '</strong>' +
         '</div>' +
-        (diag.explanation ? '<p class="edge-diag-body">' + esc(diag.explanation) + '</p>' : '') +
-        (actions.length
+        (bodyText ? '<p class="edge-diag-body">' + esc(bodyText) + '</p>' : '') +
+        (items.length
           ? '<ul class="edge-diag-list">' +
-            actions.map((item) => '<li>' + esc(item) + '</li>').join('') +
+            items.map((item) => '<li>' + esc(item) + '</li>').join('') +
             '</ul>'
           : '') +
         '<div class="edge-diag-foot">' +
@@ -369,7 +375,7 @@ export const edgeScript = String.raw`
 
       const totalAdded = run.edges.reduce((n, e) => n + (e.addedNodes?.length || 0), 0);
       const totalRemoved = run.edges.reduce((n, e) => n + (e.removedNodes?.length || 0), 0);
-      const modeLabel = run.mode === 'reuse' ? '快速复用底板' : '全量探针实测';
+      const modeLabel = run.mode === 'reuse' ? '更新规则（复用已验节点）' : '全量探针实测';
       const valLabel = run.validationOk
         ? '三层校验通过'
         : '校验拦截 ' + (run.validationIssues?.length || 1) + ' 项';
@@ -383,7 +389,7 @@ export const edgeScript = String.raw`
         ? '当前已是线上生效版本'
         : totalAdded || totalRemoved
           ? '预计替换：+' + totalAdded + ' 新增 / -' + totalRemoved + ' 移出'
-          : '节点清单较线上无变动（仅同步规则/底板）';
+          : '节点清单较线上无变动（仅同步规则）';
 
       summary.hidden = false;
       summary.innerHTML =
@@ -476,7 +482,7 @@ export const edgeScript = String.raw`
       } else if (!run.validationOk || run.planStatus === 'blocked') {
         pubNote.textContent = '该记录未通过三层安全校验，已阻止发布，线上 main 配置未受影响。';
       } else if (run.previewOnly) {
-        pubNote.textContent = '此记录为离线预览模式，不可直接发布，请执行「全量检测」或「套用底板」。';
+        pubNote.textContent = '此记录为离线预览模式，不可直接发布，请执行「全量检测」或「更新规则」。';
       } else {
         pubNote.textContent = '审阅上方变更清单无误后即可发布到 main 配置（对小火箭完全无影响）。';
       }
@@ -580,7 +586,7 @@ export const edgeScript = String.raw`
         action === 'probe'
           ? '将在家里路由器上直连测速全部机场节点，耗时约 1–3 分钟。生成待审核清单后，需你确认才会发布到 main。'
           : action === 'reuse'
-            ? '将沿用上次已验证节点，仅拉取最新宝塔底板重新生成候选清单（约 5–10 秒）。'
+            ? '将沿用上次已验证节点，仅拉取最新规则重新生成候选清单（约 5–10 秒）。'
             : '仅巡检机场节点是否有改名或删减，不触发测速，也不会改动线上配置。';
       if (action === 'probe' && !await ask('开始全量检测', hint, '开始检测')) return;
       if (!loggedIn) return;

@@ -465,6 +465,19 @@ describe("console-server API & authentication", () => {
       };
       expect(afterBody.job.status).toBe("succeeded");
       expect(afterBody.job.publishedVersionId).toBe("v-20261225-02");
+
+      // One-click sync-main runs --reuse-verified then publishes only when validation passes.
+      const syncRes = await fetch(`${handle.url}/api/jobs`, {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer secret-pass-42",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ action: "sync-main" }),
+      });
+      expect(syncRes.status).toBe(202);
+      await new Promise((r) => setTimeout(r, 30));
+      expect(invoked).toContainEqual(["run", "--reuse-verified"]);
     } finally {
       await handle.close();
     }

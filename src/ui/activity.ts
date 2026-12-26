@@ -70,6 +70,7 @@ export const activityScript = String.raw`
       if (/浏览器抓取/.test(text)) return '获取失败，请尝试其他获取方式';
       if (/上游|网络|直连|离线|HTTP|响应体/.test(text)) return '无法获取订阅，请检查链接或网络';
       if (/发布|写入|保存/.test(text)) return '未能保存订阅，请稍后重试';
+      if (/^主配置|^无法连接家里路由器|^路由器节点优选/.test(text)) return text;
       if (!text || /旧记录/.test(text)) return '';
       return '请检查订阅来源后重试';
     }
@@ -90,7 +91,7 @@ export const activityScript = String.raw`
 
     // Show the actual channel after automatic fallback, never arbitrary trace text.
     function activityChannel(method, trace) {
-      const channels = { direct: '直连', browser: '浏览器', relay: '中继', upload: '上传' };
+      const channels = { direct: '直连', browser: '浏览器', relay: '中继', upload: '上传', edge: '路由器' };
       for (const key of [method, trace?.attempts?.at?.(-1)?.method, trace?.mode]) {
         if (typeof key === 'string' && Object.hasOwn(channels, key)) return channels[key];
       }
