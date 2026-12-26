@@ -95,6 +95,16 @@ probes:
   # costs zero requests; setting this to true is rejected by policy validation.
   claude:
     enabled: false
+  # Anti-risk-control guardrails for ImmTelecom probing.
+  # Set enabled: false for silent protection (0 IMM connections; IMM fallback
+  # groups reuse last-verified or static allowlist nodes while Flower probes normally).
+  imm:
+    enabled: true
+    cooldownHours: 24
+    cacheTtlHours: 24
+    concurrency: 1
+    jitterMinMs: 5000
+    jitterMaxMs: 8000
 
 candidates:
   # E01 baseline: the four low-multiplier experimental Flower nodes. E03 also

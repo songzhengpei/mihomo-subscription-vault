@@ -25,6 +25,7 @@ import type {
 
 export const RUN_LOCK_FILE = "run.lock";
 export const PROBE_CACHE_FILE = "probe-cache.json";
+export const PROBE_COOLDOWN_FILE = "probe-cooldown.json";
 export const LAST_VERIFIED_FILE = "last-verified.json";
 export const PUBLISH_RECEIPT_FILE = "publish-receipt.json";
 export const RUNS_DIR = "runs";
@@ -1216,3 +1217,119 @@ export async function readPublishReceipt(
   }
   return parsed;
 }
+
+// ---------------------------------------------------------------------------
+// probe-cooldown.json (anti-risk-control cooldown ledger for IMM & Flower)
+// ---------------------------------------------------------------------------
+
+export interface ProbeCooldownState {
+  schemaVersion: 1;
+  lastImmProbeAt?: string;
+  lastImmProbedCount?: number;
+  lastFlowerProbeAt?: string;
+  lastFlowerProbedCount?: number;
+}
+
+function isProbeCooldownState(value: unknown): value is ProbeCooldownState {
+  if (!isRecord(value) || value.schemaVersion !== 1) return false;
+  if (
+    value.lastImmProbeAt !== undefined &&
+    (typeof value.lastImmProbeAt !== "string" ||
+      Number.isNaN(Date.parse(value.lastImmProbeAt)))
+  ) {
+    return false;
+  }
+  if (
+    value.lastFlowerProbeAt !== undefined &&
+    (typeof value.lastFlowerProbeAt !== "string" ||
+      Number.isNaN(Date.parse(value.lastFlowerProbeAt)))
+  ) {
+    return false;
+  }
+  if (
+    value.lastImmProbedCount !== undefined &&
+    (typeof value.lastImmProbedCount !== "number" ||
+      !Number.isInteger(value.lastImmProbedCount) ||
+      value.lastImmProbedCount < 0)
+  ) {
+    return false;
+  }
+  if (
+    value.lastFlowerProbedCount !== undefined &&
+    (typeof value.lastFlowerProbedCount !== "number" ||
+      !Number.isInteger(value.lastFlowerProbedCount) ||
+      value.lastFlowerProbedCount < 0)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export async function readProbeCooldown(
+  stateDir: string,
+): Promise<ProbeCooldownState> {
+  const filePath = join(resolve(stateDir), PROBE_COOLDOWN_FILE);
+  let text: string;
+  try {
+    text = await readFile(filePath, "utf8");
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return { schemaVersion: 1 };
+    throw error;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return { schemaVersion: 1 };
+  }
+  return isProbeCooldownState(parsed) ? parsed : { schemaVersion: 1 };
+}
+
+export async function recordProbeActivity(
+  stateDir: string,
+  update: {
+    immProbedCount?: number;
+    flowerProbedCount?: number;
+    now?: number | Date;
+  },
+): Promise<ProbeCooldownState> {
+  const current = await readProbeCooldown(stateDir);
+  const nowMs =
+    update.now instanceof Date
+      ? update.now.getTime()
+      : (update.now ?? Date.now());
+  const nowIso = new Date(nowMs).toISOString();
+  const next: ProbeCooldownState = { ...current, schemaVersion: 1 };
+  let changed = false;
+  if (typeof update.immProbedCount === "number" && update.immProbedCount > 0) {
+    next.lastImmProbeAt = nowIso;
+    next.lastImmProbedCount = update.immProbedCount;
+    changed = true;
+  }
+  if (
+    typeof update.flowerProbedCount === "number" &&
+    update.flowerProbedCount > 0
+  ) {
+    next.lastFlowerProbeAt = nowIso;
+    next.lastFlowerProbedCount = update.flowerProbedCount;
+    changed = true;
+  }
+  if (changed) {
+    await writeJsonAtomic(resolve(stateDir), PROBE_COOLDOWN_FILE, next);
+  }
+  return next;
+}
+
+export function evaluateCooldownRemainingMs(
+  lastProbeAtIso: string | undefined,
+  cooldownMs: number,
+  nowMs: number = Date.now(),
+): number {
+  if (!lastProbeAtIso || !Number.isFinite(cooldownMs) || cooldownMs <= 0) {
+    return 0;
+  }
+  const lastMs = Date.parse(lastProbeAtIso);
+  if (!Number.isFinite(lastMs)) return 0;
+  return Math.max(0, lastMs + cooldownMs - nowMs);
+}
+

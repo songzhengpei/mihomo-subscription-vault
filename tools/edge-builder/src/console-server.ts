@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { spawn } from "node:child_process";
+import { readFile } from "node:fs/promises";
 import {
   createServer,
   type IncomingMessage,
@@ -7,10 +8,19 @@ import {
   type ServerResponse,
 } from "node:http";
 import type { AddressInfo } from "node:net";
+import { resolve } from "node:path";
 import {
+  DEFAULT_IMM_COOLDOWN_HOURS,
+  DEFAULT_IMM_MAX_NODES_PER_RUN,
+  DEFAULT_IMM_PROBE_ENABLED,
+  policyFromYaml,
+} from "./policy";
+import {
+  evaluateCooldownRemainingMs,
   inspectRunLock,
   listRunIds,
   readLastVerified,
+  readProbeCooldown,
   readPublishReceipt,
   readRunArtifactText,
   readRunManifest,
@@ -44,8 +54,24 @@ export type ConsoleCommandRunner = (
   args: readonly string[],
 ) => Promise<ConsoleCommandResult>;
 
+export interface ProbeGuardStatus {
+  immProbeEnabled: boolean;
+  immMaxNodesPerRun: number;
+  immCooldownHours: number;
+  lastImmProbeAt: string | null;
+  immCooldownUntil: string | null;
+  immCooldownRemainingMs: number;
+  lastFlowerProbeAt: string | null;
+  lastProbeAt: string | null;
+  globalCooldownMinutes: number;
+  globalCooldownRemainingMs: number;
+}
+
 export interface ConsoleServerOptions {
   stateDir: string;
+  policyPath?: string;
+  /** Minimum interval between consecutive UI-triggered probe jobs (default 15 minutes). */
+  globalProbeCooldownMs?: number;
   host?: string;
   port?: number;
   passcode?: string;
@@ -515,8 +541,72 @@ export async function startConsoleServer(
   const runCommand = options.runCommand ?? createDefaultCommandRunner();
   const nowFn = options.now ?? (() => new Date());
   const stateDir = options.stateDir;
+  const policyPath =
+    options.policyPath ?? resolve(stateDir, "../private/policy.yaml");
+  const globalProbeCooldownMs =
+    options.globalProbeCooldownMs ?? 15 * 60_000;
   let activeJob: ActiveJobState | null = null;
   let publishedRunOverride: string | null = null;
+  let lastProbeTriggeredAtMs: number | null = null;
+
+  async function readProbeGuardStatus(): Promise<ProbeGuardStatus> {
+    let immProbeEnabled = DEFAULT_IMM_PROBE_ENABLED;
+    let immMaxNodesPerRun = DEFAULT_IMM_MAX_NODES_PER_RUN;
+    let immCooldownHours = DEFAULT_IMM_COOLDOWN_HOURS;
+    try {
+      const yaml = await readFile(policyPath, "utf8");
+      const policy = policyFromYaml(yaml);
+      immProbeEnabled = policy.probes.imm.enabled;
+      immMaxNodesPerRun = policy.immMaxNodesPerRun;
+      immCooldownHours = policy.probes.imm.cooldownHours;
+    } catch {
+      // Fallback to safe defaults when private/policy.yaml is not present (e.g. isolated unit tests).
+    }
+    const cooldown: {
+      schemaVersion: 1;
+      lastImmProbeAt?: string;
+      lastFlowerProbeAt?: string;
+    } = await readProbeCooldown(stateDir).catch(() => ({
+      schemaVersion: 1 as const,
+    }));
+    const nowMs = nowFn().getTime();
+    const immCooldownMs = immCooldownHours * 60 * 60_000;
+    const immCooldownRemainingMs = evaluateCooldownRemainingMs(
+      cooldown.lastImmProbeAt,
+      immCooldownMs,
+      nowMs,
+    );
+    const immCooldownUntil =
+      immCooldownRemainingMs > 0 && cooldown.lastImmProbeAt
+        ? new Date(Date.parse(cooldown.lastImmProbeAt) + immCooldownMs).toISOString()
+        : null;
+
+    const candidates = [
+      cooldown.lastFlowerProbeAt ? Date.parse(cooldown.lastFlowerProbeAt) : NaN,
+      cooldown.lastImmProbeAt ? Date.parse(cooldown.lastImmProbeAt) : NaN,
+      lastProbeTriggeredAtMs ?? NaN,
+    ].filter((t) => Number.isFinite(t));
+    const latestProbeMs = candidates.length > 0 ? Math.max(...candidates) : null;
+    const lastProbeAt =
+      latestProbeMs !== null ? new Date(latestProbeMs).toISOString() : null;
+    const globalCooldownRemainingMs =
+      globalProbeCooldownMs > 0 && lastProbeAt
+        ? evaluateCooldownRemainingMs(lastProbeAt, globalProbeCooldownMs, nowMs)
+        : 0;
+
+    return {
+      immProbeEnabled,
+      immMaxNodesPerRun,
+      immCooldownHours,
+      lastImmProbeAt: cooldown.lastImmProbeAt ?? null,
+      immCooldownUntil,
+      immCooldownRemainingMs,
+      lastFlowerProbeAt: cooldown.lastFlowerProbeAt ?? null,
+      lastProbeAt,
+      globalCooldownMinutes: Math.max(0, Math.round(globalProbeCooldownMs / 60_000)),
+      globalCooldownRemainingMs,
+    };
+  }
 
   async function loadRunSummary(
     runId: string,
@@ -967,10 +1057,11 @@ export async function startConsoleServer(
       }
 
       if (method === "GET" && url.pathname === "/api/status") {
-        const [lastVerified, receipt, lock] = await Promise.all([
+        const [lastVerified, receipt, lock, probeGuard] = await Promise.all([
           readLastVerified(stateDir).catch(() => null),
           readPublishReceipt(stateDir).catch(() => null),
           inspectRunLock(stateDir).catch(() => ({ status: "none" as const })),
+          readProbeGuardStatus(),
         ]);
         const runs = await listRecentRuns(receipt);
         const liveCounts = lastVerified
@@ -985,6 +1076,7 @@ export async function startConsoleServer(
           demoMode: Boolean(options.demoMode),
           lockStatus: lock.status,
           job: activeJob,
+          probeGuard,
           lastVerified: lastVerified
             ? {
                 verifiedAt: lastVerified.verifiedAt ?? null,
@@ -1033,6 +1125,25 @@ export async function startConsoleServer(
             error: { code: "INVALID_ARGS", message: "未知任务类型" },
           });
           return;
+        }
+        if (action === "probe" && !options.demoMode) {
+          const probeGuard = await readProbeGuardStatus();
+          if (probeGuard.globalCooldownRemainingMs > 0) {
+            const waitMins = Math.max(
+              1,
+              Math.ceil(probeGuard.globalCooldownRemainingMs / 60_000),
+            );
+            sendJson(res, 429, {
+              ok: false,
+              error: {
+                code: "PROBE_COOLDOWN_ACTIVE",
+                message: `防风控冷却保护中：两次全量检测需间隔 ${probeGuard.globalCooldownMinutes} 分钟（还需等待约 ${waitMins} 分钟）。若只改了规则，请直接点「更新规则」。`,
+              },
+              probeGuard,
+            });
+            return;
+          }
+          lastProbeTriggeredAtMs = nowFn().getTime();
         }
         const job = launchBackgroundJob(action);
         sendJson(res, 202, { ok: true, job });

@@ -366,6 +366,14 @@ export interface PlannerInput {
    * filtered against current provider snapshots (for fast template-only updates).
    */
   reuseLastVerified?: boolean;
+  /**
+   * When true, Flower nodes are freshly selected from observations while IMM
+   * fallback groups reuse lastVerified selections (or static policy allowlists
+   * when no prior verified IMM nodes exist for a slot/country).
+   */
+  reuseImmSelections?: boolean;
+  /** Optional human-readable reason emitted in the IMM_PROBE_SKIPPED info alert. */
+  immSkipReason?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -455,6 +463,8 @@ export function buildPlan(input: PlannerInput): Plan {
     lastVerified = null,
     existing,
     reuseLastVerified = false,
+    reuseImmSelections = false,
+    immSkipReason,
   } = input;
   const alerts: PlanAlert[] = [];
   const addAlert = (
@@ -708,6 +718,54 @@ export function buildPlan(input: PlannerInput): Plan {
     sel01 = e01.selection;
     sel02 = e02.selection;
     sel03 = e03.selection;
+
+    if (reuseImmSelections) {
+      addAlert(
+        "info",
+        "IMM_PROBE_SKIPPED",
+        immSkipReason ??
+          "本次已跳过 IMM 节点探测（0 个 IMM 连接），IMM 兜底分组沿用上次已验证或策略白名单节点。",
+      );
+      sel01 = {
+        ...sel01,
+        immFallback: resolvePreservedImmFallback(
+          lastVerified?.selections?.edge01?.immFallback,
+          policy.candidates.edge01.imm,
+          nodeIndex,
+          byName.imm,
+          policy.edge01.immFallbackCount,
+        ),
+      };
+      sel02 = {
+        ...sel02,
+        immFallback: resolvePreservedImmFallback(
+          lastVerified?.selections?.edge02?.immFallback,
+          policy.candidates.edge02.imm,
+          nodeIndex,
+          byName.imm,
+          null,
+        ),
+      };
+      const priorE03Tiers = lastVerified?.selections?.edge03?.tiers ?? [];
+      sel03 = {
+        ...sel03,
+        tiers: sel03.tiers.map((tier) => {
+          const priorTier = priorE03Tiers.find(
+            (item) => normalizeCountryCode(item.country) === tier.country,
+          );
+          return {
+            ...tier,
+            immFallback: resolvePreservedImmFallback(
+              priorTier?.immFallback,
+              policy.candidates.edge03.immByCountry[tier.country] ?? [],
+              nodeIndex,
+              byName.imm,
+              policy.edge03.maxImmPerCountry,
+            ),
+          };
+        }),
+      };
+    }
 
     const frozenEdgesLoop = EDGE_IDS.filter((edge) => frozenSet.has(edge));
     for (const edge of frozenEdgesLoop) {
@@ -2100,6 +2158,37 @@ function filterExisting(
     else kept.push(node.id);
   }
   return { kept, missing };
+}
+
+function resolvePreservedImmFallback(
+  priorIds: readonly NodeId[] | undefined,
+  allowlistNames: readonly string[],
+  nodeIndex: ReadonlyMap<NodeId, NormalizedNode>,
+  immByName: ReadonlyMap<string, NormalizedNode>,
+  cap: number | null,
+): NodeId[] {
+  const fromPrior = uniqueIds(filterExisting(priorIds, "imm", nodeIndex).kept);
+  const chosenNodes: NormalizedNode[] = [];
+  if (fromPrior.length > 0) {
+    for (const id of fromPrior) {
+      const node = nodeIndex.get(id);
+      if (node) chosenNodes.push(node);
+    }
+  } else {
+    const seen = new Set<NodeId>();
+    for (const name of allowlistNames) {
+      const node = immByName.get(name);
+      if (!node || seen.has(node.id)) continue;
+      seen.add(node.id);
+      chosenNodes.push(node);
+    }
+  }
+  chosenNodes.sort(
+    (a, b) => a.sourceOrder - b.sourceOrder || asciiCompare(a.id, b.id),
+  );
+  const sliced =
+    cap !== null && cap >= 0 ? chosenNodes.slice(0, cap) : chosenNodes;
+  return sliced.map((node) => node.id);
 }
 
 function reuseEdge01(

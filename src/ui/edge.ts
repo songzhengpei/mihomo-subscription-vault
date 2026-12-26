@@ -77,6 +77,7 @@ export const edgeHtml = `
 export const edgeScript = String.raw`
     let edgeLoaded = false;
     let edgeStatus = null;
+    let edgeStatusFetchedAt = 0;
     let edgeSelectedRunId = '';
     let edgeSelectedRun = null;
     let edgePollTimer = null;
@@ -146,11 +147,42 @@ export const edgeScript = String.raw`
       el.className = 'edge-pill' + (tone ? ' tone-' + tone : '');
     }
 
+    function edgeCooldownRemainingMs(field) {
+      const guard = edgeStatus?.probeGuard;
+      if (!guard || typeof guard[field] !== 'number' || guard[field] <= 0) return 0;
+      const elapsed = edgeStatusFetchedAt ? Math.max(0, Date.now() - edgeStatusFetchedAt) : 0;
+      return Math.max(0, guard[field] - elapsed);
+    }
+
+    function edgeFormatHoursOrMins(ms) {
+      const mins = Math.max(1, Math.ceil(ms / 60000));
+      if (mins < 60) return mins + ' 分钟';
+      const hours = Math.floor(mins / 60);
+      const remMins = mins % 60;
+      return remMins ? hours + ' 小时 ' + remMins + ' 分' : hours + ' 小时';
+    }
+
     function updateEdgeButtons() {
       const running = edgeStatus?.job?.status === 'running' || edgeActionBusy;
-      for (const id of ['edge-probe-btn', 'edge-reuse-btn', 'edge-inspect-btn']) {
+      const globalCdMs = edgeCooldownRemainingMs('globalCooldownRemainingMs');
+      for (const id of ['edge-reuse-btn', 'edge-inspect-btn']) {
         const btn = byId(id);
         if (btn) btn.disabled = running;
+      }
+      const probeBtn = byId('edge-probe-btn');
+      if (probeBtn) {
+        probeBtn.disabled = running || globalCdMs > 0;
+        if (globalCdMs > 0 && !running) {
+          const mins = Math.max(1, Math.ceil(globalCdMs / 60000));
+          probeBtn.innerHTML = icon('refresh-cw', 16) + '冷却中 · ' + mins + ' 分';
+          probeBtn.title = '防风控冷却保护中，还需等待约 ' + mins + ' 分钟；仅改规则请点「更新规则」';
+        } else {
+          probeBtn.innerHTML = icon('refresh-cw', 16) + '全量检测';
+          probeBtn.title =
+            edgeStatus?.probeGuard?.immProbeEnabled === false
+              ? 'IMM 已开启静默保护（0 连接），仅测速 Flower 节点并沿用 IMM 兜底'
+              : '在家里路由器直连测速并生成最新优选清单';
+        }
       }
       const pub = byId('edge-publish-btn');
       if (pub) {
@@ -283,6 +315,15 @@ export const edgeScript = String.raw`
       if (lv?.mainVersion) {
         const shortVer = lv.mainVersion.length > 16 ? lv.mainVersion.slice(-8) : lv.mainVersion;
         metaParts.push('main #' + shortVer);
+      }
+      const guard = edgeStatus.probeGuard;
+      if (guard) {
+        const immCdMs = edgeCooldownRemainingMs('immCooldownRemainingMs');
+        if (guard.immProbeEnabled === false) {
+          metaParts.push('IMM 静默保护（0 探测）');
+        } else if (immCdMs > 0) {
+          metaParts.push('IMM 冷却剩余 ' + edgeFormatHoursOrMins(immCdMs));
+        }
       }
       if (edgeStatus.demoMode) metaParts.push('演示');
       liveMeta.textContent = metaParts.join(' · ');
@@ -531,6 +572,7 @@ export const edgeScript = String.raw`
 
       edgeLoaded = true;
       edgeStatus = res;
+      edgeStatusFetchedAt = Date.now();
       const job = res.job;
       if (job && (job.id !== edgeLastJobId || job.status !== edgeLastJobStatus)) {
         const prevRunning = edgeLastJobStatus === 'running';
@@ -582,9 +624,34 @@ export const edgeScript = String.raw`
     async function triggerEdgeJob(action) {
       if (!loggedIn || edgeActionBusy) return;
       const label = edgeActionLabels[action] || action;
+      const guard = edgeStatus?.probeGuard;
+      if (action === 'probe') {
+        const globalCdMs = edgeCooldownRemainingMs('globalCooldownRemainingMs');
+        if (globalCdMs > 0) {
+          showToast('防风控冷却保护中，还需等待约 ' + edgeFormatHoursOrMins(globalCdMs) + '；仅改规则请点「更新规则」', 'error');
+          return;
+        }
+      }
+      let probeHint = '将在家里路由器上直连测速筛选节点，耗时约 1–3 分钟。生成待审核清单后，需你确认才会发布到 main。';
+      if (action === 'probe' && guard) {
+        const immCdMs = edgeCooldownRemainingMs('immCooldownRemainingMs');
+        if (guard.immProbeEnabled === false) {
+          probeHint =
+            'IMM 静默保护已开启（0 连接）：本次仅在路由器直连测速 Flower 节点，IMM 兜底分组自动沿用已验证或白名单节点。\n耗时约 1–2 分钟，生成清单后需你确认才发布；如只改了规则请直接点「更新规则」。';
+        } else if (immCdMs > 0) {
+          probeHint =
+            'IMM 处于 ' + guard.immCooldownHours + ' 小时防风控冷却期内（剩余约 ' + edgeFormatHoursOrMins(immCdMs) + '）：本次将自动跳过 IMM（0 连接），仅测速 Flower 节点。\n如只改了规则请直接点「更新规则」。';
+        } else {
+          probeHint =
+            '将在家里路由器直连测速（IMM 受串行慢速 + 最多 ' + guard.immMaxNodesPerRun + ' 节点 + ' + guard.immCooldownHours + 'h 冷却保护），耗时约 2–3 分钟。\n生成清单后需你确认才发布；如只改了规则请直接点「更新规则」。';
+        }
+        if (guard.lastProbeAt) {
+          probeHint += '\n上次测速：' + edgeFormatWhen(guard.lastProbeAt);
+        }
+      }
       const hint =
         action === 'probe'
-          ? '将在家里路由器上直连测速全部机场节点，耗时约 1–3 分钟。生成待审核清单后，需你确认才会发布到 main。'
+          ? probeHint
           : action === 'reuse'
             ? '将沿用上次已验证节点，仅拉取最新规则重新生成候选清单（约 5–10 秒）。'
             : '仅巡检机场节点是否有改名或删减，不触发测速，也不会改动线上配置。';
@@ -602,6 +669,11 @@ export const edgeScript = String.raw`
         if (!loggedIn || generation !== sessionGeneration) return;
         if (!res?.ok) {
           showToast(res?.error?.message || label + '启动失败', 'error');
+          if (res?.probeGuard && edgeStatus) {
+            edgeStatus.probeGuard = res.probeGuard;
+            edgeStatusFetchedAt = Date.now();
+            renderEdgeOverview();
+          }
           return;
         }
         showToast('已在路由器启动：' + label, 'ok');
@@ -693,6 +765,7 @@ export const edgeScript = String.raw`
       ++edgeRunRequest;
       edgeLoaded = false;
       edgeStatus = null;
+      edgeStatusFetchedAt = 0;
       edgeSelectedRunId = '';
       edgeSelectedRun = null;
       edgeActionBusy = false;

@@ -356,7 +356,7 @@ describe("mock-e2e / 88 Flower + 106 IMM isolated two-stage scheduling", () => {
       expect(harness.activeByPool.maxImm).toBe(DEFAULT_IMM_CONCURRENCY);
       expect(result.phaseA.observedMaxActive).toBeLessThanOrEqual(3);
       expect(result.phaseA.observedMaxActive).toBe(3);
-      expect(result.phaseB.observedMaxActive).toBe(2);
+      expect(result.phaseB.observedMaxActive).toBe(DEFAULT_IMM_CONCURRENCY);
 
       const shared = immCalls.find(
         (call) => call.context.node.displayName === "I-005",
@@ -768,5 +768,68 @@ describe("mock-e2e / runner cache and Flower regex prefilters", () => {
     expect(tight.phaseB.selectedNodeIds).toContain(makeNodeId("imm", "I-005"));
     expect(tight.phaseB.selectedNodeIds).toContain(makeNodeId("imm", "I-010"));
     expect(tight.phaseB.selectedNodeIds).toContain(makeNodeId("imm", "I-026"));
+  }, 20_000);
+
+  it("skips Stage B completely (0 IMM connections) when policy.probes.imm.enabled=false and reuses IMM allowlist/verified fallbacks in buildPlan", async () => {
+    const sim = buildSimulation();
+    sim.policy.probes.imm.enabled = false;
+    const root = await newTempRoot();
+    const harness = createHarness({ flower: 1, imm: 1 });
+    const result = await runIsolatedProbes(
+      baseRunnerOptions(sim, root, harness.probeNode),
+    );
+    expect(result.phaseB.skippedReason).toBe("policy-disabled");
+    expect(result.phaseB.probedNodeIds).toEqual([]);
+    expect(result.immUniqueProbedCount).toBe(0);
+    expect(harness.calls.some((c) => c.context.pool === "imm")).toBe(false);
+    expect(result.phaseA.probedNodeIds.length).toBeGreaterThan(0);
+
+    const plan = buildPlan({
+      policy: sim.policy,
+      nodes: sim.nodes,
+      observations: result.observations,
+      reuseImmSelections: true,
+    });
+    expect(plan.status).toBe("ok");
+    expect(plan.alerts.some((a) => a.code === "IMM_PROBE_SKIPPED")).toBe(true);
+    expect(plan.selections.edge01.immFallback.length).toBeGreaterThan(0);
+    expect(plan.selections.edge02.immFallback.length).toBeGreaterThan(0);
+    expect(plan.selections.edge03.tiers[0]?.immFallback.length).toBeGreaterThan(0);
+  }, 20_000);
+
+  it("enforces persistent 24h IMM cooldown after a live IMM probe run", async () => {
+    const sim = buildSimulation();
+    sim.policy.probes.imm.enabled = true;
+    sim.policy.probes.imm.cooldownHours = 24;
+    const root = await newTempRoot();
+    const stateDir = join(root, "state");
+    const engineRoot1 = join(root, "engine1");
+    const engineRoot2 = join(root, "engine2");
+    const startMs = Date.UTC(2026, 11, 26, 10, 0, 0);
+
+    const harness1 = createHarness({ flower: 1, imm: 1 });
+    const first = await runIsolatedProbes(
+      baseRunnerOptions(sim, engineRoot1, harness1.probeNode, {
+        cache: { stateDir, mode: "read-write", now: startMs },
+      }),
+    );
+    expect(first.phaseB.skippedReason).toBeUndefined();
+    expect(first.phaseB.probedNodeIds.length).toBeGreaterThan(0);
+
+    // Second run 2 hours later must skip Stage B with 0 IMM calls due to 24h cooldown.
+    const harness2 = createHarness({ flower: 1, imm: 1 });
+    const second = await runIsolatedProbes(
+      baseRunnerOptions(sim, engineRoot2, harness2.probeNode, {
+        cache: {
+          stateDir,
+          mode: "read-write",
+          now: startMs + 2 * 60 * 60_000,
+        },
+      }),
+    );
+    expect(second.phaseB.skippedReason).toBe("cooldown-active");
+    expect(second.phaseB.cooldownRemainingMs).toBe(22 * 60 * 60_000);
+    expect(second.phaseB.probedNodeIds).toEqual([]);
+    expect(harness2.calls.some((c) => c.context.pool === "imm")).toBe(false);
   }, 20_000);
 });

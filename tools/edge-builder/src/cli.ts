@@ -100,6 +100,9 @@ run:
   未提供 VAULT_ADMIN_TOKEN 时仅凭 VAULT_DOWNLOAD_TOKEN 执行纯只读预览（previewOnly: true，baselineMainVersion: null）。
   --from-cache      完全离线：使用本地 private 输入与观测缓存，不读取 Vault / 不启动内核。
   --probe           通过隔离 Mihomo 对缓存缺失节点进行受控本机回环探测。
+  --skip-imm        强制跳过 IMM 节点探测（0 个 IMM 连接），沿用上次已验证或白名单节点。
+  --include-imm     即使 policy.probes.imm.enabled=false 也允许探测 IMM（仍受 24h 冷却保护）。
+  --force-imm       CLI 紧急参数：跳过 IMM 冷却期检查（慎用）。
   --reuse-verified  快速模式：跳过节点重测，直接沿用 last-verified.json 节点重新应用底板并执行三层校验。
   --require-gid     要求当前进程 GID 精确等于给定值（iStoreOS 宽带直连默认 65534）。
 
@@ -188,6 +191,9 @@ interface ParsedCli {
   fromCache?: boolean;
   probe?: boolean;
   reuseVerified?: boolean;
+  skipImm?: boolean;
+  includeImm?: boolean;
+  forceImm?: boolean;
   requireGid?: number;
   runId?: string;
   local?: boolean;
@@ -205,12 +211,18 @@ export function parseCliArgs(argv: readonly string[]): ParsedCli {
     let fromCache = false;
     let probe = false;
     let reuseVerified = false;
+    let skipImm = false;
+    let includeImm = false;
+    let forceImm = false;
     let requireGid: number | undefined;
     for (let index = 0; index < rest.length; index += 1) {
       const arg = rest[index]!;
       if (arg === "--from-cache") fromCache = true;
       else if (arg === "--probe") probe = true;
       else if (arg === "--reuse-verified") reuseVerified = true;
+      else if (arg === "--skip-imm") skipImm = true;
+      else if (arg === "--include-imm") includeImm = true;
+      else if (arg === "--force-imm") forceImm = true;
       else if (arg === "--require-gid") {
         requireGid = requiredNumber(rest[++index], "--require-gid");
       } else if (arg.startsWith("--require-gid=")) {
@@ -230,11 +242,20 @@ export function parseCliArgs(argv: readonly string[]): ParsedCli {
         "--from-cache、--probe 与 --reuse-verified 不能同时使用",
       );
     }
+    if (skipImm && includeImm) {
+      throw new CliError(
+        "INVALID_ARGS",
+        "--skip-imm 与 --include-imm 不能同时使用",
+      );
+    }
     return {
       command: "run",
       fromCache,
       probe,
       reuseVerified,
+      ...(skipImm ? { skipImm: true } : {}),
+      ...(includeImm ? { includeImm: true } : {}),
+      ...(forceImm ? { forceImm: true } : {}),
       ...(requireGid === undefined ? {} : { requireGid }),
     };
   }
@@ -515,7 +536,16 @@ async function commandRun(
       ? {
           observations: {},
           phaseA: { cachedNodeIds: [], probedNodeIds: [] },
-          phaseB: { cachedNodeIds: [], probedNodeIds: [] },
+          phaseB: {
+            cachedNodeIds: [],
+            probedNodeIds: [],
+            skippedReason: undefined as
+              | "policy-disabled"
+              | "explicit-skip"
+              | "cooldown-active"
+              | undefined,
+            cooldownRemainingMs: undefined as number | undefined,
+          },
           engines: [],
         }
       : await runIsolatedProbes({
@@ -524,6 +554,9 @@ async function commandRun(
           lastVerified,
           mihomoBinary: io.mihomoBinary ?? env.MIHOMO_BIN ?? "mihomo",
           ...(io.mihomoArgs ? { mihomoArgs: io.mihomoArgs } : {}),
+          ...(parsed.skipImm ? { skipImmProbe: true } : {}),
+          ...(parsed.includeImm ? { includeImmProbe: true } : {}),
+          ...(parsed.forceImm ? { ignoreImmCooldown: true } : {}),
           cache: {
             stateDir: paths.stateDir,
             mode: parsed.probe ? "read-write" : "read-only",
@@ -540,6 +573,15 @@ async function commandRun(
           ...(io.sleep ? { sleep: io.sleep } : {}),
           ...(io.random ? { random: io.random } : {}),
         });
+    const immSkippedReason = runnerResult.phaseB.skippedReason;
+    const immSkipMessage =
+      immSkippedReason === "policy-disabled"
+        ? "IMM 静默保护已开启（policy.probes.imm.enabled=false）：本次仅探测 Flower，IMM 兜底分组沿用已验证或策略白名单节点（0 个 IMM 连接）。"
+        : immSkippedReason === "explicit-skip"
+          ? "本次已通过 --skip-imm 跳过 IMM 探测（0 个 IMM 连接），IMM 兜底分组沿用已验证或策略白名单节点。"
+          : immSkippedReason === "cooldown-active"
+            ? `IMM 探测处于 ${policy.probes.imm.cooldownHours} 小时防风控冷却期内（剩余约 ${Math.max(1, Math.ceil((runnerResult.phaseB.cooldownRemainingMs ?? 0) / 60_000))} 分钟）：本次自动跳过 IMM 探测（0 个 IMM 连接），仅更新 Flower 节点。`
+            : undefined;
     const plan = buildPlan({
       policy,
       nodes,
@@ -547,6 +589,9 @@ async function commandRun(
       lastVerified,
       existing: extractExistingTopology(mainSource, policy),
       ...(parsed.reuseVerified ? { reuseLastVerified: true } : {}),
+      ...(immSkippedReason
+        ? { reuseImmSelections: true, immSkipReason: immSkipMessage }
+        : {}),
     });
     const runId = createRunId(now);
     const createdAt = now.toISOString();

@@ -478,6 +478,58 @@ describe("console-server API & authentication", () => {
       expect(syncRes.status).toBe(202);
       await new Promise((r) => setTimeout(r, 30));
       expect(invoked).toContainEqual(["run", "--reuse-verified"]);
+
+      // Status reports probeGuard, and consecutive probe jobs inside cooldown return 429.
+      const statusWithGuard = await fetch(`${handle.url}/api/status`, {
+        headers: { Authorization: "Bearer secret-pass-42" },
+      });
+      const guardBody = (await statusWithGuard.json()) as {
+        probeGuard: {
+          immProbeEnabled: boolean;
+          globalCooldownMinutes: number;
+          globalCooldownRemainingMs: number;
+        };
+      };
+      expect(guardBody.probeGuard.globalCooldownMinutes).toBe(15);
+      expect(guardBody.probeGuard.globalCooldownRemainingMs).toBe(0);
+
+      const firstProbe = await fetch(`${handle.url}/api/jobs`, {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer secret-pass-42",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ action: "probe" }),
+      });
+      expect(firstProbe.status).toBe(202);
+      await new Promise((r) => setTimeout(r, 30));
+
+      const secondProbe = await fetch(`${handle.url}/api/jobs`, {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer secret-pass-42",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ action: "probe" }),
+      });
+      expect(secondProbe.status).toBe(429);
+      const cooldownErr = (await secondProbe.json()) as {
+        ok: boolean;
+        error: { code: string };
+      };
+      expect(cooldownErr.ok).toBe(false);
+      expect(cooldownErr.error.code).toBe("PROBE_COOLDOWN_ACTIVE");
+
+      // Non-probing actions (reuse / inspect) are never blocked by probe cooldown.
+      const reuseRes = await fetch(`${handle.url}/api/jobs`, {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer secret-pass-42",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ action: "reuse" }),
+      });
+      expect(reuseRes.status).toBe(202);
     } finally {
       await handle.close();
     }

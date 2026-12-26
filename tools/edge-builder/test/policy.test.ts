@@ -95,7 +95,7 @@ describe("policy / defaults, example template and strict validation", () => {
     const explicit = parsePolicy({
       probes: { claude: { enabled: false }, chatgpt: { enabled: false } },
     });
-    expect(explicit.probes).toEqual({
+    expect(explicit.probes).toMatchObject({
       chatgpt: { enabled: false },
       claude: { enabled: false },
     });
@@ -322,5 +322,52 @@ describe("policy / defaults, example template and strict validation", () => {
     expect(iconed.naming.edge01.immFallback).toBe("⚡ E01 · IMM 精选");
     expect(iconed.naming.edge02.flowerPreferred).toBe("🍿 E02 · Flower 去广");
     expect(iconed.naming.edge03.includeIcon).toBe(true);
+  });
+
+  it("parses and validates probes.imm anti-risk-control settings", () => {
+    const defaults = parsePolicy({ version: 1 });
+    expect(defaults.probes.imm).toEqual({
+      enabled: true,
+      cooldownHours: 24,
+      cacheTtlHours: 24,
+      concurrency: 1,
+      jitterMinMs: 5_000,
+      jitterMaxMs: 8_000,
+    });
+
+    const silent = parsePolicy({
+      version: 1,
+      immMaxNodesPerRun: 8,
+      probes: {
+        imm: {
+          enabled: false,
+          cooldownHours: 48,
+          cacheTtlHours: 36,
+          concurrency: 1,
+          jitterMinMs: 6_000,
+          jitterMaxMs: 10_000,
+        },
+      },
+    });
+    expect(silent.immMaxNodesPerRun).toBe(8);
+    expect(silent.probes.imm).toEqual({
+      enabled: false,
+      cooldownHours: 48,
+      cacheTtlHours: 36,
+      concurrency: 1,
+      jitterMinMs: 6_000,
+      jitterMaxMs: 10_000,
+    });
+
+    const invalid = [
+      { version: 1, probes: { imm: { enabled: "no" } } },
+      { version: 1, probes: { imm: { cooldownHours: -1 } } },
+      { version: 1, probes: { imm: { cacheTtlHours: 0 } } },
+      { version: 1, probes: { imm: { concurrency: 5 } } },
+      { version: 1, probes: { imm: { jitterMinMs: 9_000, jitterMaxMs: 5_000 } } },
+    ];
+    for (const input of invalid) {
+      expect(() => parsePolicy(input)).toThrow(PolicyError);
+    }
   });
 });
