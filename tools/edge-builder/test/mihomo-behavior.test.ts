@@ -402,11 +402,7 @@ async function startToggleHttpProxy(
     const authority = incoming.url ?? "";
     const match = /^127\.0\.0\.1:(\d+)$/.exec(authority);
     const targetPort = match ? Number(match[1]) : NaN;
-    if (
-      !Number.isInteger(targetPort) ||
-      targetPort < 1 ||
-      targetPort > 65535
-    ) {
+    if (!Number.isInteger(targetPort) || targetPort < 1 || targetPort > 65535) {
       clientSocket.end(
         "HTTP/1.1 421 Misdirected Request\r\nConnection: close\r\n\r\n",
       );
@@ -643,6 +639,56 @@ describe.skipIf(MIHOMO_BINARY === null)(
         "alpha-node",
         "middle-node",
       ]);
+    }, 25_000);
+
+    it("②b reorders provider nodes according to backtick-separated filter segments", async () => {
+      const target = await startTarget();
+      const upstream = await startToggleHttpProxy(true);
+      const providerYaml = stringify(
+        {
+          proxies: [
+            httpProxyNode("jp-low", upstream.port),
+            httpProxyNode("us-low", upstream.port),
+          ],
+        },
+        { lineWidth: 0 },
+      );
+      const providerUrl = await startProviderServer(providerYaml);
+      const engine = await startMihomo({
+        "proxy-providers": {
+          LocalPool: {
+            type: "http",
+            url: providerUrl,
+            path: "./providers/local-pool-ordered.yaml",
+            interval: 3600,
+            "health-check": {
+              enable: false,
+              url: target.healthUrl,
+              interval: 3600,
+            },
+          },
+        },
+        "proxy-groups": [
+          {
+            name: "E01 · 美日",
+            type: "fallback",
+            use: ["LocalPool"],
+            filter: "^us-low$`^jp-low$",
+            url: target.healthUrl,
+            interval: 3600,
+            timeout: 1000,
+            lazy: false,
+          },
+        ],
+        rules: ["MATCH,E01 · 美日"],
+      });
+      const info = await pollUntil(
+        "backtick-ordered fallback group",
+        () => engine.api<ProxyInfo>("GET", apiPath("E01 · 美日")),
+        (value) => value.all?.length === 2,
+        10_000,
+      );
+      expect(info.all).toEqual(["us-low", "jp-low"]);
     }, 25_000);
 
     it("③ fails over from an all-dead first layer to the second, then switches back on recovery", async () => {

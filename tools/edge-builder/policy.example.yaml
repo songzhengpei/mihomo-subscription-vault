@@ -152,8 +152,9 @@ edge01:
   # diversity and lower latency. 800 is a starting point for a real policy.
   immMaxLatencyMs: 800
   # Optional ordered tiers of low-multiplier Flower displayNames (must be a
-  # subset of candidates.flowerLowMultiplier). Leave empty [] to keep one flat
-  # `E01 · Flower 0.2x` group.
+  # subset of candidates.flowerLowMultiplier). Node order within each tier is
+  # also preserved in Mihomo via backtick-separated filters. Leave empty [] to
+  # keep one flat `E01 · Flower 0.2x` group.
   flowerLowMultiplierTiers: []
 
 edge02:

@@ -247,6 +247,46 @@ describe("validator / layer 2 actual regex hits", () => {
     expect(missing?.message).toContain("缺少");
   });
 
+  it("evaluates Mihomo backtick-separated filters in filter order and supports multi-part exclude-filter", () => {
+    const config = {
+      "proxy-groups": [
+        {
+          name: "E01 · 美日",
+          type: "fallback",
+          use: ["Flower"],
+          filter: "^美国 0\\.2x$`^日本 0\\.2x$",
+        },
+        {
+          name: "MultiExclude",
+          type: "select",
+          use: ["Flower"],
+          filter: "^日本 0\\.2x$`^美国 0\\.2x$`^新加坡 0\\.2x$",
+          "exclude-filter": "^日本`^新加坡",
+        },
+        {
+          name: "EscapedBacktick",
+          type: "fallback",
+          use: ["Flower"],
+          filter: "^Node\\x60A$`^美国 0\\.2x$",
+        },
+      ],
+    };
+    const providers = {
+      Flower: ["日本 0.2x", "新加坡 0.2x", "美国 0.2x", "Node`A"],
+    };
+    const result = validateRegexMatches(config, providers);
+    expect(result.issues).toEqual([]);
+    expect(
+      result.checks.find((c) => c.group === "E01 · 美日")?.matchedNames,
+    ).toEqual(["美国 0.2x", "日本 0.2x"]);
+    expect(
+      result.checks.find((c) => c.group === "MultiExclude")?.matchedNames,
+    ).toEqual(["美国 0.2x"]);
+    expect(
+      result.checks.find((c) => c.group === "EscapedBacktick")?.matchedNames,
+    ).toEqual(["Node`A", "美国 0.2x"]);
+  });
+
   it("converts Go/RE2 leading inline flags instead of reporting EXCLUDE_FILTER_INVALID", () => {
     const exclude = "(?i)官网|剩余|到期";
     expect(compileRe2Pattern(exclude).flags).toBe("i");

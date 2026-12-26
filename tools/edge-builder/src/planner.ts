@@ -407,14 +407,25 @@ function countUnique(...lists: readonly NodeId[][]): number {
   return uniqueIds(...lists).length;
 }
 
-/** Escape a displayName for a Go/RE2 alternation inside a Mihomo `filter:`. */
+/** Escape a displayName for a Go/RE2 literal inside a Mihomo `filter:`. */
 export function escapeFilterLiteral(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/`/g, "\\x60");
 }
 
-/** Exact-match filter preserving the caller's array order. */
+/** Exact-match filter keeping Provider original order. */
 export function nodeFilterRegex(displayNames: readonly string[]): string {
   return `^(?:${displayNames.map(escapeFilterLiteral).join("|")})$`;
+}
+
+/**
+ * Exact-match multi-filter using Mihomo's backtick (`) separator so Mihomo
+ * evaluates and orders matched nodes strictly in the caller's array order
+ * rather than Provider source order.
+ */
+export function orderedNodeFilterRegex(
+  displayNames: readonly string[],
+): string {
+  return displayNames.map((name) => `^${escapeFilterLiteral(name)}$`).join("`");
 }
 
 /** True when an Edge 02/03 Flower displayName matches a configured prefilter. */
@@ -543,7 +554,7 @@ export function buildPlan(input: PlannerInput): Plan {
         "edge01",
       );
     } else {
-      const reused = reuseEdge01(prior01, nodeIndex);
+      const reused = reuseEdge01(prior01, nodeIndex, policy);
       sel01 = reused.selection;
       if (reused.missing > 0) {
         addAlert(
@@ -664,7 +675,12 @@ export function buildPlan(input: PlannerInput): Plan {
       );
     }
 
-    const e02 = computeFreshEdge02(policy, listsByProvider, byName, observations);
+    const e02 = computeFreshEdge02(
+      policy,
+      listsByProvider,
+      byName,
+      observations,
+    );
     addCandidateMissing(
       policy.candidates.edge02.flower.length ? e02.missingFlower : 0,
       "Edge 02 Flower 白名单",
@@ -706,7 +722,7 @@ export function buildPlan(input: PlannerInput): Plan {
             "edge01",
           );
         } else {
-          const reused = reuseEdge01(prior, nodeIndex);
+          const reused = reuseEdge01(prior, nodeIndex, policy);
           sel01 = reused.selection;
           if (reused.missing > 0) {
             addAlert(
@@ -1100,17 +1116,17 @@ function computeFreshEdge01(
   if (policy.edge01.flowerLowMultiplierTiers.length > 0) {
     flowerLowMultiplierTiers = policy.edge01.flowerLowMultiplierTiers.map(
       (tierNames) => {
-        const tierNodes: NormalizedNode[] = [];
+        const tierIds: NodeId[] = [];
+        const seen = new Set<string>();
         for (const name of tierNames) {
+          if (seen.has(name)) continue;
           const node = flowerByName.get(name);
-          if (
-            node &&
-            observations.connectivity?.[node.id]?.state === "PASS"
-          ) {
-            tierNodes.push(node);
+          if (node && observations.connectivity?.[node.id]?.state === "PASS") {
+            seen.add(name);
+            tierIds.push(node.id);
           }
         }
-        return uniqueNodes(tierNodes).map((node) => node.id);
+        return tierIds;
       },
     );
     flowerLowMultiplierIds = uniqueIds(...flowerLowMultiplierTiers);
@@ -2089,32 +2105,68 @@ function filterExisting(
 function reuseEdge01(
   prior: Edge01Selection,
   nodeIndex: ReadonlyMap<NodeId, NormalizedNode>,
+  policy: Policy,
 ): { selection: Edge01Selection; missing: number } {
   const imm = filterExisting(prior.immFallback, "imm", nodeIndex);
+  let missingFlower = 0;
+  let keptFlat: NodeId[];
+  let keptTiers: NodeId[][] | undefined;
   if (Array.isArray(prior.flowerLowMultiplierTiers)) {
-    let missingFlower = 0;
-    const keptTiers: NodeId[][] = [];
+    const tiers: NodeId[][] = [];
     for (const tier of prior.flowerLowMultiplierTiers) {
       const filtered = filterExisting(tier, "flower", nodeIndex);
       missingFlower += filtered.missing;
-      keptTiers.push(filtered.kept);
+      tiers.push(filtered.kept);
     }
+    keptTiers = tiers;
+    keptFlat = uniqueIds(...tiers);
+  } else {
+    const flower = filterExisting(
+      prior.flowerLowMultiplier,
+      "flower",
+      nodeIndex,
+    );
+    missingFlower = flower.missing;
+    keptFlat = flower.kept;
+  }
+
+  if (policy.edge01.flowerLowMultiplierTiers.length > 0) {
+    const availableByName = new Map<string, NodeId>();
+    for (const id of keptFlat) {
+      const node = nodeIndex.get(id);
+      if (node && !availableByName.has(node.displayName)) {
+        availableByName.set(node.displayName, node.id);
+      }
+    }
+    const reorderedTiers = policy.edge01.flowerLowMultiplierTiers.map(
+      (tierNames) => {
+        const tierIds: NodeId[] = [];
+        for (const name of tierNames) {
+          const id = availableByName.get(name);
+          if (id) tierIds.push(id);
+        }
+        return tierIds;
+      },
+    );
     return {
       selection: {
-        flowerLowMultiplier: uniqueIds(...keptTiers),
-        flowerLowMultiplierTiers: keptTiers,
+        flowerLowMultiplier: uniqueIds(...reorderedTiers),
+        flowerLowMultiplierTiers: reorderedTiers,
         immFallback: imm.kept,
       },
       missing: missingFlower + imm.missing,
     };
   }
-  const flower = filterExisting(prior.flowerLowMultiplier, "flower", nodeIndex);
+
   return {
     selection: {
-      flowerLowMultiplier: flower.kept,
+      flowerLowMultiplier: keptFlat,
+      ...(keptTiers !== undefined
+        ? { flowerLowMultiplierTiers: keptTiers }
+        : {}),
       immFallback: imm.kept,
     },
-    missing: flower.missing + imm.missing,
+    missing: missingFlower + imm.missing,
   };
 }
 
@@ -2234,6 +2286,22 @@ function filterForIds(
   return nodeFilterRegex(names);
 }
 
+function orderedFilterForIds(
+  ids: readonly NodeId[],
+  provider: ProviderKey,
+  nodeIndex: ReadonlyMap<NodeId, NormalizedNode>,
+): string {
+  const names: string[] = [];
+  for (const id of ids) {
+    const node = nodeIndex.get(id);
+    if (!node || node.provider !== provider) {
+      throw new Error(`选择中存在不属于 ${provider} 的节点：${id}`);
+    }
+    names.push(node.displayName);
+  }
+  return orderedNodeFilterRegex(names);
+}
+
 function withHealth(
   policy: Policy,
   base: Omit<ManagedGroupSpec, "url" | "interval" | "timeout" | "lazy">,
@@ -2288,22 +2356,29 @@ function resolveEdge01LowTiers(
   selection: Edge01Selection,
   nodeIndex: ReadonlyMap<NodeId, NormalizedNode>,
 ): NodeId[][] | null {
-  if (selection.flowerLowMultiplierTiers) {
-    return selection.flowerLowMultiplierTiers;
-  }
   if (policy.edge01.flowerLowMultiplierTiers.length === 0) {
-    return null;
+    return selection.flowerLowMultiplierTiers ?? null;
   }
-  const available = new Set<NodeId>(selection.flowerLowMultiplier);
-  return policy.edge01.flowerLowMultiplierTiers.map((tierNames) => {
-    const tierNodes: NormalizedNode[] = [];
-    for (const id of available) {
-      const node = nodeIndex.get(id);
-      if (node && tierNames.includes(node.displayName)) {
-        tierNodes.push(node);
-      }
+  const availableByName = new Map<string, NodeId>();
+  const pool = selection.flowerLowMultiplierTiers
+    ? uniqueIds(
+        ...selection.flowerLowMultiplierTiers,
+        selection.flowerLowMultiplier,
+      )
+    : selection.flowerLowMultiplier;
+  for (const id of pool) {
+    const node = nodeIndex.get(id);
+    if (node && !availableByName.has(node.displayName)) {
+      availableByName.set(node.displayName, node.id);
     }
-    return uniqueNodes(tierNodes).map((node) => node.id);
+  }
+  return policy.edge01.flowerLowMultiplierTiers.map((tierNames) => {
+    const tierIds: NodeId[] = [];
+    for (const name of tierNames) {
+      const id = availableByName.get(name);
+      if (id) tierIds.push(id);
+    }
+    return tierIds;
   });
 }
 
@@ -2399,7 +2474,7 @@ function buildEdge01Groups(
           type: "fallback",
           hidden: true,
           use: [providerName(policy, "flower")],
-          filter: filterForIds(ids, "flower", nodeIndex),
+          filter: orderedFilterForIds(ids, "flower", nodeIndex),
         }),
       );
     }

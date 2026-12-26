@@ -1282,10 +1282,51 @@ describe("planner / Edge 03 country ranking, hysteresis and strict same-country 
     expect(tier1.type).toBe("fallback");
     expect(tier1.hidden).toBe(true);
     expect(tier1.use).toEqual(["Flower"]);
-    expect(new RegExp(tier1.filter ?? "").test("F-low-01")).toBe(true);
-    expect(new RegExp(tier1.filter ?? "").test("F-low-03")).toBe(false);
-    expect(new RegExp(tier2.filter ?? "").test("F-low-03")).toBe(true);
-    expect(new RegExp(tier2.filter ?? "").test("F-ai-SG-01")).toBe(false);
+    expect(tier1.filter).toBe("^F-low-01$`^F-low-02$");
+    expect(tier2.filter).toBe("^F-low-03$`^F-low-04$");
+
+    // Declared order inside a tier overrides Provider sourceOrder (e.g. US before JP
+    // even when Flower lists JP first) in both fresh and --reuse-verified runs.
+    const reversedFixture = healthyFixture();
+    reversedFixture.policy.edge01.flowerLowMultiplierTiers = [
+      ["F-low-02", "F-low-01"],
+      ["F-low-04", "F-low-03"],
+    ];
+    const reversedPlan = buildPlan(reversedFixture);
+    expect(reversedPlan.status).toBe("ok");
+    expect(reversedPlan.selections.edge01.flowerLowMultiplierTiers).toEqual([
+      [fid("F-low-02"), fid("F-low-01")],
+      [fid("F-low-04"), fid("F-low-03")],
+    ]);
+    expect(group(reversedPlan, "E01 · Flower 0.2x · 优选").filter).toBe(
+      "^F-low-02$`^F-low-01$",
+    );
+    expect(group(reversedPlan, "E01 · Flower 0.2x · 备选").filter).toBe(
+      "^F-low-04$`^F-low-03$",
+    );
+
+    const reusedWithNewOrder = buildPlan({
+      policy: reversedFixture.policy,
+      nodes: reversedFixture.nodes,
+      observations: {},
+      lastVerified: {
+        schemaVersion: 1,
+        verifiedAt: "2026-12-25T00:00:00Z",
+        mainVersion: "v1",
+        selections: plan.selections,
+      },
+      reuseLastVerified: true,
+    });
+    expect(reusedWithNewOrder.status).toBe("ok");
+    expect(
+      reusedWithNewOrder.selections.edge01.flowerLowMultiplierTiers,
+    ).toEqual([
+      [fid("F-low-02"), fid("F-low-01")],
+      [fid("F-low-04"), fid("F-low-03")],
+    ]);
+    expect(group(reusedWithNewOrder, "E01 · Flower 0.2x · 备选").filter).toBe(
+      "^F-low-04$`^F-low-03$",
+    );
 
     // When tier 1 has 0 PASS nodes, tier 1 is skipped automatically while tier 2 survives.
     const tier1Down = healthyFixture();
@@ -1345,11 +1386,28 @@ describe("planner / Edge 03 country ranking, hysteresis and strict same-country 
       });
     }
     const jpImms = [
-      { name: "I-ai-JP-01", order: 200, egress: "jp-imm-a", ingress: "imm-entry-a" },
-      { name: "I-ai-JP-02", order: 201, egress: "jp-imm-a", ingress: "imm-entry-a" },
-      { name: "I-ai-JP-03", order: 202, egress: "jp-imm-b", ingress: "imm-entry-b" },
+      {
+        name: "I-ai-JP-01",
+        order: 200,
+        egress: "jp-imm-a",
+        ingress: "imm-entry-a",
+      },
+      {
+        name: "I-ai-JP-02",
+        order: 201,
+        egress: "jp-imm-a",
+        ingress: "imm-entry-a",
+      },
+      {
+        name: "I-ai-JP-03",
+        order: 202,
+        egress: "jp-imm-b",
+        ingress: "imm-entry-b",
+      },
     ];
-    fixture.policy.candidates.edge03.immByCountry.JP = jpImms.map((i) => i.name);
+    fixture.policy.candidates.edge03.immByCountry.JP = jpImms.map(
+      (i) => i.name,
+    );
     for (const item of jpImms) {
       addPureNode(
         fixture,
@@ -1366,7 +1424,9 @@ describe("planner / Edge 03 country ranking, hysteresis and strict same-country 
     expect(plan.status).toBe("ok");
     // Country ranking counts ALL 5 JP nodes (before cap), placing JP first,
     // followed dynamically by US (4) and SG (3).
-    expect(plan.edges.edge03.ranking.map((r) => [r.country, r.flowerHealthy])).toEqual([
+    expect(
+      plan.edges.edge03.ranking.map((r) => [r.country, r.flowerHealthy]),
+    ).toEqual([
       ["JP", 5],
       ["US", 4],
       ["SG", 3],
@@ -1394,12 +1454,12 @@ describe("planner / Edge 03 country ranking, hysteresis and strict same-country 
     const defaultPlan = buildPlan(healthyFixture());
     expect(defaultPlan.edges.edge02.fallbackToEdge01).toBe(false);
     expect(defaultPlan.edges.edge02.degradedToEdge01).toBe(false);
-    expect(group(defaultPlan, defaultPlan.edges.edge02.groupNames.auto).proxies).not.toContain(
-      defaultPlan.edges.edge01.groupNames.auto,
-    );
-    expect(group(defaultPlan, defaultPlan.edges.edge02.groupNames.outer).proxies).not.toContain(
-      defaultPlan.edges.edge01.groupNames.outer,
-    );
+    expect(
+      group(defaultPlan, defaultPlan.edges.edge02.groupNames.auto).proxies,
+    ).not.toContain(defaultPlan.edges.edge01.groupNames.auto);
+    expect(
+      group(defaultPlan, defaultPlan.edges.edge02.groupNames.outer).proxies,
+    ).not.toContain(defaultPlan.edges.edge01.groupNames.outer);
 
     // 2) fallbackToEdge01=true + healthy ad-free nodes -> appends E01 auto & outer.
     const withFallback = healthyFixture();

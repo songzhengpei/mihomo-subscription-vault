@@ -503,12 +503,17 @@ export function validateRegexMatches(
     const filter = typeof filterValue === "string" ? filterValue : null;
     const excludeFilter =
       typeof excludeValue === "string" ? excludeValue : null;
-    let includeRegex: RegExp | null = null;
-    let excludeRegex: RegExp | null = null;
+    const includeRegexes: RegExp[] = [];
+    const excludeRegexes: RegExp[] = [];
     let invalid = false;
     try {
-      if (filter !== null && filter.length > 0)
-        includeRegex = compileRe2Pattern(filter);
+      if (filter !== null && filter.length > 0) {
+        // Mihomo splits `filter` on backtick (`) and evaluates each regex in
+        // order, preserving filter order across matched nodes.
+        for (const part of filter.split("`")) {
+          includeRegexes.push(compileRe2Pattern(part));
+        }
+      }
     } catch {
       invalid = true;
       pushIssue(
@@ -521,7 +526,9 @@ export function validateRegexMatches(
     }
     try {
       if (excludeFilter !== null && excludeFilter.length > 0) {
-        excludeRegex = compileRe2Pattern(excludeFilter);
+        for (const part of excludeFilter.split("`")) {
+          excludeRegexes.push(compileRe2Pattern(part));
+        }
       }
     } catch {
       invalid = true;
@@ -578,14 +585,27 @@ export function validateRegexMatches(
         !BUILTIN_PROXY_TARGETS.has(candidate) ||
         inlineProxyNames.includes(candidate),
     );
-    const included =
-      includeRegex === null
-        ? nodePool
-        : nodePool.filter((candidate) => includeRegex.test(candidate));
+    const included: string[] = [];
+    if (includeRegexes.length === 0) {
+      included.push(...nodePool);
+    } else {
+      const seenIncluded = new Set<string>();
+      for (const regex of includeRegexes) {
+        for (const candidate of nodePool) {
+          if (!seenIncluded.has(candidate) && regex.test(candidate)) {
+            seenIncluded.add(candidate);
+            included.push(candidate);
+          }
+        }
+      }
+    }
     const effective =
-      excludeRegex === null
+      excludeRegexes.length === 0
         ? included
-        : included.filter((candidate) => !excludeRegex.test(candidate));
+        : included.filter(
+            (candidate) =>
+              !excludeRegexes.some((regex) => regex.test(candidate)),
+          );
     const ok = effective.length > 0;
     checks.push({
       group: name,
