@@ -324,42 +324,61 @@ describe("policy / defaults, example template and strict validation", () => {
     expect(iconed.naming.edge03.includeIcon).toBe(true);
   });
 
-  it("parses and validates probes.imm anti-risk-control settings", () => {
+  it("parses and validates global probes.flower and probes.imm anti-risk-control settings", () => {
     const defaults = parsePolicy({ version: 1 });
+    expect(defaults.probes.flower).toEqual({
+      enabled: true,
+      cooldownHours: 24,
+      cacheTtlHours: 2,
+      concurrency: 3,
+      jitterMinMs: 1_500,
+      jitterMaxMs: 3_000,
+    });
     expect(defaults.probes.imm).toEqual({
       enabled: true,
       cooldownHours: 24,
       cacheTtlHours: 24,
-      concurrency: 1,
+      concurrency: 2,
       jitterMinMs: 5_000,
       jitterMaxMs: 8_000,
     });
 
-    const silent = parsePolicy({
+    const custom = parsePolicy({
       version: 1,
-      immMaxNodesPerRun: 8,
+      immMaxNodesPerRun: 14,
       probes: {
+        flower: {
+          enabled: true,
+          cooldownHours: 24,
+          cacheTtlHours: 6,
+          concurrency: 3,
+          jitterMinMs: 2_000,
+          jitterMaxMs: 4_000,
+        },
         imm: {
           enabled: false,
           cooldownHours: 48,
           cacheTtlHours: 36,
-          concurrency: 1,
+          concurrency: 2,
           jitterMinMs: 6_000,
           jitterMaxMs: 10_000,
         },
       },
     });
-    expect(silent.immMaxNodesPerRun).toBe(8);
-    expect(silent.probes.imm).toEqual({
+    expect(custom.immMaxNodesPerRun).toBe(14);
+    expect(custom.probes.flower.cacheTtlHours).toBe(6);
+    expect(custom.probes.imm).toEqual({
       enabled: false,
       cooldownHours: 48,
       cacheTtlHours: 36,
-      concurrency: 1,
+      concurrency: 2,
       jitterMinMs: 6_000,
       jitterMaxMs: 10_000,
     });
 
     const invalid = [
+      { version: 1, probes: { flower: { concurrency: 6 } } },
+      { version: 1, probes: { flower: { cooldownHours: -1 } } },
       { version: 1, probes: { imm: { enabled: "no" } } },
       { version: 1, probes: { imm: { cooldownHours: -1 } } },
       { version: 1, probes: { imm: { cacheTtlHours: 0 } } },

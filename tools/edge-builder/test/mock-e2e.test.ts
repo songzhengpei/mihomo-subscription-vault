@@ -797,8 +797,10 @@ describe("mock-e2e / runner cache and Flower regex prefilters", () => {
     expect(plan.selections.edge03.tiers[0]?.immFallback.length).toBeGreaterThan(0);
   }, 20_000);
 
-  it("enforces persistent 24h IMM cooldown after a live IMM probe run", async () => {
+  it("enforces persistent 24h cooldown globally for both Flower and IMM after a live probe run", async () => {
     const sim = buildSimulation();
+    sim.policy.probes.flower.enabled = true;
+    sim.policy.probes.flower.cooldownHours = 24;
     sim.policy.probes.imm.enabled = true;
     sim.policy.probes.imm.cooldownHours = 24;
     const root = await newTempRoot();
@@ -813,10 +815,12 @@ describe("mock-e2e / runner cache and Flower regex prefilters", () => {
         cache: { stateDir, mode: "read-write", now: startMs },
       }),
     );
+    expect(first.phaseA.skippedReason).toBeUndefined();
     expect(first.phaseB.skippedReason).toBeUndefined();
+    expect(first.phaseA.probedNodeIds.length).toBeGreaterThan(0);
     expect(first.phaseB.probedNodeIds.length).toBeGreaterThan(0);
 
-    // Second run 2 hours later must skip Stage B with 0 IMM calls due to 24h cooldown.
+    // Second run 2 hours later must skip BOTH Stage A (Flower) and Stage B (IMM) with 0 calls.
     const harness2 = createHarness({ flower: 1, imm: 1 });
     const second = await runIsolatedProbes(
       baseRunnerOptions(sim, engineRoot2, harness2.probeNode, {
@@ -827,9 +831,12 @@ describe("mock-e2e / runner cache and Flower regex prefilters", () => {
         },
       }),
     );
+    expect(second.phaseA.skippedReason).toBe("cooldown-active");
+    expect(second.phaseA.cooldownRemainingMs).toBe(22 * 60 * 60_000);
+    expect(second.phaseA.probedNodeIds).toEqual([]);
     expect(second.phaseB.skippedReason).toBe("cooldown-active");
     expect(second.phaseB.cooldownRemainingMs).toBe(22 * 60 * 60_000);
     expect(second.phaseB.probedNodeIds).toEqual([]);
-    expect(harness2.calls.some((c) => c.context.pool === "imm")).toBe(false);
+    expect(harness2.calls).toHaveLength(0);
   }, 20_000);
 });

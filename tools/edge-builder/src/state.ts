@@ -301,14 +301,14 @@ export interface ProbeCacheFile {
   entries: Record<string, ProbeCacheEntry>;
 }
 
-/** Per-probe TTLs; a cached result never outlives its probe class. */
+/** Per-probe TTLs (>= 60m globally to avoid repeated short-window probing). */
 export const DEFAULT_PROBE_TTL_MS: Readonly<Record<CachedProbeType, number>> = {
-  connectivity: 10 * 60_000,
-  youtube: 60 * 60_000,
+  connectivity: 60 * 60_000,
+  youtube: 2 * 60 * 60_000,
   ipMeta: 6 * 60 * 60_000,
-  google: 30 * 60_000,
-  gemini: 30 * 60_000,
-  chatgpt: 15 * 60_000,
+  google: 60 * 60_000,
+  gemini: 60 * 60_000,
+  chatgpt: 60 * 60_000,
 };
 
 /** Bump an individual probe's version when its parsing/threshold semantics change. */

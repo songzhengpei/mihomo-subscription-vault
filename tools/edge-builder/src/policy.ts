@@ -40,12 +40,33 @@ export const DEFAULT_EXCLUDED_REGIONS = [
 
 export const DEFAULT_IMM_MAX_NODES_PER_RUN = 14;
 export const IMM_MAX_CEILING = 20;
+export const DEFAULT_FLOWER_PROBE_ENABLED = true;
+export const DEFAULT_FLOWER_COOLDOWN_HOURS = 24;
+export const DEFAULT_FLOWER_CACHE_TTL_HOURS = 2;
+export const DEFAULT_FLOWER_PROBE_CONCURRENCY = 3;
+export const DEFAULT_FLOWER_JITTER_MIN_MS = 1_500;
+export const DEFAULT_FLOWER_JITTER_MAX_MS = 3_000;
 export const DEFAULT_IMM_PROBE_ENABLED = true;
 export const DEFAULT_IMM_COOLDOWN_HOURS = 24;
 export const DEFAULT_IMM_CACHE_TTL_HOURS = 24;
-export const DEFAULT_IMM_PROBE_CONCURRENCY = 1;
+export const DEFAULT_IMM_PROBE_CONCURRENCY = 2;
 export const DEFAULT_IMM_JITTER_MIN_MS = 5_000;
 export const DEFAULT_IMM_JITTER_MAX_MS = 8_000;
+
+export interface ProviderProbeGuardPolicy {
+  /** When false, this provider's probe stage is skipped (0 connections) and reuses verified/allowlist nodes. */
+  enabled: boolean;
+  /** Minimum cooldown hours between live probe runs for this provider (0 disables, max 168). */
+  cooldownHours: number;
+  /** Minimum cache TTL in hours for this provider's probe observations (1..168). */
+  cacheTtlHours: number;
+  /** Max concurrent probes for this provider. */
+  concurrency: number;
+  /** Minimum random delay in ms before each node probe. */
+  jitterMinMs: number;
+  /** Maximum random delay in ms before each node probe. */
+  jitterMaxMs: number;
+}
 
 export interface IngressRule {
   /** Logical ingress label, never "unknown". */
@@ -114,21 +135,10 @@ export interface Policy {
     chatgpt: { enabled: boolean };
     /** Reserved, deliberately not implemented; validation requires false. */
     claude: { enabled: false };
-    /** Anti-risk-control guardrails specifically for ImmTelecom probing. */
-    imm: {
-      /** When false, Stage B is skipped (0 IMM connections) and IMM groups reuse verified/allowlist nodes. */
-      enabled: boolean;
-      /** Minimum cooldown hours between live IMM probe runs (0 disables, max 168). */
-      cooldownHours: number;
-      /** Cache TTL in hours for IMM probe observations (1..168). */
-      cacheTtlHours: number;
-      /** Max concurrent IMM probes (1..4, default 1 = strictly serial). */
-      concurrency: number;
-      /** Minimum random delay in ms before each IMM probe (default 5000). */
-      jitterMinMs: number;
-      /** Maximum random delay in ms before each IMM probe (default 8000). */
-      jitterMaxMs: number;
-    };
+    /** Anti-risk-control guardrails for Flower probing. */
+    flower: ProviderProbeGuardPolicy;
+    /** Anti-risk-control guardrails for ImmTelecom probing. */
+    imm: ProviderProbeGuardPolicy;
   };
   /** Explicit allowlists. Empty flower lists mean "all observed nodes". */
   candidates: {
@@ -235,6 +245,14 @@ export function createDefaultPolicy(): Policy {
     probes: {
       chatgpt: { enabled: true },
       claude: { enabled: false },
+      flower: {
+        enabled: DEFAULT_FLOWER_PROBE_ENABLED,
+        cooldownHours: DEFAULT_FLOWER_COOLDOWN_HOURS,
+        cacheTtlHours: DEFAULT_FLOWER_CACHE_TTL_HOURS,
+        concurrency: DEFAULT_FLOWER_PROBE_CONCURRENCY,
+        jitterMinMs: DEFAULT_FLOWER_JITTER_MIN_MS,
+        jitterMaxMs: DEFAULT_FLOWER_JITTER_MAX_MS,
+      },
       imm: {
         enabled: DEFAULT_IMM_PROBE_ENABLED,
         cooldownHours: DEFAULT_IMM_COOLDOWN_HOURS,
@@ -802,9 +820,14 @@ export function parsePolicy(input: unknown): Policy {
   const probesRaw = section(root, "probes", "policy");
   let probes = defaults.probes;
   if (probesRaw) {
-    checkKeys(probesRaw, ["chatgpt", "claude", "imm"], "policy.probes");
+    checkKeys(
+      probesRaw,
+      ["chatgpt", "claude", "flower", "imm"],
+      "policy.probes",
+    );
     const chatRaw = section(probesRaw, "chatgpt", "policy.probes");
     const claudeRaw = section(probesRaw, "claude", "policy.probes");
+    const flowerRaw = section(probesRaw, "flower", "policy.probes");
     const immRaw = section(probesRaw, "imm", "policy.probes");
     const chatgpt = { ...defaults.probes.chatgpt };
     if (chatRaw) {
@@ -830,10 +853,16 @@ export function parsePolicy(input: unknown): Policy {
         "Claude 探针暂未启用，必须保持 false（0 请求）",
       );
     }
-    const imm = { ...defaults.probes.imm };
-    if (immRaw) {
+    const parseProviderGuard = (
+      raw: Obj | undefined,
+      base: ProviderProbeGuardPolicy,
+      path: string,
+      maxConcurrency: number,
+    ): ProviderProbeGuardPolicy => {
+      const out = { ...base };
+      if (!raw) return out;
       checkKeys(
-        immRaw,
+        raw,
         [
           "enabled",
           "cooldownHours",
@@ -842,54 +871,67 @@ export function parsePolicy(input: unknown): Policy {
           "jitterMinMs",
           "jitterMaxMs",
         ],
-        "policy.probes.imm",
+        path,
       );
-      if (immRaw.enabled !== undefined) {
-        imm.enabled = booleanValue(immRaw.enabled, "policy.probes.imm.enabled");
+      if (raw.enabled !== undefined) {
+        out.enabled = booleanValue(raw.enabled, `${path}.enabled`);
       }
-      if (immRaw.cooldownHours !== undefined) {
-        imm.cooldownHours = numberValue(
-          immRaw.cooldownHours,
-          "policy.probes.imm.cooldownHours",
+      if (raw.cooldownHours !== undefined) {
+        out.cooldownHours = numberValue(
+          raw.cooldownHours,
+          `${path}.cooldownHours`,
           { min: 0, max: 168 },
         );
       }
-      if (immRaw.cacheTtlHours !== undefined) {
-        imm.cacheTtlHours = numberValue(
-          immRaw.cacheTtlHours,
-          "policy.probes.imm.cacheTtlHours",
+      if (raw.cacheTtlHours !== undefined) {
+        out.cacheTtlHours = numberValue(
+          raw.cacheTtlHours,
+          `${path}.cacheTtlHours`,
           { min: 1, max: 168 },
         );
       }
-      if (immRaw.concurrency !== undefined) {
-        imm.concurrency = numberValue(
-          immRaw.concurrency,
-          "policy.probes.imm.concurrency",
-          { integer: true, min: 1, max: 4 },
-        );
+      if (raw.concurrency !== undefined) {
+        out.concurrency = numberValue(raw.concurrency, `${path}.concurrency`, {
+          integer: true,
+          min: 1,
+          max: maxConcurrency,
+        });
       }
-      if (immRaw.jitterMinMs !== undefined) {
-        imm.jitterMinMs = numberValue(
-          immRaw.jitterMinMs,
-          "policy.probes.imm.jitterMinMs",
-          { integer: true, min: 0, max: 60_000 },
-        );
+      if (raw.jitterMinMs !== undefined) {
+        out.jitterMinMs = numberValue(raw.jitterMinMs, `${path}.jitterMinMs`, {
+          integer: true,
+          min: 0,
+          max: 60_000,
+        });
       }
-      if (immRaw.jitterMaxMs !== undefined) {
-        imm.jitterMaxMs = numberValue(
-          immRaw.jitterMaxMs,
-          "policy.probes.imm.jitterMaxMs",
-          { integer: true, min: 0, max: 60_000 },
-        );
+      if (raw.jitterMaxMs !== undefined) {
+        out.jitterMaxMs = numberValue(raw.jitterMaxMs, `${path}.jitterMaxMs`, {
+          integer: true,
+          min: 0,
+          max: 60_000,
+        });
       }
-      if (imm.jitterMaxMs < imm.jitterMinMs) {
+      if (out.jitterMaxMs < out.jitterMinMs) {
         throw new PolicyError(
-          "policy.probes.imm.jitterMaxMs",
+          `${path}.jitterMaxMs`,
           "jitterMaxMs 不能小于 jitterMinMs",
         );
       }
-    }
-    probes = { chatgpt, claude: { enabled: false }, imm };
+      return out;
+    };
+    const flower = parseProviderGuard(
+      flowerRaw,
+      defaults.probes.flower,
+      "policy.probes.flower",
+      5,
+    );
+    const imm = parseProviderGuard(
+      immRaw,
+      defaults.probes.imm,
+      "policy.probes.imm",
+      4,
+    );
+    probes = { chatgpt, claude: { enabled: false }, flower, imm };
   }
 
   // -------------------------------------------------------------------------

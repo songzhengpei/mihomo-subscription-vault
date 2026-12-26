@@ -194,6 +194,7 @@ interface ParsedCli {
   skipImm?: boolean;
   includeImm?: boolean;
   forceImm?: boolean;
+  forceProbe?: boolean;
   requireGid?: number;
   runId?: string;
   local?: boolean;
@@ -214,6 +215,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCli {
     let skipImm = false;
     let includeImm = false;
     let forceImm = false;
+    let forceProbe = false;
     let requireGid: number | undefined;
     for (let index = 0; index < rest.length; index += 1) {
       const arg = rest[index]!;
@@ -223,6 +225,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCli {
       else if (arg === "--skip-imm") skipImm = true;
       else if (arg === "--include-imm") includeImm = true;
       else if (arg === "--force-imm") forceImm = true;
+      else if (arg === "--force-probe") forceProbe = true;
       else if (arg === "--require-gid") {
         requireGid = requiredNumber(rest[++index], "--require-gid");
       } else if (arg.startsWith("--require-gid=")) {
@@ -256,6 +259,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCli {
       ...(skipImm ? { skipImm: true } : {}),
       ...(includeImm ? { includeImm: true } : {}),
       ...(forceImm ? { forceImm: true } : {}),
+      ...(forceProbe ? { forceProbe: true } : {}),
       ...(requireGid === undefined ? {} : { requireGid }),
     };
   }
@@ -535,7 +539,16 @@ async function commandRun(
     const runnerResult = parsed.reuseVerified
       ? {
           observations: {},
-          phaseA: { cachedNodeIds: [], probedNodeIds: [] },
+          phaseA: {
+            cachedNodeIds: [],
+            probedNodeIds: [],
+            skippedReason: undefined as
+              | "policy-disabled"
+              | "explicit-skip"
+              | "cooldown-active"
+              | undefined,
+            cooldownRemainingMs: undefined as number | undefined,
+          },
           phaseB: {
             cachedNodeIds: [],
             probedNodeIds: [],
@@ -557,6 +570,7 @@ async function commandRun(
           ...(parsed.skipImm ? { skipImmProbe: true } : {}),
           ...(parsed.includeImm ? { includeImmProbe: true } : {}),
           ...(parsed.forceImm ? { ignoreImmCooldown: true } : {}),
+          ...(parsed.forceProbe ? { ignoreCooldown: true } : {}),
           cache: {
             stateDir: paths.stateDir,
             mode: parsed.probe ? "read-write" : "read-only",
@@ -573,23 +587,33 @@ async function commandRun(
           ...(io.sleep ? { sleep: io.sleep } : {}),
           ...(io.random ? { random: io.random } : {}),
         });
+    const flowerSkippedReason = runnerResult.phaseA.skippedReason;
     const immSkippedReason = runnerResult.phaseB.skippedReason;
+    if (flowerSkippedReason && !lastVerified) {
+      throw new CliError(
+        "PROBE_COOLDOWN_ACTIVE",
+        `Flower 探测处于防风控保护期（${flowerSkippedReason}），且尚无历史已验证配置可沿用。`,
+      );
+    }
     const immSkipMessage =
       immSkippedReason === "policy-disabled"
         ? "IMM 静默保护已开启（policy.probes.imm.enabled=false）：本次仅探测 Flower，IMM 兜底分组沿用已验证或策略白名单节点（0 个 IMM 连接）。"
         : immSkippedReason === "explicit-skip"
           ? "本次已通过 --skip-imm 跳过 IMM 探测（0 个 IMM 连接），IMM 兜底分组沿用已验证或策略白名单节点。"
           : immSkippedReason === "cooldown-active"
-            ? `IMM 探测处于 ${policy.probes.imm.cooldownHours} 小时防风控冷却期内（剩余约 ${Math.max(1, Math.ceil((runnerResult.phaseB.cooldownRemainingMs ?? 0) / 60_000))} 分钟）：本次自动跳过 IMM 探测（0 个 IMM 连接），仅更新 Flower 节点。`
+            ? `IMM 探测处于 ${policy.probes.imm.cooldownHours} 小时防风控冷却期内（剩余约 ${Math.max(1, Math.ceil((runnerResult.phaseB.cooldownRemainingMs ?? 0) / 60_000))} 分钟）：本次自动跳过 IMM 探测（0 个 IMM 连接），沿用已验证或白名单节点。`
             : undefined;
+    const reuseAllByCooldown = Boolean(flowerSkippedReason);
     const plan = buildPlan({
       policy,
       nodes,
       observations: runnerResult.observations,
       lastVerified,
       existing: extractExistingTopology(mainSource, policy),
-      ...(parsed.reuseVerified ? { reuseLastVerified: true } : {}),
-      ...(immSkippedReason
+      ...(parsed.reuseVerified || reuseAllByCooldown
+        ? { reuseLastVerified: true }
+        : {}),
+      ...(!reuseAllByCooldown && immSkippedReason
         ? { reuseImmSelections: true, immSkipReason: immSkipMessage }
         : {}),
     });

@@ -56,14 +56,14 @@ export {
 } from "./child-process";
 
 export const DEFAULT_FLOWER_CONCURRENCY = 3;
-export const DEFAULT_IMM_CONCURRENCY = 1;
+export const DEFAULT_IMM_CONCURRENCY = 2;
 export const IMM_HARD_LIMIT = 14;
 export const IMM_MAX_CEILING = 20;
 export const FLOWER_CONCURRENCY_RANGE = Object.freeze({ min: 1, max: 5 });
 export const IMM_CONCURRENCY_RANGE = Object.freeze({ min: 1, max: 4 });
 export const DEFAULT_FLOWER_JITTER_MS = Object.freeze({
-  minMs: 500,
-  maxMs: 1000,
+  minMs: 1_500,
+  maxMs: 3_000,
 });
 export const DEFAULT_IMM_JITTER_MS = Object.freeze({
   minMs: 5_000,
@@ -225,6 +225,8 @@ export interface RunnerOptions {
   includeImmProbe?: boolean;
   /** Bypass persistent IMM cooldown check (CLI emergency override / tests only). */
   ignoreImmCooldown?: boolean;
+  /** Bypass persistent cooldown check for BOTH Flower and IMM (CLI emergency override / tests only). */
+  ignoreCooldown?: boolean;
 }
 
 export interface RunnerCacheOptions {
@@ -237,6 +239,13 @@ export interface RunnerCacheOptions {
   requireAllCached?: boolean;
 }
 
+export type ProviderProbeSkipReason =
+  | "policy-disabled"
+  | "explicit-skip"
+  | "cooldown-active";
+
+export type ImmProbeSkipReason = ProviderProbeSkipReason;
+
 export interface StageSummary {
   stage: RunnerPhase;
   pool: ProviderKey;
@@ -248,19 +257,14 @@ export interface StageSummary {
   listenerCount: number;
   cachedNodeIds: NodeId[];
   probedNodeIds: NodeId[];
+  skippedReason?: ProviderProbeSkipReason;
+  cooldownRemainingMs?: number;
 }
-
-export type ImmProbeSkipReason =
-  | "policy-disabled"
-  | "explicit-skip"
-  | "cooldown-active";
 
 export interface PhaseBSummary extends StageSummary {
   targetCountries: string[];
   neededNodeIds: NodeId[];
   droppedByImmCap: NodeId[];
-  skippedReason?: ImmProbeSkipReason;
-  cooldownRemainingMs?: number;
 }
 
 export interface IsolatedProbeRunResult {
@@ -931,7 +935,7 @@ interface RunnerCacheAccess {
 
 function createRunnerCacheAccess(
   options: RunnerCacheOptions | undefined,
-  immCacheTtlMs?: number,
+  cacheTtlMs?: Partial<Record<ProviderKey, number>>,
 ): RunnerCacheAccess | null {
   if (!options) return null;
   if (typeof options.stateDir !== "string" || options.stateDir.length === 0) {
@@ -953,15 +957,15 @@ function createRunnerCacheAccess(
       readCachedProbe(options.stateDir, identity(node, probe), nowOption),
     write: async (node, probe, observation) => {
       if (mode === "read-only") return;
+      const providerTtl = cacheTtlMs?.[node.provider];
       const ttlOverride =
-        node.provider === "imm" &&
-        typeof immCacheTtlMs === "number" &&
-        Number.isFinite(immCacheTtlMs) &&
-        immCacheTtlMs > 0
+        typeof providerTtl === "number" &&
+        Number.isFinite(providerTtl) &&
+        providerTtl > 0
           ? {
               ttlMs: Math.max(
                 DEFAULT_PROBE_TTL_MS[probe as CachedProbeType],
-                immCacheTtlMs,
+                providerTtl,
               ),
             }
           : {};
@@ -1571,9 +1575,12 @@ async function executeStage(
 export async function runIsolatedProbes(
   options: RunnerOptions,
 ): Promise<IsolatedProbeRunResult> {
+  const flowerPolicy = options.policy.probes.flower;
   const immPolicy = options.policy.probes.imm;
   const flowerConcurrency =
-    options.flowerConcurrency ?? DEFAULT_FLOWER_CONCURRENCY;
+    options.flowerConcurrency ??
+    flowerPolicy?.concurrency ??
+    DEFAULT_FLOWER_CONCURRENCY;
   const immConcurrency =
     options.immConcurrency ?? immPolicy?.concurrency ?? DEFAULT_IMM_CONCURRENCY;
   validateConcurrency(
@@ -1582,7 +1589,11 @@ export async function runIsolatedProbes(
     "flowerConcurrency",
   );
   validateConcurrency(immConcurrency, IMM_CONCURRENCY_RANGE, "immConcurrency");
-  const flowerJitter = options.flowerJitterMs ?? DEFAULT_FLOWER_JITTER_MS;
+  const flowerJitter =
+    options.flowerJitterMs ??
+    (flowerPolicy
+      ? { minMs: flowerPolicy.jitterMinMs, maxMs: flowerPolicy.jitterMaxMs }
+      : DEFAULT_FLOWER_JITTER_MS);
   const immJitter =
     options.immJitterMs ??
     (immPolicy
@@ -1631,12 +1642,23 @@ export async function runIsolatedProbes(
       blockedCountries: options.policy.edge03.excludedRegions,
     });
   const observations = emptyObservations();
+  const flowerCacheTtlMs = (flowerPolicy?.cacheTtlHours ?? 2) * 60 * 60_000;
   const immCacheTtlMs = (immPolicy?.cacheTtlHours ?? 24) * 60 * 60_000;
-  const cache = createRunnerCacheAccess(options.cache, immCacheTtlMs);
+  const cache = createRunnerCacheAccess(options.cache, {
+    flower: flowerCacheTtlMs,
+    imm: immCacheTtlMs,
+  });
   const nowMs =
     options.cache?.now instanceof Date
       ? options.cache.now.getTime()
       : (options.cache?.now ?? Date.now());
+  const shouldCheckCooldown =
+    Boolean(options.cache) &&
+    options.cache?.mode !== "read-only" &&
+    !options.cache?.requireAllCached;
+  const cooldownState = shouldCheckCooldown
+    ? await readProbeCooldown(options.cache!.stateDir)
+    : null;
 
   let phaseA: StageSummary = {
     stage: "A",
@@ -1652,29 +1674,62 @@ export async function runIsolatedProbes(
   };
   const flowerPlans = selectFlowerStagePlans(options.policy, nodes);
   phaseA.selectedNodeIds = flowerPlans.map((plan) => plan.node.id);
-  const stageA = await executeStage({
-    stage: "A",
-    plans: flowerPlans,
-    candidatesById,
-    concurrency: flowerConcurrency,
-    jitter: flowerJitter,
-    sleep,
-    random,
-    executeProbe: executor,
-    chatgptEnabled: options.policy.probes.chatgpt.enabled,
-    excludedRegions: options.policy.edge03.excludedRegions,
-    binary,
-    args: options.mihomoArgs ?? [],
-    resolver: options.resolver,
-    tempRoot,
-    startupTimeoutMs,
-    shutdownTimeoutMs,
-    signal: options.signal,
-    observations,
-    cache,
-    onEngineStarted: options.onEngineStarted,
-  });
-  phaseA = stageA.summary;
+
+  let flowerSkipReason: ProviderProbeSkipReason | undefined;
+  let flowerCooldownRemainingMs: number | undefined;
+  if (flowerPolicy?.enabled === false) {
+    flowerSkipReason = "policy-disabled";
+  } else if (
+    shouldCheckCooldown &&
+    !options.ignoreCooldown &&
+    (flowerPolicy?.cooldownHours ?? 24) > 0 &&
+    cooldownState
+  ) {
+    const remaining = evaluateCooldownRemainingMs(
+      cooldownState.lastFlowerProbeAt,
+      (flowerPolicy?.cooldownHours ?? 24) * 60 * 60_000,
+      nowMs,
+    );
+    if (remaining > 0) {
+      flowerSkipReason = "cooldown-active";
+      flowerCooldownRemainingMs = remaining;
+    }
+  }
+
+  let stageA: StageRunOutcome | null = null;
+  if (flowerSkipReason) {
+    phaseA = {
+      ...phaseA,
+      skippedReason: flowerSkipReason,
+      ...(flowerCooldownRemainingMs !== undefined
+        ? { cooldownRemainingMs: flowerCooldownRemainingMs }
+        : {}),
+    };
+  } else {
+    stageA = await executeStage({
+      stage: "A",
+      plans: flowerPlans,
+      candidatesById,
+      concurrency: flowerConcurrency,
+      jitter: flowerJitter,
+      sleep,
+      random,
+      executeProbe: executor,
+      chatgptEnabled: options.policy.probes.chatgpt.enabled,
+      excludedRegions: options.policy.edge03.excludedRegions,
+      binary,
+      args: options.mihomoArgs ?? [],
+      resolver: options.resolver,
+      tempRoot,
+      startupTimeoutMs,
+      shutdownTimeoutMs,
+      signal: options.signal,
+      observations,
+      cache,
+      onEngineStarted: options.onEngineStarted,
+    });
+    phaseA = stageA.summary;
+  }
 
   throwIfSignalAborted(options.signal);
   const immSelection = selectImmStagePlans(
@@ -1699,22 +1754,21 @@ export async function runIsolatedProbes(
     droppedByImmCap: immSelection.droppedByImmCap,
   };
 
-  let immSkipReason: ImmProbeSkipReason | undefined;
+  let immSkipReason: ProviderProbeSkipReason | undefined;
   let immCooldownRemainingMs: number | undefined;
   if (options.skipImmProbe === true) {
     immSkipReason = "explicit-skip";
   } else if (options.includeImmProbe !== true && immPolicy?.enabled === false) {
     immSkipReason = "policy-disabled";
   } else if (
-    options.cache &&
-    options.cache.mode !== "read-only" &&
-    !options.cache.requireAllCached &&
+    shouldCheckCooldown &&
     !options.ignoreImmCooldown &&
-    (immPolicy?.cooldownHours ?? 24) > 0
+    !options.ignoreCooldown &&
+    (immPolicy?.cooldownHours ?? 24) > 0 &&
+    cooldownState
   ) {
-    const cooldown = await readProbeCooldown(options.cache.stateDir);
     const remaining = evaluateCooldownRemainingMs(
-      cooldown.lastImmProbeAt,
+      cooldownState.lastImmProbeAt,
       (immPolicy?.cooldownHours ?? 24) * 60 * 60_000,
       nowMs,
     );
@@ -1772,7 +1826,7 @@ export async function runIsolatedProbes(
   }
 
   const engines: IsolatedProbeRunResult["engines"] = [];
-  if (stageA.engine) engines.push({ stage: "A", ...stageA.engine });
+  if (stageA?.engine) engines.push({ stage: "A", ...stageA.engine });
   if (stageB?.engine) engines.push({ stage: "B", ...stageB.engine });
   return {
     observations,

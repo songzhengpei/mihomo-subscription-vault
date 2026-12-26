@@ -164,24 +164,38 @@ export const edgeScript = String.raw`
 
     function updateEdgeButtons() {
       const running = edgeStatus?.job?.status === 'running' || edgeActionBusy;
+      const guard = edgeStatus?.probeGuard;
       const globalCdMs = edgeCooldownRemainingMs('globalCooldownRemainingMs');
+      const flowerCdMs = edgeCooldownRemainingMs('flowerCooldownRemainingMs');
+      const immCdMs = edgeCooldownRemainingMs('immCooldownRemainingMs');
+      const bothBlocked =
+        Boolean(guard) &&
+        (guard.flowerProbeEnabled === false || flowerCdMs > 0) &&
+        (guard.immProbeEnabled === false || immCdMs > 0);
+      const bothWaitMs = bothBlocked
+        ? Math.min(flowerCdMs || Infinity, immCdMs || Infinity)
+        : 0;
       for (const id of ['edge-reuse-btn', 'edge-inspect-btn']) {
         const btn = byId(id);
         if (btn) btn.disabled = running;
       }
       const probeBtn = byId('edge-probe-btn');
       if (probeBtn) {
-        probeBtn.disabled = running || globalCdMs > 0;
+        probeBtn.disabled = running || globalCdMs > 0 || bothBlocked;
         if (globalCdMs > 0 && !running) {
           const mins = Math.max(1, Math.ceil(globalCdMs / 60000));
           probeBtn.innerHTML = icon('refresh-cw', 16) + '冷却中 · ' + mins + ' 分';
-          probeBtn.title = '防风控冷却保护中，还需等待约 ' + mins + ' 分钟；仅改规则请点「更新规则」';
+          probeBtn.title = '防风控防误触冷却中，还需等待约 ' + mins + ' 分钟；仅改规则请点「更新规则」';
+        } else if (bothBlocked && !running) {
+          const waitText =
+            Number.isFinite(bothWaitMs) && bothWaitMs > 0
+              ? edgeFormatHoursOrMins(bothWaitMs)
+              : '冷却期';
+          probeBtn.innerHTML = icon('refresh-cw', 16) + '冷却中 · ' + waitText;
+          probeBtn.title = '全局 24 小时防风控冷却保护中（剩余约 ' + waitText + '）；仅改规则请点「更新规则」';
         } else {
           probeBtn.innerHTML = icon('refresh-cw', 16) + '全量检测';
-          probeBtn.title =
-            edgeStatus?.probeGuard?.immProbeEnabled === false
-              ? 'IMM 已开启静默保护（0 连接），仅测速 Flower 节点并沿用 IMM 兜底'
-              : '在家里路由器直连测速并生成最新优选清单';
+          probeBtn.title = '在家里路由器直连测速并生成最新优选清单（全局 24h 冷却 + 15m 防误触保护）';
         }
       }
       const pub = byId('edge-publish-btn');
@@ -318,11 +332,18 @@ export const edgeScript = String.raw`
       }
       const guard = edgeStatus.probeGuard;
       if (guard) {
+        const flowerCdMs = edgeCooldownRemainingMs('flowerCooldownRemainingMs');
         const immCdMs = edgeCooldownRemainingMs('immCooldownRemainingMs');
-        if (guard.immProbeEnabled === false) {
+        if (flowerCdMs > 0 && immCdMs > 0) {
+          metaParts.push('全局冷却剩余 ' + edgeFormatHoursOrMins(Math.min(flowerCdMs, immCdMs)));
+        } else if (guard.immProbeEnabled === false) {
           metaParts.push('IMM 静默保护（0 探测）');
         } else if (immCdMs > 0) {
           metaParts.push('IMM 冷却剩余 ' + edgeFormatHoursOrMins(immCdMs));
+        } else if (flowerCdMs > 0) {
+          metaParts.push('Flower 冷却剩余 ' + edgeFormatHoursOrMins(flowerCdMs));
+        } else {
+          metaParts.push('全局防风控已开启');
         }
       }
       if (edgeStatus.demoMode) metaParts.push('演示');
@@ -628,22 +649,41 @@ export const edgeScript = String.raw`
       if (action === 'probe') {
         const globalCdMs = edgeCooldownRemainingMs('globalCooldownRemainingMs');
         if (globalCdMs > 0) {
-          showToast('防风控冷却保护中，还需等待约 ' + edgeFormatHoursOrMins(globalCdMs) + '；仅改规则请点「更新规则」', 'error');
+          showToast('防风控防误触冷却中，还需等待约 ' + edgeFormatHoursOrMins(globalCdMs) + '；仅改规则请点「更新规则」', 'error');
           return;
+        }
+        if (guard) {
+          const flowerCdMs = edgeCooldownRemainingMs('flowerCooldownRemainingMs');
+          const immCdMs = edgeCooldownRemainingMs('immCooldownRemainingMs');
+          const flowerBlocked = guard.flowerProbeEnabled === false || flowerCdMs > 0;
+          const immBlocked = guard.immProbeEnabled === false || immCdMs > 0;
+          if (flowerBlocked && immBlocked) {
+            const waitMs = Math.min(flowerCdMs || Infinity, immCdMs || Infinity);
+            const waitText =
+              Number.isFinite(waitMs) && waitMs > 0
+                ? edgeFormatHoursOrMins(waitMs)
+                : '冷却结束';
+            showToast('全局 24 小时防风控冷却保护中（剩余约 ' + waitText + '）；仅改规则请点「更新规则」', 'error');
+            return;
+          }
         }
       }
       let probeHint = '将在家里路由器上直连测速筛选节点，耗时约 1–3 分钟。生成待审核清单后，需你确认才会发布到 main。';
       if (action === 'probe' && guard) {
+        const flowerCdMs = edgeCooldownRemainingMs('flowerCooldownRemainingMs');
         const immCdMs = edgeCooldownRemainingMs('immCooldownRemainingMs');
         if (guard.immProbeEnabled === false) {
           probeHint =
             'IMM 静默保护已开启（0 连接）：本次仅在路由器直连测速 Flower 节点，IMM 兜底分组自动沿用已验证或白名单节点。\n耗时约 1–2 分钟，生成清单后需你确认才发布；如只改了规则请直接点「更新规则」。';
         } else if (immCdMs > 0) {
           probeHint =
-            'IMM 处于 ' + guard.immCooldownHours + ' 小时防风控冷却期内（剩余约 ' + edgeFormatHoursOrMins(immCdMs) + '）：本次将自动跳过 IMM（0 连接），仅测速 Flower 节点。\n如只改了规则请直接点「更新规则」。';
+            'IMM 处于 ' + guard.immCooldownHours + ' 小时冷却期内（剩余约 ' + edgeFormatHoursOrMins(immCdMs) + '）：本次将自动跳过 IMM，仅测速 Flower 节点。\n如只改了规则请直接点「更新规则」。';
+        } else if (flowerCdMs > 0) {
+          probeHint =
+            'Flower 处于 ' + guard.flowerCooldownHours + ' 小时冷却期内（剩余约 ' + edgeFormatHoursOrMins(flowerCdMs) + '）：本次将自动跳过 Flower，仅测速 IMM 节点。\n如只改了规则请直接点「更新规则」。';
         } else {
           probeHint =
-            '将在家里路由器直连测速（IMM 受串行慢速 + 最多 ' + guard.immMaxNodesPerRun + ' 节点 + ' + guard.immCooldownHours + 'h 冷却保护），耗时约 2–3 分钟。\n生成清单后需你确认才发布；如只改了规则请直接点「更新规则」。';
+            '将在家里路由器直连测速 Flower 与 IMM（全局 24h 冷却 + 15m 防误触 + ≥60m 缓存 + 节点随机间隔保护），耗时约 2–3 分钟。\n生成清单后需你确认才发布；如只改了规则请直接点「更新规则」。';
         }
         if (guard.lastProbeAt) {
           probeHint += '\n上次测速：' + edgeFormatWhen(guard.lastProbeAt);

@@ -10,6 +10,8 @@ import {
 import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
 import {
+  DEFAULT_FLOWER_COOLDOWN_HOURS,
+  DEFAULT_FLOWER_PROBE_ENABLED,
   DEFAULT_IMM_COOLDOWN_HOURS,
   DEFAULT_IMM_MAX_NODES_PER_RUN,
   DEFAULT_IMM_PROBE_ENABLED,
@@ -55,13 +57,17 @@ export type ConsoleCommandRunner = (
 ) => Promise<ConsoleCommandResult>;
 
 export interface ProbeGuardStatus {
+  flowerProbeEnabled: boolean;
+  flowerCooldownHours: number;
+  lastFlowerProbeAt: string | null;
+  flowerCooldownUntil: string | null;
+  flowerCooldownRemainingMs: number;
   immProbeEnabled: boolean;
   immMaxNodesPerRun: number;
   immCooldownHours: number;
   lastImmProbeAt: string | null;
   immCooldownUntil: string | null;
   immCooldownRemainingMs: number;
-  lastFlowerProbeAt: string | null;
   lastProbeAt: string | null;
   globalCooldownMinutes: number;
   globalCooldownRemainingMs: number;
@@ -550,12 +556,16 @@ export async function startConsoleServer(
   let lastProbeTriggeredAtMs: number | null = null;
 
   async function readProbeGuardStatus(): Promise<ProbeGuardStatus> {
+    let flowerProbeEnabled = DEFAULT_FLOWER_PROBE_ENABLED;
+    let flowerCooldownHours = DEFAULT_FLOWER_COOLDOWN_HOURS;
     let immProbeEnabled = DEFAULT_IMM_PROBE_ENABLED;
     let immMaxNodesPerRun = DEFAULT_IMM_MAX_NODES_PER_RUN;
     let immCooldownHours = DEFAULT_IMM_COOLDOWN_HOURS;
     try {
       const yaml = await readFile(policyPath, "utf8");
       const policy = policyFromYaml(yaml);
+      flowerProbeEnabled = policy.probes.flower.enabled;
+      flowerCooldownHours = policy.probes.flower.cooldownHours;
       immProbeEnabled = policy.probes.imm.enabled;
       immMaxNodesPerRun = policy.immMaxNodesPerRun;
       immCooldownHours = policy.probes.imm.cooldownHours;
@@ -570,6 +580,19 @@ export async function startConsoleServer(
       schemaVersion: 1 as const,
     }));
     const nowMs = nowFn().getTime();
+    const flowerCooldownMs = flowerCooldownHours * 60 * 60_000;
+    const flowerCooldownRemainingMs = evaluateCooldownRemainingMs(
+      cooldown.lastFlowerProbeAt,
+      flowerCooldownMs,
+      nowMs,
+    );
+    const flowerCooldownUntil =
+      flowerCooldownRemainingMs > 0 && cooldown.lastFlowerProbeAt
+        ? new Date(
+            Date.parse(cooldown.lastFlowerProbeAt) + flowerCooldownMs,
+          ).toISOString()
+        : null;
+
     const immCooldownMs = immCooldownHours * 60 * 60_000;
     const immCooldownRemainingMs = evaluateCooldownRemainingMs(
       cooldown.lastImmProbeAt,
@@ -595,13 +618,17 @@ export async function startConsoleServer(
         : 0;
 
     return {
+      flowerProbeEnabled,
+      flowerCooldownHours,
+      lastFlowerProbeAt: cooldown.lastFlowerProbeAt ?? null,
+      flowerCooldownUntil,
+      flowerCooldownRemainingMs,
       immProbeEnabled,
       immMaxNodesPerRun,
       immCooldownHours,
       lastImmProbeAt: cooldown.lastImmProbeAt ?? null,
       immCooldownUntil,
       immCooldownRemainingMs,
-      lastFlowerProbeAt: cooldown.lastFlowerProbeAt ?? null,
       lastProbeAt,
       globalCooldownMinutes: Math.max(0, Math.round(globalProbeCooldownMs / 60_000)),
       globalCooldownRemainingMs,
@@ -1137,7 +1164,32 @@ export async function startConsoleServer(
               ok: false,
               error: {
                 code: "PROBE_COOLDOWN_ACTIVE",
-                message: `防风控冷却保护中：两次全量检测需间隔 ${probeGuard.globalCooldownMinutes} 分钟（还需等待约 ${waitMins} 分钟）。若只改了规则，请直接点「更新规则」。`,
+                message: `防风控防误触冷却中：两次全量检测需间隔 ${probeGuard.globalCooldownMinutes} 分钟（还需等待约 ${waitMins} 分钟）。若只改了规则，请直接点「更新规则」。`,
+              },
+              probeGuard,
+            });
+            return;
+          }
+          const flowerBlocked =
+            !probeGuard.flowerProbeEnabled ||
+            probeGuard.flowerCooldownRemainingMs > 0;
+          const immBlocked =
+            !probeGuard.immProbeEnabled ||
+            probeGuard.immCooldownRemainingMs > 0;
+          if (flowerBlocked && immBlocked) {
+            const remMs = Math.min(
+              probeGuard.flowerCooldownRemainingMs || Infinity,
+              probeGuard.immCooldownRemainingMs || Infinity,
+            );
+            const waitHours =
+              Number.isFinite(remMs) && remMs > 0
+                ? `${Math.max(1, Math.ceil(remMs / 3_600_000))} 小时`
+                : "冷却期结束";
+            sendJson(res, 429, {
+              ok: false,
+              error: {
+                code: "PROBE_COOLDOWN_ACTIVE",
+                message: `全局 24 小时防风控冷却保护中（Flower 与 IMM 均处于冷却期，还需等待约 ${waitHours}）。若只改了规则，请直接点「更新规则」。`,
               },
               probeGuard,
             });
