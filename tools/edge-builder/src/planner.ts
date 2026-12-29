@@ -2,6 +2,7 @@ import type { ExistingTopology, NodeId, NormalizedNode } from "./inputs";
 import {
   EDGE_IDS,
   EDGE_PREFIX,
+  UDP_PREFIX,
   extractManagedGroupIcon,
   formatCountryLabel,
   isManagedNamespaceGroupName,
@@ -186,6 +187,7 @@ export interface PlanProviders {
 
 export interface PlanManaged {
   groups: Record<EdgeId, string>;
+  udpGroup?: string;
   reorderUse: string[];
   hiddenPrefixes: string[];
 }
@@ -312,6 +314,8 @@ export interface Edge03Plan {
   hysteresis: HysteresisSummary;
   tiers: Edge03TierPlan[];
   degradedIpMeta: number;
+  fallbackToEdge01: boolean;
+  degradedToEdge01: boolean;
   thresholds: {
     minHealthyDepth: number;
     leadNodes: number;
@@ -319,10 +323,25 @@ export interface Edge03Plan {
   };
 }
 
+export interface UdpCountryPlan {
+  tier: number;
+  country: string;
+  groupName: string;
+  count: number;
+}
+
+export interface UdpPlan {
+  groupNames: { outer: string; auto: string };
+  effectiveNodes: number;
+  tiers: UdpCountryPlan[];
+  fallbackToEdge01Imm: boolean;
+}
+
 export interface PlanEdges {
   edge01: Edge01Plan;
   edge02: Edge02Plan;
   edge03: Edge03Plan;
+  udp?: UdpPlan;
 }
 
 /** Deterministic proxy-group specification consumed by yaml-patcher.ts. */
@@ -862,6 +881,13 @@ export function buildPlan(input: PlannerInput): Plan {
   const attachEdge01FallbackToEdge02 =
     edge02FallbackAvailable && (effective02 > 0 || edge02DegradedToEdge01);
 
+  const edge03FallbackAvailable =
+    policy.edge03.fallbackToEdge01 && effective01 > 0;
+  const edge03DegradedToEdge01 =
+    edge03FallbackAvailable && effective03 === 0 && !frozenSet.has("edge03");
+  const attachEdge01FallbackToEdge03 =
+    edge03FallbackAvailable && (effective03 > 0 || edge03DegradedToEdge01);
+
   const failClosedSet = new Set<EdgeId>();
   const effectiveByEdge: Record<EdgeId, number> = {
     edge01: effective01,
@@ -876,6 +902,15 @@ export function buildPlan(input: PlannerInput): Plan {
           "E02_DEGRADED_TO_EDGE01",
           `Edge 02 本轮未检出可用去广告节点（探针未熔断），已按 fallbackToEdge01 降级兜底至 ${policy.naming.edge01.auto} / ${policy.managed.groups.edge01}。`,
           "edge02",
+        );
+        continue;
+      }
+      if (edge === "edge03" && edge03DegradedToEdge01) {
+        addAlert(
+          "warning",
+          "E03_DEGRADED_TO_EDGE01",
+          `Edge 03 本轮未检出可用高纯净节点（探针未熔断），已按 fallbackToEdge01 降级兜底至 ${policy.naming.edge01.auto} / ${policy.managed.groups.edge01}。`,
+          "edge03",
         );
         continue;
       }
@@ -969,7 +1004,13 @@ export function buildPlan(input: PlannerInput): Plan {
     );
   }
 
-  const e03Plan = buildEdge03Plan(policy, sel03, e03, frozenSet.has("edge03"));
+  const e03Plan = buildEdge03Plan(
+    policy,
+    sel03,
+    e03,
+    frozenSet.has("edge03"),
+    edge03DegradedToEdge01,
+  );
   if (e03Plan.hysteresis.keptPrevious && !e03Plan.frozen) {
     addAlert(
       "info",
@@ -987,10 +1028,14 @@ export function buildPlan(input: PlannerInput): Plan {
     );
   }
 
+  const udpPlan = policy.udp.enabled
+    ? buildUdpPlan(policy, sel01, sel03)
+    : undefined;
   const edges: PlanEdges = {
     edge01: e01Plan,
     edge02: e02Plan,
     edge03: e03Plan,
+    ...(udpPlan ? { udp: udpPlan } : {}),
   };
   const groups = buildManagedGroups(
     policy,
@@ -998,6 +1043,7 @@ export function buildPlan(input: PlannerInput): Plan {
     preservedGroups,
     nodeIndex,
     attachEdge01FallbackToEdge02,
+    attachEdge01FallbackToEdge03,
   );
   assertUniqueGroupNames(groups);
 
@@ -1006,6 +1052,7 @@ export function buildPlan(input: PlannerInput): Plan {
   else if (
     frozenEdges.length > 0 ||
     edge02DegradedToEdge01 ||
+    edge03DegradedToEdge01 ||
     alerts.some((alert) => alert.severity === "error")
   ) {
     status = "degraded";
@@ -1043,8 +1090,12 @@ export function buildPlan(input: PlannerInput): Plan {
         edge02: policy.managed.groups.edge02,
         edge03: policy.managed.groups.edge03,
       },
+      ...(policy.udp.enabled ? { udpGroup: policy.udp.outerGroup } : {}),
       reorderUse: [...policy.managed.reorderUse],
-      hiddenPrefixes: EDGE_IDS.map((edge) => EDGE_PREFIX[edge]),
+      hiddenPrefixes: [
+        ...EDGE_IDS.map((edge) => EDGE_PREFIX[edge]),
+        ...(policy.udp.enabled ? [UDP_PREFIX] : []),
+      ],
     },
     inventory,
     guard,
@@ -2067,6 +2118,7 @@ function buildEdge03Plan(
   selection: Edge03Selection,
   fresh: FreshEdge03,
   frozen: boolean,
+  degradedToEdge01: boolean,
 ): Edge03Plan {
   const hysteresis: HysteresisSummary = frozen
     ? {
@@ -2133,6 +2185,8 @@ function buildEdge03Plan(
     hysteresis,
     tiers,
     degradedIpMeta: fresh.degradedIpMeta,
+    fallbackToEdge01: policy.edge03.fallbackToEdge01,
+    degradedToEdge01,
     thresholds: {
       minHealthyDepth: policy.edge03.minHealthyDepth,
       leadNodes: policy.edge03.leadNodes,
@@ -2515,12 +2569,92 @@ function edge03TierChildName(
   return `${prefix} · ${label} · ${suffix}`;
 }
 
+function orderedFilterForMixedIds(
+  ids: readonly NodeId[],
+  nodeIndex: ReadonlyMap<NodeId, NormalizedNode>,
+): string {
+  const names: string[] = [];
+  for (const id of ids) {
+    const node = nodeIndex.get(id);
+    if (!node) {
+      throw new Error(`选择中存在未知节点：${id}`);
+    }
+    names.push(node.displayName);
+  }
+  return orderedNodeFilterRegex(names);
+}
+
+function providersForIds(
+  ids: readonly NodeId[],
+  policy: Policy,
+  nodeIndex: ReadonlyMap<NodeId, NormalizedNode>,
+): string[] {
+  const present = new Set<ProviderKey>();
+  for (const id of ids) {
+    const node = nodeIndex.get(id);
+    if (!node) {
+      throw new Error(`选择中存在未知节点：${id}`);
+    }
+    present.add(node.provider);
+  }
+  return policy.providers.order
+    .filter((provider) => present.has(provider))
+    .map((provider) => providerName(policy, provider));
+}
+
+function udpPrefix(policy: Policy): string {
+  if (policy.udp.includeIcon) {
+    const icon = extractManagedGroupIcon(policy.udp.auto, UDP_PREFIX);
+    if (icon) return `${icon} ${UDP_PREFIX}`;
+  }
+  return UDP_PREFIX;
+}
+
+export function udpCountryGroupName(policy: Policy, country: string): string {
+  const prefix = udpPrefix(policy);
+  const label = formatCountryLabel(country, policy.udp.countryLabelStyle);
+  return `${prefix} · ${label}`;
+}
+
+function buildUdpPlan(
+  policy: Policy,
+  edge01Selection: Edge01Selection,
+  edge03Selection: Edge03Selection,
+): UdpPlan {
+  const tiers: UdpCountryPlan[] = [];
+  for (const tier of edge03Selection.tiers) {
+    if (tier.immFallback.length === 0) continue;
+    tiers.push({
+      tier: tier.tier,
+      country: tier.country,
+      groupName: udpCountryGroupName(policy, tier.country),
+      count: tier.immFallback.length,
+    });
+  }
+  const immIds = uniqueIds(
+    ...edge03Selection.tiers.map((tier) => tier.immFallback),
+    ...(policy.udp.fallbackToEdge01Imm ? [edge01Selection.immFallback] : []),
+  );
+  return {
+    groupNames: {
+      outer: policy.udp.outerGroup,
+      auto: policy.udp.auto,
+    },
+    effectiveNodes: immIds.length,
+    tiers,
+    fallbackToEdge01Imm:
+      policy.udp.fallbackToEdge01Imm &&
+      edge01Selection.immFallback.length > 0,
+  };
+}
+
 function buildManagedGroups(
   policy: Policy,
   selections: PlannerSelections,
   preservedEdge01Groups: readonly string[],
   nodeIndex: ReadonlyMap<NodeId, NormalizedNode>,
   attachEdge01FallbackToEdge02: boolean,
+  attachEdge01FallbackToEdge03: boolean,
 ): ManagedGroupSpec[] {
   return [
     ...buildEdge01Groups(
@@ -2535,7 +2669,15 @@ function buildManagedGroups(
       nodeIndex,
       attachEdge01FallbackToEdge02,
     ),
-    ...buildEdge03Groups(policy, selections.edge03, nodeIndex),
+    ...buildEdge03Groups(
+      policy,
+      selections.edge03,
+      nodeIndex,
+      attachEdge01FallbackToEdge03,
+    ),
+    ...(policy.udp.enabled
+      ? buildUdpGroups(policy, selections.edge01, selections.edge03, nodeIndex)
+      : []),
   ];
 }
 
@@ -2549,9 +2691,56 @@ function buildEdge01Groups(
   const preserved = preservedGroups.filter(
     (name) => name !== names.auto && !isManagedHiddenGroupName(name, "edge01"),
   );
+  const resolvedTiers = resolveEdge01LowTiers(policy, selection, nodeIndex);
+
+  if (policy.edge01.flattenAuto) {
+    const orderedFlowerIds =
+      resolvedTiers !== null
+        ? uniqueIds(...resolvedTiers)
+        : selection.flowerLowMultiplier;
+    const combinedIds = uniqueIds(orderedFlowerIds, selection.immFallback);
+    const autoGroups: ManagedGroupSpec[] = [];
+    const leafGroups: ManagedGroupSpec[] = [];
+    if (combinedIds.length > 0) {
+      autoGroups.push(
+        withHealth(policy, {
+          name: names.auto,
+          type: "fallback",
+          hidden: true,
+          use: providersForIds(combinedIds, policy, nodeIndex),
+          filter: orderedFilterForMixedIds(combinedIds, nodeIndex),
+        }),
+      );
+    }
+    if (selection.immFallback.length > 0) {
+      leafGroups.push(
+        withHealth(policy, {
+          name: names.immFallback,
+          type: "fallback",
+          hidden: true,
+          use: [providerName(policy, "imm")],
+          filter: filterForIds(selection.immFallback, "imm", nodeIndex),
+        }),
+      );
+    }
+    const outerProxies = [
+      ...(combinedIds.length > 0 ? [names.auto] : []),
+      ...(selection.immFallback.length > 0 ? [names.immFallback] : []),
+      ...preserved,
+    ];
+    return [
+      selectGroup(
+        policy.managed.groups.edge01,
+        outerProxies,
+        providerUseOrder(policy),
+      ),
+      ...autoGroups,
+      ...leafGroups,
+    ];
+  }
+
   const leafGroups: ManagedGroupSpec[] = [];
   const autoChildren: string[] = [];
-  const resolvedTiers = resolveEdge01LowTiers(policy, selection, nodeIndex);
   if (resolvedTiers !== null) {
     for (const [tierIndex, ids] of resolvedTiers.entries()) {
       if (ids.length === 0) continue;
@@ -2628,6 +2817,66 @@ function buildEdge02Groups(
   attachEdge01Fallback: boolean,
 ): ManagedGroupSpec[] {
   const names = policy.naming.edge02;
+  if (policy.edge02.flattenNodes && policy.edge02.preferredType === "fallback") {
+    const combinedIds = uniqueIds(
+      selection.flowerPreferred,
+      selection.flowerBackup,
+      selection.immFallback,
+    );
+    if (combinedIds.length > 0) {
+      if (attachEdge01Fallback) {
+        const nodesGroup = withHealth(policy, {
+          name: names.nodes,
+          type: "fallback",
+          hidden: true,
+          use: providersForIds(combinedIds, policy, nodeIndex),
+          filter: orderedFilterForMixedIds(combinedIds, nodeIndex),
+        });
+        const autoGroup = withHealth(policy, {
+          name: names.auto,
+          type: "fallback",
+          hidden: true,
+          proxies: [names.nodes, policy.naming.edge01.auto],
+        });
+        return [
+          selectGroup(policy.managed.groups.edge02, [
+            names.auto,
+            policy.managed.groups.edge01,
+          ]),
+          autoGroup,
+          nodesGroup,
+        ];
+      }
+      const autoGroup = withHealth(policy, {
+        name: names.auto,
+        type: "fallback",
+        hidden: true,
+        use: providersForIds(combinedIds, policy, nodeIndex),
+        filter: orderedFilterForMixedIds(combinedIds, nodeIndex),
+      });
+      return [
+        selectGroup(policy.managed.groups.edge02, [names.auto]),
+        autoGroup,
+      ];
+    }
+    if (attachEdge01Fallback) {
+      const autoGroup = withHealth(policy, {
+        name: names.auto,
+        type: "fallback",
+        hidden: true,
+        proxies: [policy.naming.edge01.auto],
+      });
+      return [
+        selectGroup(policy.managed.groups.edge02, [
+          names.auto,
+          policy.managed.groups.edge01,
+        ]),
+        autoGroup,
+      ];
+    }
+    return [selectGroup(policy.managed.groups.edge02, [])];
+  }
+
   const tierGroups: ManagedGroupSpec[] = [];
   const tierNames: string[] = [];
   const pushTier = (
@@ -2695,6 +2944,7 @@ function buildEdge03Groups(
   policy: Policy,
   selection: Edge03Selection,
   nodeIndex: ReadonlyMap<NodeId, NormalizedNode>,
+  attachEdge01Fallback: boolean,
 ): ManagedGroupSpec[] {
   const names = policy.naming.edge03;
   const countryGroups: ManagedGroupSpec[] = [];
@@ -2706,6 +2956,26 @@ function buildEdge03Groups(
       tier.tier,
       tier.country,
     );
+    if (policy.edge03.flattenCountryTiers) {
+      const orderedIds = uniqueIds(
+        tier.flowerLowMultiplier,
+        tier.flowerRegular,
+        tier.immFallback,
+      );
+      if (orderedIds.length === 0) continue;
+      countryNames.push(tierCountryName);
+      countryGroups.push(
+        withHealth(policy, {
+          name: tierCountryName,
+          type: "fallback",
+          hidden: true,
+          use: providersForIds(orderedIds, policy, nodeIndex),
+          filter: orderedFilterForMixedIds(orderedIds, nodeIndex),
+        }),
+      );
+      continue;
+    }
+
     countryNames.push(tierCountryName);
     const childNames: string[] = [];
     const pushChild = (
@@ -2747,24 +3017,89 @@ function buildEdge03Groups(
       }),
     );
   }
+  const autoChildren = [...countryNames];
+  if (attachEdge01Fallback) {
+    autoChildren.push(policy.naming.edge01.auto);
+  }
   const autoGroups: ManagedGroupSpec[] = [];
-  if (countryNames.length > 0) {
+  if (autoChildren.length > 0) {
     autoGroups.push(
       withHealth(policy, {
         name: names.auto,
         type: "fallback",
         hidden: true,
-        proxies: countryNames,
+        proxies: autoChildren,
       }),
     );
   }
   const outerProxies =
-    countryNames.length > 0 ? [names.auto, ...countryNames] : [];
+    autoChildren.length > 0
+      ? [
+          names.auto,
+          ...countryNames,
+          ...(attachEdge01Fallback ? [policy.managed.groups.edge01] : []),
+        ]
+      : [];
   return [
     selectGroup(policy.managed.groups.edge03, outerProxies),
     ...autoGroups,
     ...countryGroups,
     ...tierChildGroups,
+  ];
+}
+
+function buildUdpGroups(
+  policy: Policy,
+  edge01Selection: Edge01Selection,
+  edge03Selection: Edge03Selection,
+  nodeIndex: ReadonlyMap<NodeId, NormalizedNode>,
+): ManagedGroupSpec[] {
+  const countryGroups: ManagedGroupSpec[] = [];
+  const countryNames: string[] = [];
+  for (const tier of edge03Selection.tiers) {
+    if (tier.immFallback.length === 0) continue;
+    const name = udpCountryGroupName(policy, tier.country);
+    countryNames.push(name);
+    countryGroups.push(
+      withHealth(policy, {
+        name,
+        type: "fallback",
+        hidden: true,
+        use: [providerName(policy, "imm")],
+        filter: filterForIds(tier.immFallback, "imm", nodeIndex),
+      }),
+    );
+  }
+  const hasEdge01Imm =
+    policy.udp.fallbackToEdge01Imm && edge01Selection.immFallback.length > 0;
+  const autoChildren = [
+    ...countryNames,
+    ...(hasEdge01Imm ? [policy.naming.edge01.immFallback] : []),
+  ];
+  const autoGroups: ManagedGroupSpec[] = [];
+  if (autoChildren.length > 0) {
+    autoGroups.push(
+      withHealth(policy, {
+        name: policy.udp.auto,
+        type: "fallback",
+        hidden: true,
+        proxies: autoChildren,
+      }),
+    );
+  }
+  const outerProxies = [
+    ...(autoChildren.length > 0 ? [policy.udp.auto] : []),
+    ...countryNames,
+    ...(hasEdge01Imm ? [policy.naming.edge01.immFallback] : []),
+    ...(policy.udp.directGroup ? [policy.udp.directGroup] : []),
+  ];
+  const outerUse = policy.udp.includeImmProvider
+    ? [providerName(policy, "imm")]
+    : [];
+  return [
+    selectGroup(policy.udp.outerGroup, outerProxies, outerUse),
+    ...autoGroups,
+    ...countryGroups,
   ];
 }
 

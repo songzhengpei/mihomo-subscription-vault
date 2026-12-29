@@ -171,6 +171,9 @@ edge01:
   # also preserved in Mihomo via backtick-separated filters. Leave empty [] to
   # keep one flat `E01 · Flower 0.2x` group.
   flowerLowMultiplierTiers: []
+  # When true (default false), collapse Flower low-multiplier + IMM into one
+  # ordered auto fallback group while keeping the standalone IMM leaf group.
+  flattenAuto: false
 
 edge02:
   # Only these recognized no-ad regions pass admission. The list is policy
@@ -189,6 +192,9 @@ edge02:
   # Edge 01 with WARNING E02_DEGRADED_TO_EDGE01 instead of blocking publish.
   # Circuit-breaker trips without last-verified still strictly fail-closed.
   fallbackToEdge01: true
+  # When true (and preferredType is fallback), merge Flower preferred/backup +
+  # IMM into a single ordered fallback leaf group.
+  flattenNodes: false
 
 edge03:
   # Hard early-stop countries from the purity probe; planner double-checks it.
@@ -208,3 +214,20 @@ edge03:
   maxImmPerCountry: null
   rejectHosting: false
   maxAbuserScore: null
+  # When true (default false), collapse each country's low-multiplier, regular,
+  # and IMM layers into a single ordered fallback group.
+  flattenCountryTiers: false
+  # When true (default false), append Edge 01 auto/outer group as final fallback.
+  fallbackToEdge01: false
+
+# Optional managed UDP select group backed by IMM-only (udp: true) nodes in the
+# exact same country order as Edge 03, with final fallback to Edge 01 IMM.
+udp:
+  enabled: false
+  outerGroup: "UDP 代理"
+  auto: "📡 UDP · 自动"
+  includeIcon: true
+  countryLabelStyle: zh
+  directGroup: null
+  includeImmProvider: true
+  fallbackToEdge01Imm: true

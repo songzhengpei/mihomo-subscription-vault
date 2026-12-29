@@ -380,6 +380,7 @@ function assertReadback(
     plan.managed.groups.edge01,
     plan.managed.groups.edge02,
     plan.managed.groups.edge03,
+    ...(plan.managed.udpGroup ? [plan.managed.udpGroup] : []),
   ]) {
     if (!actualGroups.some((group) => isRecord(group) && group.name === name)) {
       readbackFailure(`回读配置缺少外层托管组 ${name}。`, { group: name });

@@ -93,6 +93,16 @@ function normalizedImm(raw: Record<string, unknown>, proxies: ProxyNode[]) {
   if (!targets.size) throw new ImmSyncError("上游完整配置缺少可验证的节点域名");
 
   const filter = new Set(policy.keys());
+  const dohHosts = new Set<string>();
+  for (const endpoint of [...defaultDoh, ...[...policy.values()].flat()]) {
+    try {
+      const host = hostname(new URL(endpoint).hostname);
+      if (host) dohHosts.add(host);
+    } catch {
+      /* ignore malformed endpoint */
+    }
+  }
+  for (const host of dohHosts) filter.add(host);
   if (
     dns["fake-ip-filter-mode"] !== "whitelist" &&
     Array.isArray(dns["fake-ip-filter"])
@@ -107,7 +117,14 @@ function normalizedImm(raw: Record<string, unknown>, proxies: ProxyNode[]) {
         filter.add(entry);
     }
   }
-  return { normalized: rewritten.proxies, targets, policy, filter, defaultDoh };
+  return {
+    normalized: rewritten.proxies,
+    targets,
+    policy,
+    filter,
+    defaultDoh,
+    dohHosts: [...dohHosts],
+  };
 }
 
 // One bounded, optional receipt per bucket. No URLs, tokens or node names.
@@ -347,6 +364,38 @@ export async function syncImmMainConfig(
       const node = doc.createNode(entry);
       if (isScalar(node)) node.comment = generated;
       filter.add(node);
+    }
+    const rules = doc.get("rules", true);
+    if (isSeq(rules)) {
+      rules.items = rules.items.filter(
+        (item) => !isScalar(item) || item.comment !== generated,
+      );
+      const existingDirect = new Set<string>();
+      for (const item of rules.items) {
+        if (!isScalar(item) || typeof item.value !== "string") continue;
+        const parts = item.value.split(",").map((part) => part.trim());
+        if (
+          parts.length >= 3 &&
+          parts[0]?.toUpperCase() === "DOMAIN" &&
+          parts[2]?.toUpperCase() === "DIRECT" &&
+          parts[1]
+        ) {
+          const existingHost = hostname(parts[1]);
+          if (existingHost) existingDirect.add(existingHost);
+        }
+      }
+      const generatedRules: Scalar[] = [];
+      for (const host of imm.dohHosts) {
+        if (existingDirect.has(host)) continue;
+        const node = doc.createNode(`DOMAIN,${host},DIRECT`);
+        if (isScalar(node)) {
+          node.comment = generated;
+          generatedRules.push(node);
+        }
+      }
+      if (generatedRules.length) {
+        rules.items.unshift(...generatedRules);
+      }
     }
     if (imm.defaultDoh.length)
       anchor.items = doc.createNode(imm.defaultDoh).items;

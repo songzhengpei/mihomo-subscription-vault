@@ -338,6 +338,9 @@ function buildEdgeChecklists(
   if (e3.degradedIpMeta > 0) {
     e3Meta.push(`${e3.degradedIpMeta} 个节点 IP 元数据降级`);
   }
+  if (e3.degradedToEdge01) {
+    e3Meta.push("已按策略降级兜底至 Edge 01");
+  }
 
   return [
     {

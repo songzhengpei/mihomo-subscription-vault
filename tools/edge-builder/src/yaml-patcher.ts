@@ -372,6 +372,7 @@ function reconcileGroupMap(
   // definition: in particular stale url/interval/timeout/tolerance/lazy/filter
   // (and old `use` on Edge 02/03) must not survive a structural rewrite.
   const outerNames = new Set(Object.values(plan.managed.groups));
+  if (plan.managed.udpGroup) outerNames.add(plan.managed.udpGroup);
   if (outerNames.has(spec.name)) {
     const preservedKeys: string[] = [...PRESERVED_OUTER_FIELDS];
     if (spec.name === plan.managed.groups.edge01) {

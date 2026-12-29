@@ -1640,4 +1640,133 @@ describe("planner / Edge 03 country ranking, hysteresis and strict same-country 
       "🌐 E03 · 美国 · IMM 精选",
     ]);
   });
+
+  it("flattens E01/E02/E03 subgroups, attaches E03->E01 fallback, and generates aligned IMM-only UDP groups", () => {
+    const fixture = healthyFixture();
+    fixture.policy.naming.edge01.auto = "⚡ E01 · 主力";
+    fixture.policy.naming.edge01.immFallback = "⚡ E01 · IMM 精选";
+    fixture.policy.naming.edge02.auto = "🍿 E02 · 去广";
+    fixture.policy.naming.edge02.nodes = "🍿 E02 · 去广节点";
+    fixture.policy.naming.edge03.auto = "🌐 E03 · 纯净";
+    fixture.policy.naming.edge03.includeTierNumber = false;
+    fixture.policy.naming.edge03.includeIcon = true;
+    fixture.policy.naming.edge03.countryLabelStyle = "zh";
+    fixture.policy.edge01.flowerLowMultiplierTiers = [
+      ["F-low-01", "F-low-03"],
+      ["F-low-02", "F-low-04"],
+    ];
+    fixture.policy.edge01.flattenAuto = true;
+    fixture.policy.edge02.preferredType = "fallback";
+    fixture.policy.edge02.fallbackToEdge01 = true;
+    fixture.policy.edge02.flattenNodes = true;
+    fixture.policy.edge03.flattenCountryTiers = true;
+    fixture.policy.edge03.fallbackToEdge01 = true;
+    fixture.policy.udp = {
+      enabled: true,
+      outerGroup: "UDP 代理",
+      auto: "📡 UDP · 自动",
+      includeIcon: true,
+      countryLabelStyle: "zh",
+      directGroup: "DIRECT",
+      includeImmProvider: true,
+      fallbackToEdge01Imm: true,
+    };
+
+    const plan = buildPlan(fixture);
+    expect(plan.status).toBe("ok");
+    expect(plan.managed.udpGroup).toBe("UDP 代理");
+    expect(plan.managed.hiddenPrefixes).toContain("UDP");
+
+    // Edge 01 flattened: outer has [auto, immFallback], auto is single ordered group, no intermediate tier groups.
+    expect(group(plan, "Edge 01").proxies).toEqual([
+      "⚡ E01 · 主力",
+      "⚡ E01 · IMM 精选",
+    ]);
+    expect(group(plan, "⚡ E01 · 主力").use).toEqual(["Flower", "ImmTelecom"]);
+    expect(group(plan, "⚡ E01 · 主力").filter).toMatch(
+      /^\^F-low-01\$`\^F-low-03\$`\^F-low-02\$`\^F-low-04\$`/,
+    );
+    expect(group(plan, "⚡ E01 · IMM 精选").use).toEqual(["ImmTelecom"]);
+    expect(
+      plan.groups.some((g) => g.name.includes("Flower 0.2x")),
+    ).toBe(false);
+
+    // Edge 02 flattened: auto -> [nodes, E01 auto], outer -> [auto, Edge 01].
+    expect(group(plan, "Edge 02").proxies).toEqual([
+      "🍿 E02 · 去广",
+      "Edge 01",
+    ]);
+    expect(group(plan, "🍿 E02 · 去广").proxies).toEqual([
+      "🍿 E02 · 去广节点",
+      "⚡ E01 · 主力",
+    ]);
+    expect(group(plan, "🍿 E02 · 去广节点").use).toEqual([
+      "Flower",
+      "ImmTelecom",
+    ]);
+    expect(group(plan, "🍿 E02 · 去广节点").filter).toContain("`");
+
+    // Edge 03 flattened: 1 ordered fallback group per country, zero grandchild groups, Edge 01 fallback appended.
+    expect(group(plan, "Edge 03").proxies).toEqual([
+      "🌐 E03 · 纯净",
+      "🌐 E03 · 美国",
+      "🌐 E03 · 新加坡",
+      "Edge 01",
+    ]);
+    expect(group(plan, "🌐 E03 · 纯净").proxies).toEqual([
+      "🌐 E03 · 美国",
+      "🌐 E03 · 新加坡",
+      "⚡ E01 · 主力",
+    ]);
+    expect(group(plan, "🌐 E03 · 美国").use).toEqual(["Flower", "ImmTelecom"]);
+    expect(group(plan, "🌐 E03 · 美国").filter).toMatch(
+      /^\^F-low-01\$`.*\^I-ai-US-01\$/,
+    );
+    expect(
+      plan.groups.some((g) => g.name.includes("美国 · ")),
+    ).toBe(false);
+
+    // UDP managed group aligned with E03 country order + IMM-only + E01 IMM fallback.
+    expect(group(plan, "UDP 代理").proxies).toEqual([
+      "📡 UDP · 自动",
+      "📡 UDP · 美国",
+      "📡 UDP · 新加坡",
+      "⚡ E01 · IMM 精选",
+      "DIRECT",
+    ]);
+    expect(group(plan, "UDP 代理").use).toEqual(["ImmTelecom"]);
+    expect(group(plan, "📡 UDP · 自动").proxies).toEqual([
+      "📡 UDP · 美国",
+      "📡 UDP · 新加坡",
+      "⚡ E01 · IMM 精选",
+    ]);
+    expect(group(plan, "📡 UDP · 美国").use).toEqual(["ImmTelecom"]);
+    expect(group(plan, "📡 UDP · 新加坡").use).toEqual(["ImmTelecom"]);
+    expect(plan.edges.udp?.tiers.map((t) => t.country)).toEqual(["US", "SG"]);
+  });
+
+  it("gracefully degrades Edge 03 to Edge 01 when fallbackToEdge01 is true and no pure nodes exist", () => {
+    const fixture = healthyFixture();
+    fixture.policy.edge03.fallbackToEdge01 = true;
+    const google = fixture.observations.google as Record<
+      string,
+      ProbeObservation
+    >;
+    for (const key of Object.keys(google)) {
+      google[key] = { state: "FAIL" };
+    }
+    const plan = buildPlan(fixture);
+    expect(plan.status).toBe("degraded");
+    expect(plan.edges.edge03.degradedToEdge01).toBe(true);
+    expect(plan.alerts.some((a) => a.code === "E03_DEGRADED_TO_EDGE01")).toBe(
+      true,
+    );
+    expect(group(plan, "Edge 03").proxies).toEqual([
+      fixture.policy.naming.edge03.auto,
+      "Edge 01",
+    ]);
+    expect(group(plan, fixture.policy.naming.edge03.auto).proxies).toEqual([
+      fixture.policy.naming.edge01.auto,
+    ]);
+  });
 });

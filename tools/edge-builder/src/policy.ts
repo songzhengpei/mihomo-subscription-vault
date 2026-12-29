@@ -15,6 +15,8 @@ export const EDGE_PREFIX: Record<EdgeId, string> = {
   edge03: "E03",
 };
 
+export const UDP_PREFIX = "UDP";
+
 /** Configurable defaults taken from docs/edge-builder-plan.md v4. */
 export const DEFAULT_AD_FREE_REGIONS = [
   "RU",
@@ -101,6 +103,7 @@ export interface Policy {
     };
     edge02: {
       auto: string;
+      nodes: string;
       flowerPreferred: string;
       flowerBackup: string;
       immFallback: string;
@@ -162,6 +165,8 @@ export interface Policy {
     immMaxLatencyMs: number | null;
     /** Optional ordered tiers of low-multiplier Flower displayNames (default [] keeps single group). */
     flowerLowMultiplierTiers: string[][];
+    /** When true, flatten Flower low-multiplier + IMM into one ordered auto group while keeping immFallback leaf. */
+    flattenAuto: boolean;
   };
   edge02: {
     adFreeRegions: string[];
@@ -173,6 +178,8 @@ export interface Policy {
     preferredPatterns: string[];
     /** Append Edge 01 auto/outer group as final fallback (and allow non-frozen zero-node degradation). */
     fallbackToEdge01: boolean;
+    /** When true (and preferredType is fallback), merge Flower preferred/backup + IMM into one ordered leaf group. */
+    flattenNodes: boolean;
   };
   edge03: {
     excludedRegions: string[];
@@ -184,6 +191,24 @@ export interface Policy {
     maxImmPerCountry: number | null;
     rejectHosting: boolean;
     maxAbuserScore: number | null;
+    /** When true, collapse each country's low/regular/IMM children into a single ordered fallback group. */
+    flattenCountryTiers: boolean;
+    /** Append Edge 01 auto/outer group as final fallback (and allow non-frozen zero-node degradation). */
+    fallbackToEdge01: boolean;
+  };
+  udp: {
+    /** When true, manage an outer UDP select group with IMM-only country groups aligned to Edge 03 ranking. */
+    enabled: boolean;
+    outerGroup: string;
+    auto: string;
+    includeIcon: boolean;
+    countryLabelStyle: "code" | "zh";
+    /** Optional direct group name appended to outer UDP select (e.g. "直连" or "DIRECT"); null omits. */
+    directGroup: string | null;
+    /** Keep ImmTelecom provider attached to outer UDP select for manual single-node selection. */
+    includeImmProvider: boolean;
+    /** Append Edge 01 IMM fallback group at the end of UDP auto/outer groups. */
+    fallbackToEdge01Imm: boolean;
   };
 }
 
@@ -220,6 +245,7 @@ export function createDefaultPolicy(): Policy {
       },
       edge02: {
         auto: "⚡ E02 · 自动去广告",
+        nodes: "E02 · 去广节点",
         flowerPreferred: "E02 · Flower 去广告优选",
         flowerBackup: "E02 · Flower 去广告备选",
         immFallback: "E02 · IMM 去广告兜底",
@@ -272,6 +298,7 @@ export function createDefaultPolicy(): Policy {
       immFallbackCount: 4,
       immMaxLatencyMs: null,
       flowerLowMultiplierTiers: [],
+      flattenAuto: false,
     },
     edge02: {
       adFreeRegions: [...DEFAULT_AD_FREE_REGIONS],
@@ -281,6 +308,7 @@ export function createDefaultPolicy(): Policy {
       toleranceMs: 80,
       preferredPatterns: [],
       fallbackToEdge01: false,
+      flattenNodes: false,
     },
     edge03: {
       excludedRegions: [...DEFAULT_EXCLUDED_REGIONS],
@@ -292,6 +320,18 @@ export function createDefaultPolicy(): Policy {
       maxImmPerCountry: null,
       rejectHosting: false,
       maxAbuserScore: null,
+      flattenCountryTiers: false,
+      fallbackToEdge01: false,
+    },
+    udp: {
+      enabled: false,
+      outerGroup: "UDP 代理",
+      auto: "📡 UDP · 自动",
+      includeIcon: true,
+      countryLabelStyle: "zh",
+      directGroup: null,
+      includeImmProvider: true,
+      fallbackToEdge01Imm: true,
     },
   };
 }
@@ -456,6 +496,7 @@ export function parsePolicy(input: unknown): Policy {
       "edge01",
       "edge02",
       "edge03",
+      "udp",
     ],
     "policy",
   );
@@ -615,11 +656,12 @@ export function parsePolicy(input: unknown): Policy {
     if (edge02Raw !== undefined)
       checkKeys(
         asObject(edge02Raw, "policy.naming.edge02"),
-        ["auto", "flowerPreferred", "flowerBackup", "immFallback"],
+        ["auto", "nodes", "flowerPreferred", "flowerBackup", "immFallback"],
         "policy.naming.edge02",
       );
     const e2 = {
       auto: readGroup("edge02", "auto", edge02.auto),
+      nodes: readGroup("edge02", "nodes", edge02.nodes),
       flowerPreferred: readGroup(
         "edge02",
         "flowerPreferred",
@@ -1060,7 +1102,12 @@ export function parsePolicy(input: unknown): Policy {
   if (edge01Raw) {
     checkKeys(
       edge01Raw,
-      ["immFallbackCount", "immMaxLatencyMs", "flowerLowMultiplierTiers"],
+      [
+        "immFallbackCount",
+        "immMaxLatencyMs",
+        "flowerLowMultiplierTiers",
+        "flattenAuto",
+      ],
       "policy.edge01",
     );
     let flowerLowMultiplierTiers = defaults.edge01.flowerLowMultiplierTiers;
@@ -1126,6 +1173,10 @@ export function parsePolicy(input: unknown): Policy {
                 },
               ),
       flowerLowMultiplierTiers,
+      flattenAuto:
+        edge01Raw.flattenAuto === undefined
+          ? defaults.edge01.flattenAuto
+          : booleanValue(edge01Raw.flattenAuto, "policy.edge01.flattenAuto"),
     };
   }
 
@@ -1142,6 +1193,7 @@ export function parsePolicy(input: unknown): Policy {
         "toleranceMs",
         "preferredPatterns",
         "fallbackToEdge01",
+        "flattenNodes",
       ],
       "policy.edge02",
     );
@@ -1208,6 +1260,10 @@ export function parsePolicy(input: unknown): Policy {
               edge02Raw.fallbackToEdge01,
               "policy.edge02.fallbackToEdge01",
             ),
+      flattenNodes:
+        edge02Raw.flattenNodes === undefined
+          ? defaults.edge02.flattenNodes
+          : booleanValue(edge02Raw.flattenNodes, "policy.edge02.flattenNodes"),
     };
   }
 
@@ -1226,6 +1282,8 @@ export function parsePolicy(input: unknown): Policy {
         "maxImmPerCountry",
         "rejectHosting",
         "maxAbuserScore",
+        "flattenCountryTiers",
+        "fallbackToEdge01",
       ],
       "policy.edge03",
     );
@@ -1313,6 +1371,92 @@ export function parsePolicy(input: unknown): Policy {
               "policy.edge03.rejectHosting",
             ),
       maxAbuserScore,
+      flattenCountryTiers:
+        edge03Raw.flattenCountryTiers === undefined
+          ? defaults.edge03.flattenCountryTiers
+          : booleanValue(
+              edge03Raw.flattenCountryTiers,
+              "policy.edge03.flattenCountryTiers",
+            ),
+      fallbackToEdge01:
+        edge03Raw.fallbackToEdge01 === undefined
+          ? defaults.edge03.fallbackToEdge01
+          : booleanValue(
+              edge03Raw.fallbackToEdge01,
+              "policy.edge03.fallbackToEdge01",
+            ),
+    };
+  }
+
+  const udpRaw = section(root, "udp", "policy");
+  let udp = defaults.udp;
+  if (udpRaw) {
+    checkKeys(
+      udpRaw,
+      [
+        "enabled",
+        "outerGroup",
+        "auto",
+        "includeIcon",
+        "countryLabelStyle",
+        "directGroup",
+        "includeImmProvider",
+        "fallbackToEdge01Imm",
+      ],
+      "policy.udp",
+    );
+    let countryLabelStyle: "code" | "zh" = defaults.udp.countryLabelStyle;
+    if (udpRaw.countryLabelStyle !== undefined) {
+      if (
+        udpRaw.countryLabelStyle !== "code" &&
+        udpRaw.countryLabelStyle !== "zh"
+      ) {
+        throw new PolicyError(
+          "policy.udp.countryLabelStyle",
+          '必须是 "code" 或 "zh"',
+        );
+      }
+      countryLabelStyle = udpRaw.countryLabelStyle;
+    }
+    const directGroup =
+      udpRaw.directGroup === undefined
+        ? defaults.udp.directGroup
+        : udpRaw.directGroup === null
+          ? null
+          : nonEmptyString(udpRaw.directGroup, "policy.udp.directGroup");
+    udp = {
+      enabled:
+        udpRaw.enabled === undefined
+          ? defaults.udp.enabled
+          : booleanValue(udpRaw.enabled, "policy.udp.enabled"),
+      outerGroup:
+        udpRaw.outerGroup === undefined
+          ? defaults.udp.outerGroup
+          : nonEmptyString(udpRaw.outerGroup, "policy.udp.outerGroup"),
+      auto:
+        udpRaw.auto === undefined
+          ? defaults.udp.auto
+          : nonEmptyString(udpRaw.auto, "policy.udp.auto"),
+      includeIcon:
+        udpRaw.includeIcon === undefined
+          ? defaults.udp.includeIcon
+          : booleanValue(udpRaw.includeIcon, "policy.udp.includeIcon"),
+      countryLabelStyle,
+      directGroup,
+      includeImmProvider:
+        udpRaw.includeImmProvider === undefined
+          ? defaults.udp.includeImmProvider
+          : booleanValue(
+              udpRaw.includeImmProvider,
+              "policy.udp.includeImmProvider",
+            ),
+      fallbackToEdge01Imm:
+        udpRaw.fallbackToEdge01Imm === undefined
+          ? defaults.udp.fallbackToEdge01Imm
+          : booleanValue(
+              udpRaw.fallbackToEdge01Imm,
+              "policy.udp.fallbackToEdge01Imm",
+            ),
     };
   }
 
@@ -1330,6 +1474,7 @@ export function parsePolicy(input: unknown): Policy {
     edge01,
     edge02,
     edge03,
+    udp,
   };
 
   validateNaming(policy);
@@ -1497,6 +1642,7 @@ function validateNaming(policy: Policy): void {
     );
   }
   for (const key of [
+    "nodes",
     "flowerPreferred",
     "flowerBackup",
     "immFallback",
@@ -1536,6 +1682,13 @@ function validateNaming(policy: Policy): void {
     throw new PolicyError("policy.naming.edge03", "三个层级后缀必须互不相同");
   }
 
+  if (policy.udp.enabled && !isManagedAutoGroupName(policy.udp.auto, UDP_PREFIX)) {
+    throw new PolicyError(
+      "policy.udp.auto",
+      '必须使用统一前缀 "<图标> UDP · "（如 "📡 UDP · 自动"）',
+    );
+  }
+
   // All fixed group names must be globally unique, otherwise proxy groups and
   // generated filter groups collide in Mihomo.
   const e1TierNames = policy.edge01.flowerLowMultiplierTiers.map(
@@ -1557,10 +1710,11 @@ function validateNaming(policy: Policy): void {
       : [e1.flowerLowMultiplier]),
     e1.immFallback,
     e2.auto,
-    e2.flowerPreferred,
-    e2.flowerBackup,
-    e2.immFallback,
+    ...(policy.edge02.flattenNodes
+      ? [e2.nodes]
+      : [e2.flowerPreferred, e2.flowerBackup, e2.immFallback]),
     e3.auto,
+    ...(policy.udp.enabled ? [policy.udp.outerGroup, policy.udp.auto] : []),
   ];
   const seen = new Set<string>();
   for (const name of fixedNames) {

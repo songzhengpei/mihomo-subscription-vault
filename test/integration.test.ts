@@ -532,10 +532,12 @@ ${alias ? `hosts:\n  ${host}: ${alias}\n` : ""}`;
     expect(parsed.dns["fake-ip-filter"]).toEqual(
       expect.arrayContaining([
         newAlias,
+        "new-doh.example.net",
         "+.flower.example.net",
         "+.site.example.net",
       ]),
     );
+    expect(parsed.rules[0]).toBe("DOMAIN,new-doh.example.net,DIRECT");
     expect(parsed.dns.listen).toBe("0.0.0.0:1053");
     expect((await managedNode(url)).proxies[0]).toMatchObject({
       server: newAlias,

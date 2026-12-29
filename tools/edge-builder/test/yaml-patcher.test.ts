@@ -608,4 +608,62 @@ describe("yaml-patcher / lossless, controlled, idempotent AST patch", () => {
     ]);
     expect(patched.yaml).toBe(patchMainYaml(patched.yaml, plan).yaml);
   });
+
+  it("enhances standalone UDP 代理 in place, preserves its icon, and cleans up stale UDP hidden groups", () => {
+    const templateWithUdp = MAIN_SOURCE.replace(
+      "  # Edge 02 旧组说明（保留在 map 上）",
+      `  - name: UDP 代理
+    type: select
+    use: [ImmTelecom]
+    icon: https://icons.example.invalid/udp.png
+  - name: 📡 UDP · 日本
+    type: fallback
+    hidden: true
+    use: [ImmTelecom]
+    filter: "^I-JP-OLD$"
+
+  # Edge 02 旧组说明（保留在 map 上）`,
+    );
+    const fixture = healthyFixture();
+    fixture.policy.edge01.flattenAuto = true;
+    fixture.policy.edge02.preferredType = "fallback";
+    fixture.policy.edge02.fallbackToEdge01 = true;
+    fixture.policy.edge02.flattenNodes = true;
+    fixture.policy.edge03.flattenCountryTiers = true;
+    fixture.policy.edge03.fallbackToEdge01 = true;
+    fixture.policy.naming.edge03.includeTierNumber = false;
+    fixture.policy.naming.edge03.includeIcon = true;
+    fixture.policy.naming.edge03.countryLabelStyle = "zh";
+    fixture.policy.udp = {
+      enabled: true,
+      outerGroup: "UDP 代理",
+      auto: "📡 UDP · 自动",
+      includeIcon: true,
+      countryLabelStyle: "zh",
+      directGroup: "DIRECT",
+      includeImmProvider: true,
+      fallbackToEdge01Imm: true,
+    };
+    fixture.existing = extractExistingTopology(
+      parseMainSource(templateWithUdp),
+      fixture.policy,
+    );
+    const plan = buildPlan(fixture);
+    const patched = patchMainYaml(templateWithUdp, plan);
+    const groups = parsedGroups(patched.yaml);
+
+    expect(groups.get("UDP 代理")?.icon).toBe(
+      "https://icons.example.invalid/udp.png",
+    );
+    expect(groups.get("UDP 代理")?.proxies).toEqual([
+      "📡 UDP · 自动",
+      "📡 UDP · 美国",
+      "📡 UDP · 新加坡",
+      fixture.policy.naming.edge01.immFallback,
+      "DIRECT",
+    ]);
+    expect(groups.has("📡 UDP · 日本")).toBe(false);
+    expect(groups.has("📡 UDP · 美国")).toBe(true);
+    expect(patched.yaml).toBe(patchMainYaml(patched.yaml, plan).yaml);
+  });
 });
