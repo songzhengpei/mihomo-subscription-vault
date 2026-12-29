@@ -10,6 +10,12 @@ import {
 // names or arbitrary error strings. Names come from the current provider list.
 const KEY = "vault/activity/v1.json";
 const LIMIT = 100;
+export const ACTIVITY_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+
+function isFreshActivity(row: UpdateActivity, now: number): boolean {
+  const ts = row.done ?? row.started;
+  return Number.isFinite(ts) && now - ts <= ACTIVITY_RETENTION_MS;
+}
 export interface UpdateActivity {
   id: string;
   slug: string;
@@ -161,8 +167,9 @@ type Action = "read" | "clear" | UpdateActivity;
 export async function updateActivityLog(
   bucket: R2Bucket,
   action: Action,
+  now = Date.now(),
 ): Promise<UpdateActivity[]> {
-  const clearTime = Date.now();
+  const clearTime = now;
   for (let attempt = 0; attempt < 5; attempt++) {
     const previous = await bucket.get(KEY);
     const journal: Journal = previous
@@ -172,10 +179,17 @@ export async function updateActivityLog(
           entries: action === "clear" ? [] : await legacyActivity(bucket),
           clearedAt: 0,
         };
+    const beforeCount = journal.entries.length;
+    journal.entries = journal.entries.filter((row) =>
+      isFreshActivity(row, now),
+    );
+    const expiredRemoved = journal.entries.length !== beforeCount;
     if (action === "read" && previous) {
-      if (journal.diagnosticsVersion) return journal.entries;
-      await upgradeLog(bucket, journal.entries);
-      journal.diagnosticsVersion = 1;
+      if (journal.diagnosticsVersion && !expiredRemoved) return journal.entries;
+      if (!journal.diagnosticsVersion) {
+        await upgradeLog(bucket, journal.entries);
+        journal.diagnosticsVersion = 1;
+      }
     }
     if (action === "clear") {
       journal.diagnosticsVersion = 1;
@@ -187,7 +201,9 @@ export async function updateActivityLog(
       if ((action.done ?? action.started) <= journal.clearedAt)
         return journal.entries;
       journal.entries = journal.entries.filter((row) => row.id !== action.id);
-      journal.entries.push(action);
+      if (isFreshActivity(action, now)) {
+        journal.entries.push(action);
+      }
       journal.entries.sort(
         (a, b) => (b.done ?? b.started) - (a.done ?? a.started),
       );

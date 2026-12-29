@@ -202,17 +202,22 @@ describe("handleEdgeApi", () => {
   });
 });
 
-describe("admin HTML edge tab integration", () => {
-  it("renders the native Edge tab cleanly only when edgeAvailable is true", () => {
+describe("admin HTML edge modal integration", () => {
+  it("keeps the top nav to 4 tabs and renders the Edge modal only when edgeAvailable is true", () => {
     const html = getAdminHtml(true, true);
     const markup = html.split("<script>")[0]!;
     const ids = Array.from(markup.matchAll(/\sid="([^"]+)"/g), (m) => m[1]);
     expect(new Set(ids).size).toBe(ids.length);
 
     const tabs = Array.from(markup.matchAll(/data-tab="(\w+)"/g), (m) => m[1]);
-    expect(tabs).toEqual(["list", "edge", "llm", "backup", "activity"]);
-    expect(ids).toContain("tab-edge");
-    expect(ids).toContain("edge-report-modal");
+    expect(tabs).toEqual(["list", "llm", "backup", "activity"]);
+    expect(ids).toContain("edge-modal");
+    expect(ids).not.toContain("tab-edge");
+    expect(ids).not.toContain("edge-report-modal");
+    expect(ids).not.toContain("edge-inspect-btn");
+    expect(ids).not.toContain("edge-run-summary");
+    expect(ids).toContain("edge-reuse-btn");
+    expect(ids).toContain("edge-probe-btn");
     for (const match of markup.matchAll(
       /\s(?:for|aria-controls|aria-labelledby|aria-describedby)="([^"]+)"/g,
     )) {
@@ -220,6 +225,9 @@ describe("admin HTML edge tab integration", () => {
         expect(ids.includes(ref), ref).toBe(true);
       }
     }
+
+    const withoutEdge = getAdminHtml(true, false);
+    expect(withoutEdge).not.toContain('id="edge-modal"');
 
     const start = html.indexOf("<script>") + "<script>".length;
     const end = html.indexOf("</script>", start);

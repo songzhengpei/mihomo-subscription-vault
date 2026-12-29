@@ -6,6 +6,8 @@ import { diagnoseOutcome } from "../src/diagnosis";
 import { buildPlan, type LastVerifiedState, type Plan } from "../src/planner";
 import { policyFromYaml } from "../src/policy";
 import {
+  listRunIds,
+  pruneOldRuns,
   writeLastVerified,
   writePublishReceipt,
   writeRunArtifacts,
@@ -530,6 +532,94 @@ describe("console-server API & authentication", () => {
         body: JSON.stringify({ action: "reuse" }),
       });
       expect(reuseRes.status).toBe(202);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("prunes old run directories and retains only recent 2 published runs plus latest pending candidate", async () => {
+    const stateDir = await makeTempDir("eb-console-prune-");
+    const policy = policyFromYaml(SAMPLE_POLICY_YAML);
+    const plan = buildPlan({
+      policy,
+      nodes: sampleNodes(),
+      observations: {},
+      lastVerified: sampleLastVerified(),
+      reuseLastVerified: true,
+    });
+    const mkRun = (runId: string, createdAt: string) =>
+      writeRunArtifacts(stateDir, {
+        runId,
+        createdAt,
+        baselineMainVersion: "v1",
+        policyVersion: 1,
+        planStatus: plan.status,
+        inputDigests: {
+          policy: "1".repeat(64),
+          mainSource: "2".repeat(64),
+          providers: { flower: "3".repeat(64), imm: "4".repeat(64) },
+        },
+        validation: { ok: true, issueCount: 0 },
+        artifacts: [{ path: "plan.json", content: JSON.stringify(plan) }],
+      });
+
+    await mkRun("20261220T010000Z-pub1", "2026-12-20T01:00:00.000Z");
+    await mkRun("20261221T010000Z-pub2", "2026-12-21T01:00:00.000Z");
+    await mkRun("20261222T010000Z-oldcand", "2026-12-22T01:00:00.000Z");
+    await mkRun("20261223T010000Z-pub3", "2026-12-23T01:00:00.000Z");
+    await mkRun("20261224T010000Z-cand1", "2026-12-24T01:00:00.000Z");
+    await mkRun("20261225T010000Z-cand2", "2026-12-25T01:00:00.000Z");
+
+    await writePublishReceipt(stateDir, {
+      schemaVersion: 1,
+      kind: "edge-builder-publish-receipt",
+      runId: "20261223T010000Z-pub3",
+      recentPublishedRunIds: [
+        "20261223T010000Z-pub3",
+        "20261221T010000Z-pub2",
+      ],
+      baselineMainVersion: "v1",
+      publishedVersionId: "v3",
+      acceptedAt: "2026-12-23T01:05:00.000Z",
+      mainGeneratedSha256: "a".repeat(64),
+      readbackSha256: "b".repeat(64),
+      dependencyDigests: { flower: "c".repeat(64), imm: "d".repeat(64) },
+      mainConfigSyncStatus: "updated",
+      readbackVerified: true,
+    });
+
+    const removed = await pruneOldRuns(stateDir, {
+      keepLatestUnpublished: true,
+    });
+    expect(removed).toEqual([
+      "20261220T010000Z-pub1",
+      "20261222T010000Z-oldcand",
+      "20261224T010000Z-cand1",
+    ]);
+    expect(await listRunIds(stateDir)).toEqual([
+      "20261221T010000Z-pub2",
+      "20261223T010000Z-pub3",
+      "20261225T010000Z-cand2",
+    ]);
+
+    const handle = await startConsoleServer({
+      stateDir,
+      host: "127.0.0.1",
+      port: 0,
+      passcode: "secret-pass-42",
+    });
+    try {
+      const res = await fetch(`${handle.url}/api/status`, {
+        headers: { Authorization: "Bearer secret-pass-42" },
+      });
+      const body = (await res.json()) as {
+        runs: Array<{ runId: string; isPublished: boolean; wasPublished?: boolean }>;
+      };
+      expect(body.runs.map((r) => [r.runId, r.isPublished, Boolean(r.wasPublished)])).toEqual([
+        ["20261225T010000Z-cand2", false, false],
+        ["20261223T010000Z-pub3", true, false],
+        ["20261221T010000Z-pub2", false, true],
+      ]);
     } finally {
       await handle.close();
     }

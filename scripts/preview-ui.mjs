@@ -931,15 +931,32 @@ function installPreview(zip, startOnLogin, appName, defaultWebDAVPath) {
         demoMode: true,
         lockStatus: edgeJob?.status === "running" ? "held" : "none",
         job: edgeJob,
+        probeGuard: {
+          flowerProbeEnabled: true,
+          flowerCooldownHours: 24,
+          lastFlowerProbeAt: null,
+          flowerCooldownUntil: null,
+          flowerCooldownRemainingMs: 0,
+          immProbeEnabled: true,
+          immMaxNodesPerRun: 20,
+          immCooldownHours: 24,
+          lastImmProbeAt: null,
+          immCooldownUntil: null,
+          immCooldownRemainingMs: 0,
+          lastProbeAt: null,
+          globalCooldownMinutes: 15,
+          globalCooldownRemainingMs: 0,
+        },
         lastVerified: edgeLastVerified,
         latestReceipt: edgeReceipt,
-        runs: edgeRuns.map((r) => ({
+        runs: edgeRuns.slice(0, 3).map((r, i) => ({
           runId: r.runId,
           createdAt: r.createdAt,
           planStatus: r.planStatus,
           validationOk: r.validationOk,
           previewOnly: r.previewOnly,
           isPublished: r.isPublished,
+          wasPublished: !r.isPublished && i === 2,
           issueCount: r.validationIssues.length,
         })),
       });
@@ -1130,6 +1147,10 @@ function installPreview(zip, startOnLogin, appName, defaultWebDAVPath) {
   var m = location.search.match(/tab=([a-z-]+)/);
   if (m) {
     setTimeout(function () {
+      if (m[1] === "edge") {
+        if (typeof openEdgeModal === "function") openEdgeModal();
+        return;
+      }
       var el = document.querySelector('[data-tab="' + m[1] + '"]');
       if (el) el.click();
       else if (m[1] === "history")

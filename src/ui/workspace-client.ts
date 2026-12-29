@@ -25,7 +25,6 @@ let loggedIn = false,
 let backToRow = null;
 function goTab(name, push = true) {
   if (!loggedIn || !Object.hasOwn(pages, name)) return;
-  if (name === 'edge' && !byId('tab-edge')) name = 'list';
   closeMenu();
   cancelProviderDrag();
   const previous = currentTab;
@@ -45,14 +44,9 @@ function goTab(name, push = true) {
   byId('add-provider').hidden = name !== 'list';
   byId('llm-add-trigger').hidden = name !== 'llm';
   byId('llm-add-trigger').disabled = !llmStoreAvailable;
-  const edgeActions = byId('edge-actions');
-  if (edgeActions) edgeActions.hidden = name !== 'edge';
   document.querySelector('.return').hidden = name !== 'history';
   if (push && location.hash !== '#' + name) history.pushState({}, '', '#' + name);
   if (name === 'list' && !providersLoaded) loadProviders();
-  if (name === 'edge' && typeof loadEdgeStatus === 'function') {
-    if (!edgeLoaded || edgeStatus?.job?.status === 'running') loadEdgeStatus({ silent: edgeLoaded });
-  }
   if (name === 'history' && !historyLoaded) loadHistory();
   if (name === 'backup' && !webdavLoaded) {
     webdavLoaded = true;
@@ -170,10 +164,7 @@ function dismissModal(panel = document.querySelector('.modal-overlay.show')) {
     byId('find-results').replaceChildren();
   }
   if (panel.id === 'meta-modal') byId('meta-content').textContent = '';
-  if (panel.id === 'edge-report-modal') {
-    const body = byId('edge-report-body');
-    if (body) body.textContent = '';
-  }
+  if (panel.id === 'edge-modal' && typeof closeEdgeModal === 'function') return closeEdgeModal();
   panel.classList.remove('show');
 }
 const focusable =
@@ -347,7 +338,7 @@ function folderTone(slug) {
 }
 
 function isEdgeMainManaged(provider) {
-  return Boolean(byId('tab-edge') && provider?.slug === 'main' && !provider?.sourceUrl);
+  return Boolean(byId('edge-modal') && provider?.slug === 'main' && !provider?.sourceUrl);
 }
 
 function updateLabel(provider, busy) {
@@ -474,6 +465,9 @@ function openMenu(btn, slug, links) {
         ['download', 'download', '下载完整配置'],
       ]
     : [
+        ...(typeof byId === 'function' && byId('edge-modal') && slug === 'main'
+          ? [['edge-optimize', 'sliders', '节点优选']]
+          : []),
         ['history', 'history', '历史版本'],
         ['refresh-dns', 'refresh-cw', '刷新解析 IP'],
         ...(pending.has(slug) ? [] : [['delete', 'trash-2', '移除订阅']]),
@@ -566,6 +560,7 @@ subMenu.addEventListener('click', (e) => {
   closeMenu(true);
   if (['copy', 'shadowrocket', 'provider', 'download'].includes(key)) return exportLink(slug, key);
   if (key === 'shadowrocket-qr') return openShadowrocketQr(slug);
+  if (key === 'edge-optimize' && typeof openEdgeModal === 'function') return openEdgeModal();
   if (key === 'refresh-dns') return refreshDns(slug);
   if (key === 'history') {
     backToRow = { slug, y: scrollY };
@@ -949,8 +944,8 @@ async function quickUpdateMainViaEdge(p) {
     }
     const reason =
       finalJob?.status === 'running'
-        ? '主配置仍在路由器后台处理，请前往「优选」查看进度'
-        : '主配置未更新：' + (finalJob?.message || '校验未通过，请前往「优选」查看详情');
+        ? '主配置仍在路由器后台处理，请在 main 更多操作中打开「节点优选」查看进度'
+        : '主配置未更新：' + (finalJob?.message || '校验未通过，请在 main 更多操作中打开「节点优选」查看详情');
     finishUpdate(activity, { ok: false, error: { message: reason } });
     showToast(reason, 'error');
     return 'failure';

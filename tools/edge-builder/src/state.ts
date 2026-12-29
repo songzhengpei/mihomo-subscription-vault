@@ -1145,10 +1145,14 @@ export async function verifyRunArtifacts(
 // publish-receipt.json: written only after publish response + readback pass
 // ---------------------------------------------------------------------------
 
+export const MAX_PUBLISHED_RUNS = 2;
+
 export interface PublishReceipt {
   schemaVersion: 1;
   kind: "edge-builder-publish-receipt";
   runId: string;
+  /** Up to the most recent MAX_PUBLISHED_RUNS published run IDs (newest first). */
+  recentPublishedRunIds?: string[];
   baselineMainVersion: string;
   publishedVersionId: string;
   acceptedAt: string;
@@ -1159,12 +1163,32 @@ export interface PublishReceipt {
   readbackVerified: true;
 }
 
+export function getRecentPublishedRunIds(
+  receipt: PublishReceipt | null,
+): string[] {
+  if (!receipt) return [];
+  const raw = [receipt.runId, ...(receipt.recentPublishedRunIds ?? [])];
+  const out: string[] = [];
+  for (const id of raw) {
+    if (typeof id === "string" && id && !out.includes(id)) {
+      out.push(id);
+      if (out.length >= MAX_PUBLISHED_RUNS) break;
+    }
+  }
+  return out;
+}
+
 function isPublishReceipt(value: unknown): value is PublishReceipt {
   return (
     isRecord(value) &&
     value.schemaVersion === 1 &&
     value.kind === "edge-builder-publish-receipt" &&
     typeof value.runId === "string" &&
+    (value.recentPublishedRunIds === undefined ||
+      (Array.isArray(value.recentPublishedRunIds) &&
+        value.recentPublishedRunIds.every(
+          (id) => typeof id === "string" && id.length > 0,
+        ))) &&
     typeof value.baselineMainVersion === "string" &&
     typeof value.publishedVersionId === "string" &&
     typeof value.acceptedAt === "string" &&
@@ -1179,6 +1203,55 @@ function isPublishReceipt(value: unknown): value is PublishReceipt {
       typeof value.mainConfigSyncStatus === "string") &&
     value.readbackVerified === true
   );
+}
+
+/**
+ * Prune old run artifact directories, keeping only the most recent 2 published
+ * runs plus optionally the single latest unpublished candidate run so a user
+ * can review and publish it without unbounded disk growth.
+ */
+export async function pruneOldRuns(
+  stateDir: string,
+  options: {
+    receipt?: PublishReceipt | null;
+    keepLatestUnpublished?: boolean;
+  } = {},
+): Promise<string[]> {
+  const ids = await listRunIds(stateDir);
+  if (ids.length === 0) return [];
+  const receipt =
+    options.receipt !== undefined
+      ? options.receipt
+      : await readPublishReceipt(stateDir).catch(() => null);
+  const published = getRecentPublishedRunIds(receipt);
+  const keep = new Set<string>();
+  for (const id of published) {
+    if (ids.includes(id)) keep.add(id);
+  }
+  if (options.keepLatestUnpublished !== false) {
+    const latestPublished = receipt?.runId ?? null;
+    const latestUnpublished = [...ids]
+      .reverse()
+      .find(
+        (id) =>
+          !keep.has(id) &&
+          (latestPublished === null || id > latestPublished),
+      );
+    if (latestUnpublished) keep.add(latestUnpublished);
+  }
+  const runsDir = join(resolve(stateDir), RUNS_DIR);
+  const removed: string[] = [];
+  for (const id of ids) {
+    if (keep.has(id)) continue;
+    await rm(join(runsDir, id), {
+      recursive: true,
+      force: true,
+      maxRetries: 3,
+      retryDelay: 30,
+    }).catch(() => undefined);
+    removed.push(id);
+  }
+  return removed;
 }
 
 export async function writePublishReceipt(

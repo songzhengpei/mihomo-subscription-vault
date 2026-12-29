@@ -34,6 +34,7 @@ import {
   createRunId,
   acquireRunLock,
   listRunIds,
+  pruneOldRuns,
   readLastVerified,
   readRunManifest,
   StateError,
@@ -653,6 +654,9 @@ async function commandRun(
           { path: "report.md", content: report },
         ],
       });
+      await pruneOldRuns(paths.stateDir, {
+        keepLatestUnpublished: true,
+      }).catch(() => undefined);
       throw new CliError(
         "PLAN_BLOCKED",
         "方案 Fail-Closed，已记录未通过校验的 run，拒绝生成主配置与发布。",
@@ -725,6 +729,9 @@ async function commandRun(
         },
       ],
     });
+    await pruneOldRuns(paths.stateDir, {
+      keepLatestUnpublished: true,
+    }).catch(() => undefined);
     if (!validationOk) {
       throw new CliError(
         "VALIDATION_FAILED",

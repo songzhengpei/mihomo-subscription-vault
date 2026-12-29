@@ -39,9 +39,9 @@ export function getAdminHtml(
   ${loginForm}
 
   <div id="main-screen" style="display:none">
-    ${renderMasthead(edgeAvailable)}
+    ${renderMasthead()}
     <main class="workspace"><div class="page">
-      ${renderHeading(edgeAvailable)}
+      ${renderHeading()}
       <div id="tab-list" class="tab-content active">
         ${subscriptions}
         <div id="add-subscription-section" class="modal-overlay">
@@ -96,12 +96,12 @@ export function getAdminHtml(
           </form>
         </div>
       </div>
-      ${edgeAvailable ? edgeHtml : ""}
       ${libraryHtml}
       ${activityHtml}
     </div></main>
   </div>
   ${utilityDialogs}
+  ${edgeAvailable ? edgeHtml : ""}
   <!-- Edit subscription modal -->
   <div id="edit-modal" class="modal-overlay">
     <form id="edit-form" class="modal" onsubmit="event.preventDefault();saveEdit()">

@@ -957,6 +957,7 @@ describe("update flow", () => {
 
   it("recovers only terminal results once and never exposes raw staging fields", async () => {
     const prefix = "providers/demo/staging/";
+    const baseTime = Date.now() - 60_000;
     for (const [index, status] of [
       "completed",
       "failed",
@@ -967,7 +968,7 @@ describe("update flow", () => {
         JSON.stringify({
           status,
           sourceUrl,
-          fetchedAt: new Date(1700000000000 + index).toISOString(),
+          fetchedAt: new Date(baseTime + index).toISOString(),
           error: "HTTP 403 " + sourceUrl,
         }),
       );
@@ -1037,17 +1038,18 @@ describe("update flow", () => {
   it("upgrades the existing journal once without restoring cleared rows or logging source snippets", async () => {
     const key = "vault/activity/v1.json";
     const id = "1234567890abcdef";
+    const started = Date.now() - 30_000;
     const old = {
       id,
       slug: "demo",
-      started: 123,
+      started,
       state: "failure",
       reason: "更新失败",
       legacy: true,
     };
     await mockBucket.put(
       key,
-      JSON.stringify({ entries: [old], clearedAt: 100 }),
+      JSON.stringify({ entries: [old], clearedAt: started - 5_000 }),
     );
     for (const name of [id, "abcdef1234567890"])
       await mockBucket.put(
@@ -1055,7 +1057,7 @@ describe("update flow", () => {
         JSON.stringify({
           status: "failed",
           contentLength: 321,
-          fetchedAt: "2026-01-01T00:00:00Z",
+          fetchedAt: new Date(started).toISOString(),
           error: "YAML 解析失败: duplicated mapping key (100:3)\n" + sourceUrl,
         }),
       );
@@ -1159,21 +1161,44 @@ describe("update flow", () => {
     expect(body).not.toContain("SECRET_NEVER_LOG");
   });
 
-  it("merges concurrent writes and keeps the newest hundred entries", async () => {
+  it("merges concurrent writes, expires old entries after 7 days, and keeps the newest hundred entries", async () => {
     const bucket = testEnv.SUBSCRIPTION_BUCKET;
-    const add = (started: number) =>
-      updateActivityLog(bucket, {
-        id: String(started),
-        slug: "demo",
-        started,
-        state: "success",
-      });
+    const now = Date.now();
+    const base = now - 200_000;
+    const add = (index: number, started = base + index * 1000) =>
+      updateActivityLog(
+        bucket,
+        {
+          id: String(index),
+          slug: "demo",
+          started,
+          state: "success",
+        },
+        now,
+      );
     await Promise.all([add(1), add(2)]);
     expect(
-      (await updateActivityLog(bucket, "read")).map((row) => row.id),
+      (await updateActivityLog(bucket, "read", now)).map((row) => row.id),
     ).toEqual(["2", "1"]);
-    for (let i = 3; i <= 101; i++) await add(i);
-    const rows = await updateActivityLog(bucket, "read");
+    // Entries older than 7 days automatically expire on read.
+    const eightDaysLater = now + 8 * 24 * 60 * 60 * 1000;
+    expect(await updateActivityLog(bucket, "read", eightDaysLater)).toEqual([]);
+    // Fresh entries are bounded to 100.
+    const freshNow = eightDaysLater + 1000;
+    const freshBase = freshNow - 200_000;
+    for (let i = 1; i <= 101; i++) {
+      await updateActivityLog(
+        bucket,
+        {
+          id: String(i),
+          slug: "demo",
+          started: freshBase + i * 1000,
+          state: "success",
+        },
+        freshNow,
+      );
+    }
+    const rows = await updateActivityLog(bucket, "read", freshNow);
     expect(rows).toHaveLength(100);
     expect(rows.at(-1)?.id).toBe("2");
     expect(rows[0]?.id).toBe("101");

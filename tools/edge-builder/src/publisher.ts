@@ -15,7 +15,11 @@ import {
   type Plan,
 } from "./planner";
 import {
+  getRecentPublishedRunIds,
   listRunIds,
+  MAX_PUBLISHED_RUNS,
+  pruneOldRuns,
+  readPublishReceipt,
   readRunArtifactText,
   readRunManifest,
   StateError,
@@ -653,10 +657,20 @@ export async function publishRun(
       ...run.manifest.selectedNodeIngressIds,
     };
   }
+  const previousReceipt = await readPublishReceipt(options.stateDir).catch(
+    () => null,
+  );
+  const recentPublishedRunIds = [
+    run.runId,
+    ...getRecentPublishedRunIds(previousReceipt).filter(
+      (id) => id !== run.runId,
+    ),
+  ].slice(0, MAX_PUBLISHED_RUNS);
   const receipt: PublishReceipt = {
     schemaVersion: 1,
     kind: "edge-builder-publish-receipt",
     runId: run.runId,
+    recentPublishedRunIds,
     baselineMainVersion,
     publishedVersionId: accepted.versionId,
     acceptedAt,
@@ -679,6 +693,10 @@ export async function publishRun(
       },
     );
   }
+  await pruneOldRuns(options.stateDir, {
+    receipt,
+    keepLatestUnpublished: false,
+  }).catch(() => undefined);
   return {
     ok: true,
     runId: run.runId,

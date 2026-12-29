@@ -1,75 +1,67 @@
 import { svg } from "./icons.ts";
-import { sheetHeading } from "./workspace.ts";
 
 export const edgeHtml = `
-    <div class="tab-content" id="tab-edge">
-      <section class="card edge-overview" aria-label="路由器节点优选状态">
-        <div class="edge-card-head">
-          <div class="edge-head-copy">
-            <span class="tile">${svg("sliders", 20)}</span>
-            <div class="edge-head-text">
-              <div class="edge-title-row">
-                <h2>路由器线上状态</h2>
-                <span id="edge-conn-pill" class="edge-pill">检测中</span>
+    <div id="edge-modal" class="modal-overlay">
+      <div class="modal modal-lg edge-dialog">
+        <div class="sheet-heading edge-sheet-head">
+          <span class="tile">${svg("sliders", 19)}</span>
+          <div class="edge-sheet-title">
+            <h3 id="edge-modal-title">节点优选</h3>
+            <span id="edge-conn-pill" class="edge-pill">检测中</span>
+          </div>
+          <div class="edge-sheet-tools">
+            <button id="edge-refresh-btn" type="button" class="icon-btn" title="刷新状态" aria-label="刷新节点优选状态" onclick="loadEdgeStatus()">${svg("refresh-cw", 17)}</button>
+            <button class="icon-btn" aria-label="关闭" onclick="dismissModal()" type="button">${svg("x")}</button>
+          </div>
+        </div>
+        <div class="sheet-body edge-sheet-body">
+          <section class="edge-overview" aria-label="路由器线上状态">
+            <div class="edge-overview-head">
+              <div class="edge-overview-copy">
+                <h4>路由器线上状态</h4>
+                <p id="edge-live-meta" class="edge-submeta">正在连接家里路由器…</p>
               </div>
-              <p id="edge-live-meta" class="edge-submeta">正在连接家里 iStoreOS 节点优选服务…</p>
+              <div class="edge-actions-group">
+                <button id="edge-reuse-btn" type="button" class="btn btn-outline" onclick="triggerEdgeJob('reuse')" title="沿用上次已验证节点，拉取最新规则生成待审核清单（0 探测）">更新配置</button>
+                <button id="edge-probe-btn" type="button" class="btn btn-primary" onclick="triggerEdgeJob('probe')" title="在家里路由器直连测速并生成最新优选清单（全局 24h 冷却 + 15m 防误触保护）">${svg("refresh-cw", 15)}更新检测</button>
+              </div>
             </div>
-          </div>
-          <button id="edge-refresh-btn" type="button" class="icon-btn" title="刷新状态" aria-label="刷新节点优选状态" onclick="loadEdgeStatus()">${svg("refresh-cw", 17)}</button>
-        </div>
-        <div id="edge-kpis" class="edge-kpis">
-          <div class="edge-kpi">
-            <span class="edge-kpi-k">Edge 01</span>
-            <strong id="edge-kpi-01" class="edge-kpi-v">—</strong>
-            <span class="edge-kpi-s">主力低倍率</span>
-          </div>
-          <div class="edge-kpi">
-            <span class="edge-kpi-k">Edge 02</span>
-            <strong id="edge-kpi-02" class="edge-kpi-v">—</strong>
-            <span class="edge-kpi-s">流媒体无广</span>
-          </div>
-          <div class="edge-kpi">
-            <span class="edge-kpi-k">Edge 03</span>
-            <strong id="edge-kpi-03" class="edge-kpi-v">—</strong>
-            <span id="edge-kpi-03-sub" class="edge-kpi-s">AI 纯净线路</span>
-          </div>
-        </div>
-        <div id="edge-banner" class="edge-banner" hidden role="status" aria-live="polite"></div>
-      </section>
+            <div id="edge-kpis" class="edge-kpis">
+              <div class="edge-kpi">
+                <span class="edge-kpi-k">Edge 01</span>
+                <strong id="edge-kpi-01" class="edge-kpi-v">—</strong>
+                <span class="edge-kpi-s">主力低倍率</span>
+              </div>
+              <div class="edge-kpi">
+                <span class="edge-kpi-k">Edge 02</span>
+                <strong id="edge-kpi-02" class="edge-kpi-v">—</strong>
+                <span class="edge-kpi-s">流媒体无广</span>
+              </div>
+              <div class="edge-kpi">
+                <span class="edge-kpi-k">Edge 03</span>
+                <strong id="edge-kpi-03" class="edge-kpi-v">—</strong>
+                <span id="edge-kpi-03-sub" class="edge-kpi-s">AI 纯净线路</span>
+              </div>
+            </div>
+            <div id="edge-banner" class="edge-banner" hidden role="status" aria-live="polite"></div>
+          </section>
 
-      <section class="card edge-checklist" aria-label="候选变更清单与发布审批">
-        <div class="edge-toolbar">
-          <div class="edge-toolbar-main">
-            <select id="edge-run-select" aria-label="选择检测记录" onchange="selectEdgeRun(this.value)">
-              <option value="">暂无检测记录</option>
-            </select>
-          </div>
-          <div class="edge-toolbar-side">
-            <span id="edge-run-pill" class="edge-pill" hidden></span>
-            <button id="edge-report-btn" type="button" class="btn btn-outline" onclick="openEdgeReport()" disabled>${svg("file-text", 15)}完整报告</button>
-          </div>
+          <section class="edge-checklist" aria-label="节点优选清单">
+            <div id="edge-run-bar" class="edge-run-bar" hidden>
+              <span class="edge-section-label">节点清单</span>
+              <select id="edge-run-select" aria-label="选择上线或候选记录" onchange="selectEdgeRun(this.value)">
+                <option value="">暂无记录</option>
+              </select>
+            </div>
+            <div id="edge-run-diagnosis" class="edge-diag-wrap" hidden></div>
+            <div id="edge-routes-list">
+              <div class="empty">加载中...</div>
+            </div>
+          </section>
         </div>
-        <div id="edge-run-summary" class="edge-run-summary" hidden></div>
-        <div id="edge-run-diagnosis" class="edge-diag-wrap" hidden></div>
-        <div id="edge-routes-list">
-          <div class="empty">加载中...</div>
-        </div>
-        <div id="edge-publish-bar" class="edge-publish-bar" hidden>
-          <p id="edge-publish-note" class="edge-publish-note"></p>
+        <div id="edge-publish-bar" class="modal-actions edge-publish-bar" hidden>
+          <p id="edge-publish-note" class="edge-publish-note" hidden></p>
           <button id="edge-publish-btn" type="button" class="btn btn-primary" onclick="publishSelectedEdgeRun()" disabled>确认发布到 main</button>
-        </div>
-      </section>
-    </div>
-
-    <div id="edge-report-modal" class="modal-overlay">
-      <div class="modal">
-        ${sheetHeading("完整检测报告", "file-text", "edge-report-title")}
-        <div class="sheet-body">
-          <pre id="edge-report-body" class="edge-report-pre"></pre>
-        </div>
-        <div class="modal-actions">
-          <button type="button" class="btn btn-outline" onclick="dismissModal()">关闭</button>
-          <button id="edge-report-copy" type="button" class="btn btn-primary" onclick="copyEdgeReport()" disabled>${svg("copy", 16)}复制报告</button>
         </div>
       </div>
     </div>`;
@@ -85,17 +77,14 @@ export const edgeScript = String.raw`
     let edgeStatusRequest = 0;
     let edgeRunRequest = 0;
     let edgeActionBusy = false;
-    let edgeReportCache = '';
     let edgeLastJobId = '';
     let edgeLastJobStatus = '';
-    let edgeInspectDismissed = false;
     let edgeDiagnosisPayload = '';
 
     const edgeActionLabels = {
-      probe: '全量检测',
-      reuse: '更新规则',
+      probe: '更新检测',
+      reuse: '更新配置',
       'sync-main': '更新主配置',
-      inspect: '漂移巡检',
       publish: '发布到 main',
     };
 
@@ -104,6 +93,22 @@ export const edgeScript = String.raw`
       config: { label: '规则或配置问题', tone: 'bad' },
       code: { label: '程序内部异常', tone: 'bad' },
     };
+
+    function isEdgeModalOpen() {
+      return Boolean(byId('edge-modal')?.classList.contains('show'));
+    }
+
+    function openEdgeModal() {
+      const modal = byId('edge-modal');
+      if (!loggedIn || !modal) return;
+      modal.classList.add('show');
+      loadEdgeStatus({ silent: edgeLoaded });
+    }
+
+    function closeEdgeModal() {
+      stopEdgeTimers();
+      byId('edge-modal')?.classList.remove('show');
+    }
 
     function edgeFormatDuration(ms) {
       const sec = Math.max(0, Math.floor(ms / 1000));
@@ -130,15 +135,16 @@ export const edgeScript = String.raw`
     function edgeShortRunLabel(run) {
       const state = run.isPublished
         ? '已上线'
-        : !run.validationOk || run.planStatus === 'blocked'
-          ? '已拦截'
-          : run.previewOnly
-            ? '仅预览'
-            : run.planStatus === 'degraded'
-              ? '降级可发'
-              : '待审核';
-      const tail = run.runId.length > 10 ? '#' + run.runId.slice(-8) : run.runId;
-      return edgeFormatWhen(run.createdAt) + ' · ' + state + ' · ' + tail;
+        : run.wasPublished
+          ? '上次上线'
+          : !run.validationOk || run.planStatus === 'blocked'
+            ? '已拦截'
+            : run.previewOnly
+              ? '仅预览'
+              : run.planStatus === 'degraded'
+                ? '降级可发'
+                : '待审核';
+      return edgeFormatWhen(run.createdAt) + ' · ' + state;
     }
 
     function setEdgePill(el, text, tone = '') {
@@ -175,26 +181,24 @@ export const edgeScript = String.raw`
       const bothWaitMs = bothBlocked
         ? Math.min(flowerCdMs || Infinity, immCdMs || Infinity)
         : 0;
-      for (const id of ['edge-reuse-btn', 'edge-inspect-btn']) {
-        const btn = byId(id);
-        if (btn) btn.disabled = running;
-      }
+      const reuseBtn = byId('edge-reuse-btn');
+      if (reuseBtn) reuseBtn.disabled = running;
       const probeBtn = byId('edge-probe-btn');
       if (probeBtn) {
         probeBtn.disabled = running || globalCdMs > 0 || bothBlocked;
         if (globalCdMs > 0 && !running) {
           const mins = Math.max(1, Math.ceil(globalCdMs / 60000));
-          probeBtn.innerHTML = icon('refresh-cw', 16) + '冷却中 · ' + mins + ' 分';
-          probeBtn.title = '防风控防误触冷却中，还需等待约 ' + mins + ' 分钟；仅改规则请点「更新规则」';
+          probeBtn.innerHTML = icon('refresh-cw', 15) + '冷却中 · ' + mins + ' 分';
+          probeBtn.title = '防风控防误触冷却中，还需等待约 ' + mins + ' 分钟；仅改规则请点「更新配置」';
         } else if (bothBlocked && !running) {
           const waitText =
             Number.isFinite(bothWaitMs) && bothWaitMs > 0
               ? edgeFormatHoursOrMins(bothWaitMs)
               : '冷却期';
-          probeBtn.innerHTML = icon('refresh-cw', 16) + '冷却中 · ' + waitText;
-          probeBtn.title = '全局 24 小时防风控冷却保护中（剩余约 ' + waitText + '）；仅改规则请点「更新规则」';
+          probeBtn.innerHTML = icon('refresh-cw', 15) + '冷却中 · ' + waitText;
+          probeBtn.title = '全局 24 小时防风控冷却保护中（剩余约 ' + waitText + '）；仅改规则请点「更新配置」';
         } else {
-          probeBtn.innerHTML = icon('refresh-cw', 16) + '全量检测';
+          probeBtn.innerHTML = icon('refresh-cw', 15) + '更新检测';
           probeBtn.title = '在家里路由器直连测速并生成最新优选清单（全局 24h 冷却 + 15m 防误触保护）';
         }
       }
@@ -225,7 +229,7 @@ export const edgeScript = String.raw`
       edgeTickTimer = setInterval(() => {
         const el = byId('edge-job-elapsed');
         const started = edgeStatus?.job?.startedAt;
-        if (!el || !started || edgeStatus?.job?.status !== 'running') {
+        if (!el || !started || edgeStatus?.job?.status !== 'running' || !isEdgeModalOpen()) {
           if (edgeTickTimer) {
             clearInterval(edgeTickTimer);
             edgeTickTimer = null;
@@ -240,7 +244,7 @@ export const edgeScript = String.raw`
       if (edgePollTimer) clearTimeout(edgePollTimer);
       edgePollTimer = setTimeout(() => {
         edgePollTimer = null;
-        if (loggedIn && byId('tab-edge')) {
+        if (loggedIn && isEdgeModalOpen()) {
           loadEdgeStatus({ silent: true });
         }
       }, 2500);
@@ -291,11 +295,6 @@ export const edgeScript = String.raw`
       }
     }
 
-    function dismissEdgeInspect() {
-      edgeInspectDismissed = true;
-      renderEdgeOverview();
-    }
-
     function renderEdgeOverview() {
       const connPill = byId('edge-conn-pill');
       const liveMeta = byId('edge-live-meta');
@@ -307,7 +306,7 @@ export const edgeScript = String.raw`
         byId('edge-kpi-01').textContent = '—';
         byId('edge-kpi-02').textContent = '—';
         byId('edge-kpi-03').textContent = '—';
-        byId('edge-kpi-03-sub').textContent = '高纯净与地区防抖';
+        byId('edge-kpi-03-sub').textContent = 'AI 纯净线路';
         updateEdgeButtons();
         return;
       }
@@ -317,7 +316,7 @@ export const edgeScript = String.raw`
       if (running) {
         setEdgePill(connPill, (edgeActionLabels[job.action] || '任务') + '中', 'accent');
       } else {
-        setEdgePill(connPill, '路由器已连接', 'ok');
+        setEdgePill(connPill, '已连接', 'ok');
       }
 
       const lv = edgeStatus.lastVerified;
@@ -326,10 +325,7 @@ export const edgeScript = String.raw`
       if (receipt?.acceptedAt) metaParts.push('最近发布 ' + edgeFormatWhen(receipt.acceptedAt));
       else if (lv?.verifiedAt) metaParts.push('最近验证 ' + edgeFormatWhen(lv.verifiedAt));
       else metaParts.push('尚未有线上发布记录');
-      if (lv?.mainVersion) {
-        const shortVer = lv.mainVersion.length > 16 ? lv.mainVersion.slice(-8) : lv.mainVersion;
-        metaParts.push('main #' + shortVer);
-      }
+
       const guard = edgeStatus.probeGuard;
       if (guard) {
         const flowerCdMs = edgeCooldownRemainingMs('flowerCooldownRemainingMs');
@@ -337,7 +333,7 @@ export const edgeScript = String.raw`
         if (flowerCdMs > 0 && immCdMs > 0) {
           metaParts.push('全局冷却剩余 ' + edgeFormatHoursOrMins(Math.min(flowerCdMs, immCdMs)));
         } else if (guard.immProbeEnabled === false) {
-          metaParts.push('IMM 静默保护（0 探测）');
+          metaParts.push('IMM 静默保护');
         } else if (immCdMs > 0) {
           metaParts.push('IMM 冷却剩余 ' + edgeFormatHoursOrMins(immCdMs));
         } else if (flowerCdMs > 0) {
@@ -346,7 +342,6 @@ export const edgeScript = String.raw`
           metaParts.push('全局防风控已开启');
         }
       }
-      if (edgeStatus.demoMode) metaParts.push('演示');
       liveMeta.textContent = metaParts.join(' · ');
 
       const counts = lv?.counts;
@@ -365,27 +360,15 @@ export const edgeScript = String.raw`
         banner.hidden = false;
         banner.innerHTML =
           '<div class="edge-running">' +
-          '<span class="edge-spin" aria-hidden="true">' + icon('loader-circle', 18) + '</span>' +
+          '<span class="edge-spin" aria-hidden="true">' + icon('loader-circle', 17) + '</span>' +
           '<div class="edge-running-copy">' +
           '<strong>正在路由器执行：' + esc(label) + '</strong>' +
-          '<span>已耗时 <b id="edge-job-elapsed" class="mono">' + esc(elapsed) + '</b> · 走 iStoreOS 直连通道，可随时切换页面</span>' +
+          '<span>已耗时 <b id="edge-job-elapsed" class="mono">' + esc(elapsed) + '</b> · 可关闭弹窗，任务将在后台继续</span>' +
           '</div></div>';
         startEdgeTick();
       } else if (job?.status === 'failed' && job.diagnosis) {
         banner.hidden = false;
         banner.innerHTML = renderEdgeDiagnosisCard(job.diagnosis);
-      } else if (job?.status === 'succeeded' && job.action === 'inspect' && !edgeInspectDismissed) {
-        const report = job.inspectReport;
-        const ok = report && report.ok === true;
-        banner.hidden = false;
-        banner.innerHTML =
-          '<div class="edge-inspect-strip tone-' + (ok ? 'ok' : 'warn') + '">' +
-          '<div>' +
-          '<strong>' + esc(job.message || (ok ? '漂移巡检正常' : '发现机场节点变动')) + '</strong>' +
-          (job.finishedAt ? '<span class="edge-submeta"> · ' + esc(edgeFormatWhen(job.finishedAt)) + '</span>' : '') +
-          '</div>' +
-          '<button type="button" class="icon-btn" aria-label="收起巡检提示" onclick="dismissEdgeInspect()">' + icon('x', 15) + '</button>' +
-          '</div>';
       } else {
         banner.hidden = true;
         banner.textContent = '';
@@ -395,70 +378,32 @@ export const edgeScript = String.raw`
     }
 
     function renderEdgeRunDetail() {
-      const pill = byId('edge-run-pill');
-      const summary = byId('edge-run-summary');
+      const runBar = byId('edge-run-bar');
       const diagWrap = byId('edge-run-diagnosis');
       const list = byId('edge-routes-list');
       const pubBar = byId('edge-publish-bar');
       const pubNote = byId('edge-publish-note');
-      const reportBtn = byId('edge-report-btn');
-      if (!list || !summary || !diagWrap || !pubBar) return;
+      if (!list || !diagWrap || !pubBar) return;
+
+      const runs = edgeStatus?.runs || [];
+      if (runBar) runBar.hidden = !runs.length;
 
       const run = edgeSelectedRun;
       if (!run) {
-        if (pill) pill.hidden = true;
-        summary.hidden = true;
         diagWrap.hidden = true;
         pubBar.hidden = true;
-        if (reportBtn) reportBtn.disabled = true;
-        const runs = edgeStatus?.runs || [];
         list.innerHTML = edgeStatus
           ? '<div class="empty"><strong>' +
-            (runs.length ? '正在读取检测清单…' : '还没有优选检测记录') +
+            (runs.length ? '正在读取节点清单…' : '还没有优选记录') +
             '</strong>' +
             (!runs.length
-              ? '<p class="edge-empty-hint">点击右上角「全量检测」即可在路由器上测速生成待审核变更清单。</p>'
+              ? '<p class="edge-empty-hint">点击「更新检测」即可在路由器上测速生成待审核清单。</p>'
               : '') +
             '</div>'
           : '<div class="empty"><strong>无法连接路由器节点优选服务</strong><p class="edge-empty-hint">请确认 iStoreOS 上 edge-console 容器与 Cloudflare 隧道处于运行状态，然后重试。</p><button type="button" class="btn btn-outline" onclick="loadEdgeStatus()">重新连接</button></div>';
         updateEdgeButtons();
         return;
       }
-
-      if (reportBtn) reportBtn.disabled = false;
-      if (pill) {
-        pill.hidden = false;
-        if (run.isPublished) setEdgePill(pill, '已发布上线', 'ok');
-        else if (!run.validationOk || run.planStatus === 'blocked') setEdgePill(pill, '已拦截', 'bad');
-        else if (run.previewOnly) setEdgePill(pill, '仅预览', 'muted');
-        else if (run.planStatus === 'degraded') setEdgePill(pill, '降级可发布', 'warn');
-        else setEdgePill(pill, '待审核发布', 'accent');
-      }
-
-      const totalAdded = run.edges.reduce((n, e) => n + (e.addedNodes?.length || 0), 0);
-      const totalRemoved = run.edges.reduce((n, e) => n + (e.removedNodes?.length || 0), 0);
-      const modeLabel = run.mode === 'reuse' ? '更新规则（复用已验节点）' : '全量探针实测';
-      const valLabel = run.validationOk
-        ? '三层校验通过'
-        : '校验拦截 ' + (run.validationIssues?.length || 1) + ' 项';
-      const probeSummary =
-        run.probeStats && run.probeStats.attempted > 0
-          ? '探针 ' + run.probeStats.succeeded + '/' + run.probeStats.attempted + ' 通过'
-          : run.mode === 'reuse'
-            ? '沿用上次实测节点'
-            : '无探针记录';
-      const diffSummary = run.isPublished
-        ? '当前已是线上生效版本'
-        : totalAdded || totalRemoved
-          ? '预计替换：+' + totalAdded + ' 新增 / -' + totalRemoved + ' 移出'
-          : '节点清单较线上无变动（仅同步规则）';
-
-      summary.hidden = false;
-      summary.innerHTML =
-        '<span class="edge-meta-chip">' + esc(modeLabel) + '</span>' +
-        '<span class="edge-meta-chip ' + (run.validationOk ? 'tone-ok' : 'tone-bad') + '">' + esc(valLabel) + '</span>' +
-        '<span class="edge-meta-chip">' + esc(probeSummary) + '</span>' +
-        '<span class="edge-meta-chip edge-meta-diff">' + esc(diffSummary) + '</span>';
 
       if (run.diagnosis && (!run.validationOk || run.planStatus === 'blocked' || run.planStatus === 'degraded')) {
         diagWrap.hidden = false;
@@ -475,31 +420,31 @@ export const edgeScript = String.raw`
           .map((edge) => {
             const added = edge.addedNodes || [];
             const removed = edge.removedNodes || [];
+            const hasDiff = !run.isPublished && (added.length > 0 || removed.length > 0);
             const changeBadge = edge.frozen
               ? '<span class="edge-pill tone-warn">冻结沿用</span>'
               : edge.degraded
                 ? '<span class="edge-pill tone-warn">已降级</span>'
                 : run.isPublished
                   ? '<span class="edge-pill tone-ok">已生效</span>'
-                  : added.length || removed.length
+                  : hasDiff
                     ? '<span class="edge-pill tone-accent">+' + added.length + ' / -' + removed.length + '</span>'
                     : '<span class="edge-pill">无变动</span>';
 
-            const diffHtml =
-              !run.isPublished && (added.length || removed.length)
-                ? '<div class="edge-diff-rows">' +
-                  (added.length
-                    ? '<div class="edge-diff-line is-add"><b>+ 新增</b><span>' +
-                      added.map((n) => '<code>' + esc(n) + '</code>').join('') +
-                      '</span></div>'
-                    : '') +
-                  (removed.length
-                    ? '<div class="edge-diff-line is-del"><b>- 移出</b><span>' +
-                      removed.map((n) => '<code>' + esc(n) + '</code>').join('') +
-                      '</span></div>'
-                    : '') +
-                  '</div>'
-                : '';
+            const diffHtml = hasDiff
+              ? '<div class="edge-diff-rows">' +
+                (added.length
+                  ? '<div class="edge-diff-line is-add"><b>+ 新增</b><span>' +
+                    added.map((n) => '<code>' + esc(n) + '</code>').join('') +
+                    '</span></div>'
+                  : '') +
+                (removed.length
+                  ? '<div class="edge-diff-line is-del"><b>- 移出</b><span>' +
+                    removed.map((n) => '<code>' + esc(n) + '</code>').join('') +
+                    '</span></div>'
+                  : '') +
+                '</div>'
+              : '';
 
             const groupSummary = (edge.groups || [])
               .map((g) => g.label + ' ' + g.nodes.length)
@@ -518,35 +463,47 @@ export const edgeScript = String.raw`
               .join('');
 
             return (
-              '<article class="edge-route">' +
-              '<div class="edge-route-head">' +
+              '<details class="edge-route">' +
+              '<summary class="edge-route-summary">' +
+              '<div class="edge-route-top">' +
               '<div class="edge-route-id">' +
               '<span class="edge-num mono">' + (routeLabels[edge.edge] || '—') + '</span>' +
-              '<div><strong>' + esc(edge.title) + '</strong><p>' + esc(edge.subtitle) + '</p></div>' +
-              '</div>' +
+              '<div class="edge-route-copy">' +
+              '<strong class="edge-route-name">' + esc(edge.title) + '</strong>' +
+              '<span class="edge-route-sub">' + esc(edge.subtitle) + '</span>' +
+              '</div></div>' +
               '<div class="edge-route-stat">' +
               '<span class="mono edge-node-total">' + edge.effectiveNodes + ' 节点</span>' +
               changeBadge +
+              '<span class="edge-chevron" aria-hidden="true">' + icon('chevron-down', 15) + '</span>' +
               '</div></div>' +
+              '<div class="edge-route-preview">' + esc(groupSummary || '点击展开查看节点明细') + '</div>' +
+              '</summary>' +
+              '<div class="edge-route-body">' +
               diffHtml +
-              '<details class="edge-groups">' +
-              '<summary>' + icon('chevron-right', 15) + '<span>' + esc(groupSummary || '查看节点分组明细') + '</span></summary>' +
               '<div class="edge-groups-body">' + (groupsBody || '<p class="edge-submeta">暂无节点</p>') + '</div>' +
-              '</details></article>'
+              '</div></details>'
             );
           })
           .join('') +
         '</div>';
 
-      pubBar.hidden = false;
-      if (run.isPublished) {
-        pubNote.textContent = '该记录已是当前线上生效版本，客户端下次更新 main 即可自动拉取。';
-      } else if (!run.validationOk || run.planStatus === 'blocked') {
-        pubNote.textContent = '该记录未通过三层安全校验，已阻止发布，线上 main 配置未受影响。';
-      } else if (run.previewOnly) {
-        pubNote.textContent = '此记录为离线预览模式，不可直接发布，请执行「全量检测」或「更新规则」。';
+      if (run.canPublish) {
+        const totalAdded = run.edges.reduce((n, e) => n + (e.addedNodes?.length || 0), 0);
+        const totalRemoved = run.edges.reduce((n, e) => n + (e.removedNodes?.length || 0), 0);
+        pubBar.hidden = false;
+        if (pubNote) {
+          pubNote.hidden = !(totalAdded || totalRemoved);
+          pubNote.textContent = totalAdded || totalRemoved
+            ? '本次变更：+' + totalAdded + ' 新增 / -' + totalRemoved + ' 移出'
+            : '';
+        }
       } else {
-        pubNote.textContent = '审阅上方变更清单无误后即可发布到 main 配置（对小火箭完全无影响）。';
+        pubBar.hidden = true;
+        if (pubNote) {
+          pubNote.hidden = true;
+          pubNote.textContent = '';
+        }
       }
       updateEdgeButtons();
     }
@@ -558,7 +515,7 @@ export const edgeScript = String.raw`
       const res = await api('/api/edge/runs/' + encodeURIComponent(runId));
       if (!loggedIn || generation !== sessionGeneration || req !== edgeRunRequest) return;
       if (!res?.ok || !res.run) {
-        showToast(res?.error?.message || '读取检测详情失败', 'error');
+        showToast(res?.error?.message || '读取记录详情失败', 'error');
         const sel = byId('edge-run-select');
         if (sel && edgeSelectedRunId) sel.value = edgeSelectedRunId;
         return;
@@ -571,7 +528,7 @@ export const edgeScript = String.raw`
     }
 
     async function loadEdgeStatus(options = {}) {
-      if (!loggedIn || !byId('tab-edge')) return;
+      if (!loggedIn || !byId('edge-modal')) return;
       const generation = sessionGeneration;
       const req = ++edgeStatusRequest;
       const refreshBtn = byId('edge-refresh-btn');
@@ -585,7 +542,8 @@ export const edgeScript = String.raw`
         edgeSelectedRun = null;
         edgeSelectedRunId = '';
         stopEdgeTimers();
-        byId('edge-live-meta').textContent = res?.error?.message || '连接路由器服务失败';
+        const liveMeta = byId('edge-live-meta');
+        if (liveMeta) liveMeta.textContent = res?.error?.message || '连接路由器服务失败';
         renderEdgeOverview();
         renderEdgeRunDetail();
         return;
@@ -599,7 +557,6 @@ export const edgeScript = String.raw`
         const prevRunning = edgeLastJobStatus === 'running';
         edgeLastJobId = job.id;
         edgeLastJobStatus = job.status;
-        if (job.action === 'inspect' && job.status === 'running') edgeInspectDismissed = false;
         if (prevRunning && job.status === 'succeeded') {
           showToast(job.message || '后台任务已完成', 'ok');
           if (job.action === 'publish') {
@@ -620,7 +577,7 @@ export const edgeScript = String.raw`
           ? runs
               .map((r) => '<option value="' + esc(r.runId) + '">' + esc(edgeShortRunLabel(r)) + '</option>')
               .join('')
-          : '<option value="">暂无检测记录</option>';
+          : '<option value="">暂无记录</option>';
       }
 
       renderEdgeOverview();
@@ -638,18 +595,19 @@ export const edgeScript = String.raw`
         renderEdgeRunDetail();
       }
 
-      if (res.job?.status === 'running') scheduleEdgePoll();
+      if (res.job?.status === 'running' && isEdgeModalOpen()) scheduleEdgePoll();
       else stopEdgeTimers();
     }
 
     async function triggerEdgeJob(action) {
       if (!loggedIn || edgeActionBusy) return;
+      if (action !== 'probe' && action !== 'reuse') return;
       const label = edgeActionLabels[action] || action;
       const guard = edgeStatus?.probeGuard;
       if (action === 'probe') {
         const globalCdMs = edgeCooldownRemainingMs('globalCooldownRemainingMs');
         if (globalCdMs > 0) {
-          showToast('防风控防误触冷却中，还需等待约 ' + edgeFormatHoursOrMins(globalCdMs) + '；仅改规则请点「更新规则」', 'error');
+          showToast('防风控防误触冷却中，还需等待约 ' + edgeFormatHoursOrMins(globalCdMs) + '；仅改规则请点「更新配置」', 'error');
           return;
         }
         if (guard) {
@@ -663,7 +621,7 @@ export const edgeScript = String.raw`
               Number.isFinite(waitMs) && waitMs > 0
                 ? edgeFormatHoursOrMins(waitMs)
                 : '冷却结束';
-            showToast('全局 24 小时防风控冷却保护中（剩余约 ' + waitText + '）；仅改规则请点「更新规则」', 'error');
+            showToast('全局 24 小时防风控冷却保护中（剩余约 ' + waitText + '）；仅改规则请点「更新配置」', 'error');
             return;
           }
         }
@@ -674,32 +632,25 @@ export const edgeScript = String.raw`
         const immCdMs = edgeCooldownRemainingMs('immCooldownRemainingMs');
         if (guard.immProbeEnabled === false) {
           probeHint =
-            'IMM 静默保护已开启（0 连接）：本次仅在路由器直连测速 Flower 节点，IMM 兜底分组自动沿用已验证或白名单节点。\n耗时约 1–2 分钟，生成清单后需你确认才发布；如只改了规则请直接点「更新规则」。';
+            'IMM 静默保护已开启（0 连接）：本次仅在路由器直连测速 Flower 节点，IMM 兜底分组自动沿用已验证或白名单节点。\n耗时约 1–2 分钟，生成清单后需你确认才发布；如只改了规则请直接点「更新配置」。';
         } else if (immCdMs > 0) {
           probeHint =
-            'IMM 处于 ' + guard.immCooldownHours + ' 小时冷却期内（剩余约 ' + edgeFormatHoursOrMins(immCdMs) + '）：本次将自动跳过 IMM，仅测速 Flower 节点。\n如只改了规则请直接点「更新规则」。';
+            'IMM 处于 ' + guard.immCooldownHours + ' 小时冷却期内（剩余约 ' + edgeFormatHoursOrMins(immCdMs) + '）：本次将自动跳过 IMM，仅测速 Flower 节点。\n如只改了规则请直接点「更新配置」。';
         } else if (flowerCdMs > 0) {
           probeHint =
-            'Flower 处于 ' + guard.flowerCooldownHours + ' 小时冷却期内（剩余约 ' + edgeFormatHoursOrMins(flowerCdMs) + '）：本次将自动跳过 Flower，仅测速 IMM 节点。\n如只改了规则请直接点「更新规则」。';
+            'Flower 处于 ' + guard.flowerCooldownHours + ' 小时冷却期内（剩余约 ' + edgeFormatHoursOrMins(flowerCdMs) + '）：本次将自动跳过 Flower，仅测速 IMM 节点。\n如只改了规则请直接点「更新配置」。';
         } else {
           probeHint =
-            '将在家里路由器直连测速 Flower 与 IMM（全局 24h 冷却 + 15m 防误触 + ≥60m 缓存 + 节点随机间隔保护），耗时约 2–3 分钟。\n生成清单后需你确认才发布；如只改了规则请直接点「更新规则」。';
+            '将在家里路由器直连测速 Flower 与 IMM（全局 24h 冷却 + 15m 防误触 + ≥60m 缓存 + 节点随机间隔保护），耗时约 2–3 分钟。\n生成清单后需你确认才发布；如只改了规则请直接点「更新配置」。';
         }
         if (guard.lastProbeAt) {
           probeHint += '\n上次测速：' + edgeFormatWhen(guard.lastProbeAt);
         }
       }
-      const hint =
-        action === 'probe'
-          ? probeHint
-          : action === 'reuse'
-            ? '将沿用上次已验证节点，仅拉取最新规则重新生成候选清单（约 5–10 秒）。'
-            : '仅巡检机场节点是否有改名或删减，不触发测速，也不会改动线上配置。';
-      if (action === 'probe' && !await ask('开始全量检测', hint, '开始检测')) return;
+      if (action === 'probe' && !await ask('开始更新检测', probeHint, '开始检测')) return;
       if (!loggedIn) return;
       const generation = sessionGeneration;
       edgeActionBusy = true;
-      edgeInspectDismissed = false;
       updateEdgeButtons();
       try {
         const res = await api('/api/edge/jobs', {
@@ -732,7 +683,7 @@ export const edgeScript = String.raw`
       const added = run.edges.reduce((n, e) => n + (e.addedNodes?.length || 0), 0);
       const removed = run.edges.reduce((n, e) => n + (e.removedNodes?.length || 0), 0);
       const summary =
-        '将记录 ' + run.runId + ' 发布到统一订阅中心 main 配置' +
+        '将本次优选结果发布到统一订阅中心 main 配置' +
         (added || removed ? '（+' + added + ' 新增 / -' + removed + ' 移出）' : '（节点清单无变动）') +
         '。\n发布完成后将自动做读回验收，小火箭配置不受影响。';
       if (!await ask('确认发布到 main', summary, '确认发布')) return;
@@ -765,40 +716,6 @@ export const edgeScript = String.raw`
       }
     }
 
-    async function openEdgeReport() {
-      const run = edgeSelectedRun;
-      if (!loggedIn || !run) return;
-      const generation = sessionGeneration;
-      const body = byId('edge-report-body');
-      const copyBtn = byId('edge-report-copy');
-      edgeReportCache = '';
-      if (copyBtn) copyBtn.disabled = true;
-      byId('edge-report-title').textContent = '检测报告 · ' + run.runId;
-      body.textContent = '正在读取完整报告…';
-      byId('edge-report-modal').classList.add('show');
-      const res = await api('/api/edge/runs/' + encodeURIComponent(run.runId) + '/report');
-      if (!loggedIn || generation !== sessionGeneration) return;
-      if (!res?.ok || typeof res.reportMd !== 'string') {
-        body.textContent = res?.error?.message || '读取报告失败，请稍后重试。';
-        return;
-      }
-      edgeReportCache = res.reportMd;
-      body.textContent = res.reportMd;
-      if (copyBtn) copyBtn.disabled = false;
-    }
-
-    async function copyEdgeReport() {
-      if (!edgeReportCache) return;
-      try {
-        await navigator.clipboard.writeText(edgeReportCache);
-        showToast('完整报告已复制', 'ok');
-      } catch {
-        byId('manual-copy').querySelector('h3').textContent = '手动复制检测报告';
-        byId('copy-text').value = edgeReportCache;
-        byId('manual-copy').classList.add('show');
-      }
-    }
-
     function resetEdge() {
       stopEdgeTimers();
       ++edgeStatusRequest;
@@ -809,11 +726,10 @@ export const edgeScript = String.raw`
       edgeSelectedRunId = '';
       edgeSelectedRun = null;
       edgeActionBusy = false;
-      edgeReportCache = '';
       edgeLastJobId = '';
       edgeLastJobStatus = '';
-      edgeInspectDismissed = false;
       edgeDiagnosisPayload = '';
+      byId('edge-modal')?.classList.remove('show');
       const list = byId('edge-routes-list');
       if (list) list.textContent = '';
       const banner = byId('edge-banner');

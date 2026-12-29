@@ -19,8 +19,10 @@ import {
 } from "./policy";
 import {
   evaluateCooldownRemainingMs,
+  getRecentPublishedRunIds,
   inspectRunLock,
   listRunIds,
+  MAX_PUBLISHED_RUNS,
   readLastVerified,
   readProbeCooldown,
   readPublishReceipt,
@@ -145,6 +147,7 @@ export interface RunListItem {
   validationOk: boolean;
   previewOnly: boolean;
   isPublished: boolean;
+  wasPublished?: boolean;
   issueCount: number;
 }
 
@@ -739,18 +742,47 @@ export async function startConsoleServer(
     receipt: PublishReceipt | null,
   ): Promise<RunListItem[]> {
     const ids = await listRunIds(stateDir);
+    const publishedIds: string[] = [];
+    for (const id of [
+      ...(publishedRunOverride ? [publishedRunOverride] : []),
+      ...getRecentPublishedRunIds(receipt),
+    ]) {
+      if (id && !publishedIds.includes(id)) {
+        publishedIds.push(id);
+        if (publishedIds.length >= MAX_PUBLISHED_RUNS) break;
+      }
+    }
+    const publishedSet = new Set(publishedIds);
+    const latestPublished = publishedIds[0] ?? null;
+    const keepIds = new Set<string>();
+    for (const id of publishedIds) {
+      if (ids.includes(id)) keepIds.add(id);
+    }
+    const latestUnpublished = [...ids]
+      .reverse()
+      .find(
+        (id) =>
+          !keepIds.has(id) &&
+          (latestPublished === null || id > latestPublished),
+      );
+    if (latestUnpublished) keepIds.add(latestUnpublished);
+
+    const ordered = [...ids].reverse().filter((id) => keepIds.has(id));
     const items: RunListItem[] = [];
-    for (const runId of [...ids].reverse().slice(0, MAX_LISTED_RUNS)) {
+    for (const runId of ordered.slice(0, MAX_LISTED_RUNS)) {
       try {
         const manifest = await readRunManifest(stateDir, runId);
+        const isCurrentPublished = latestPublished === runId;
         items.push({
           runId,
           createdAt: manifest.createdAt,
           planStatus: manifest.planStatus,
           validationOk: manifest.validation?.ok === true,
           previewOnly: manifest.baselineMainVersion === null,
-          isPublished:
-            receipt?.runId === runId || publishedRunOverride === runId,
+          isPublished: isCurrentPublished,
+          ...(publishedSet.has(runId) && !isCurrentPublished
+            ? { wasPublished: true }
+            : {}),
           issueCount: manifest.validation?.issueCount ?? 0,
         });
       } catch {

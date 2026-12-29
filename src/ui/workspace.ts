@@ -3,7 +3,6 @@ import { appName, brand } from "./identity.ts";
 
 export const pages = {
   list: "订阅列表",
-  edge: "节点优选",
   llm: "API 密钥",
   backup: "备份与恢复",
   activity: "更新记录",
@@ -17,7 +16,6 @@ function tab(
 ) {
   const glyph = {
     list: "list",
-    edge: "sliders",
     llm: "key",
     backup: "archive",
     activity: "activity",
@@ -28,14 +26,13 @@ function tab(
   </button>`;
 }
 
-export function renderMasthead(edgeAvailable = false): string {
+export function renderMasthead(): string {
   return `
 <header class="mast">
   <button class="home" aria-label="${appName}，返回订阅列表" onclick="goTab('list')">${brand}</button>
   <nav aria-label="主要功能">
     ${tab("list", "订阅")}
-    ${edgeAvailable ? tab("edge", pages.edge, "优选") : ""}
-    ${tab("llm", pages.llm, edgeAvailable ? "密钥" : pages.llm)}
+    ${tab("llm", pages.llm, "密钥")}
     ${tab("backup", pages.backup, "备份")}
     ${tab("activity", pages.activity, "记录")}
   </nav>
@@ -54,17 +51,9 @@ export function renderMasthead(edgeAvailable = false): string {
 </header>`;
 }
 
-export const masthead = renderMasthead(false);
+export const masthead = renderMasthead();
 
-export function renderHeading(edgeAvailable = false): string {
-  const edgeActions = edgeAvailable
-    ? `
-    <div id="edge-actions" class="edge-head-actions" hidden>
-      <button id="edge-inspect-btn" class="btn btn-outline" onclick="triggerEdgeJob('inspect')" title="检查机场节点是否改名或删除，不触发探针">漂移巡检</button>
-      <button id="edge-reuse-btn" class="btn btn-outline" onclick="triggerEdgeJob('reuse')" title="沿用上次已验证节点，拉取最新规则生成待审核清单">更新规则</button>
-      <button id="edge-probe-btn" class="btn btn-primary" onclick="triggerEdgeJob('probe')" title="刷新机场订阅并重新测速筛出最新优选清单">${svg("refresh-cw", 16)}全量检测</button>
-    </div>`
-    : "";
+export function renderHeading(): string {
   return `
 <button class="return" hidden onclick="goTab('list')">← 返回订阅</button>
 <div class="headline">
@@ -72,12 +61,12 @@ export function renderHeading(edgeAvailable = false): string {
   <div class="headline-actions">
     <button id="update-all" class="btn btn-outline" onclick="updateAll()" title="更新在线订阅，跳过 main、上传型和更新中的订阅" disabled>${svg("refresh-cw", 16)}全部更新</button>
     <button id="add-provider" class="btn btn-primary" onclick="openAdd()">${svg("plus", 17)}添加订阅</button>
-    <button id="llm-add-trigger" class="btn btn-primary" onclick="openLlmAdd()" hidden>${svg("plus", 17)}添加密钥</button>${edgeActions}
+    <button id="llm-add-trigger" class="btn btn-primary" onclick="openLlmAdd()" hidden>${svg("plus", 17)}添加密钥</button>
   </div>
 </div>`;
 }
 
-export const heading = renderHeading(false);
+export const heading = renderHeading();
 
 export const subscriptions = `
 <section aria-label="订阅列表">
