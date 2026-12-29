@@ -47,140 +47,6 @@ function fixture() {
   };
 }
 
-describe("bulk updates", () => {
-  function batchPage() {
-    const providers = [
-      "main",
-      "manual",
-      "pending",
-      "alpha",
-      "beta",
-      "gamma",
-      "delta",
-      "epsilon",
-      "zeta",
-    ].map((slug) => ({
-      slug,
-      sourceUrl: slug === "manual" ? "" : "https://example.org/" + slug,
-      fetchMode: "auto",
-    }));
-    const pending = new Set(["pending"]);
-    const button = { disabled: false };
-    const status = { textContent: "" };
-    const publish = vi.fn();
-    const reconcile = vi.fn();
-    const saved = vi.fn();
-    const finish = vi.fn((_id, res) => res.outcome);
-    const code = workspaceScript.slice(
-      workspaceScript.indexOf("async function runUpdate("),
-      workspaceScript.indexOf("function saveEdit("),
-    );
-    const page: { updateAll(): Promise<void>; logout(): void } = new Function(
-      "byId",
-      "cachedProviders",
-      "pending",
-      "publishSubscription",
-      "finishUpdate",
-      "loadProviders",
-      "upsertProviderLocal",
-      "let loggedIn=true,sessionGeneration=0,providersLoaded=true,currentTab='list';" +
-        "const USER_AGENT_OPTIONS=['ua'],setRowBusy=()=>{},startUpdate=slug=>slug,invalidateSecondaryViews=()=>{};" +
-        code +
-        "return {updateAll, logout(){sessionGeneration++; pending.clear(); updatingAll=false;}};",
-    )(
-      (id: string) =>
-        id === "update-all"
-          ? button
-          : id === "update-all-status"
-            ? status
-            : null,
-      providers,
-      pending,
-      publish,
-      finish,
-      reconcile,
-      saved,
-    );
-    return {
-      ...page,
-      providers,
-      pending,
-      button,
-      status,
-      publish,
-      finish,
-      reconcile,
-      saved,
-    };
-  }
-
-  it("runs two at a time, rechecks queued sources, summarizes results and reconciles once", async () => {
-    const page = batchPage();
-    const success = { ok: true, data: {}, outcome: "success" };
-    let resume!: (value: unknown) => void;
-    page.publish
-      .mockReturnValueOnce(
-        new Promise((resolve) => {
-          resume = resolve;
-        }),
-      )
-      .mockResolvedValueOnce({ ok: false, outcome: "failure" })
-      .mockResolvedValueOnce({ ...success, outcome: "partial" })
-      .mockResolvedValue(success);
-    const work = page.updateAll();
-    expect(page.button.disabled).toBe(true);
-    expect(page.status.textContent).toContain("0 / 6");
-    expect(page.publish.mock.calls.map(([, slug]) => slug)).toEqual([
-      "alpha",
-      "beta",
-    ]);
-    page.pending.add("gamma");
-    page.providers.find((p) => p.slug === "delta")!.sourceUrl = "";
-    page.providers.find((p) => p.slug === "epsilon")!.sourceUrl =
-      "https://example.org/changed";
-    await page.updateAll();
-    resume(success);
-    await work;
-    expect(page.publish.mock.calls.map(([, slug]) => slug)).toEqual([
-      "alpha",
-      "beta",
-      "epsilon",
-      "zeta",
-    ]);
-    expect(page.publish.mock.calls[2]![3]).toBe("https://example.org/changed");
-    expect(page.finish).toHaveBeenCalledTimes(4);
-    expect(page.reconcile).toHaveBeenCalledOnce();
-    expect(page.status.textContent).toContain(
-      "成功 2 · 部分成功 1 · 失败 1 · 跳过 5",
-    );
-    expect(page.pending).toEqual(new Set(["pending", "gamma"]));
-    expect(page.button.disabled).toBe(false);
-  });
-
-  it("stops at logout and never writes into a new session", async () => {
-    const page = batchPage();
-    page.publish.mockResolvedValue({ ok: true, data: {}, outcome: "success" });
-    const work = page.updateAll();
-    page.logout();
-    page.status.textContent = "new session";
-    await work;
-    expect(page.status.textContent).toBe("new session");
-    expect(page.publish).toHaveBeenCalledTimes(2);
-    expect(page.finish).not.toHaveBeenCalled();
-    expect(page.reconcile).not.toHaveBeenCalled();
-    expect(page.saved).not.toHaveBeenCalled();
-  });
-
-  it("does not start the queue when no online sources are eligible", async () => {
-    const page = batchPage();
-    page.providers.splice(3);
-    await page.updateAll();
-    expect(page.publish).not.toHaveBeenCalled();
-    expect(page.status.textContent).toContain("没有可更新的在线订阅");
-    expect(page.button.disabled).toBe(false);
-  });
-});
-
 describe("shared modal handling", () => {
   it("submits edit dialogs on Enter while leaving cancel and close inert", () => {
     const html = getAdminHtml();
@@ -835,17 +701,21 @@ it("allows WebDAV actions after reverting a field, without retaining plaintext p
   expect(page.api).toHaveBeenCalledOnce();
 });
 
-it("keeps committed batch settings across stale list responses and partial saves", async () => {
+it("keeps committed settings across stale list responses and partial saves", async () => {
   const html = getAdminHtml();
-  let release!: () => void;
+  let release: (() => void) | null = null;
   const api = vi.fn(
     () =>
       new Promise((resolve) => {
-        release = () =>
-          resolve({
-            ok: true,
-            data: [{ slug: "imm", sourceRevision: "stale" }],
-          });
+        if (!release) {
+          release = () =>
+            resolve({
+              ok: true,
+              data: [{ slug: "imm", sourceRevision: "stale" }],
+            });
+        } else {
+          resolve({ ok: false });
+        }
       }),
   );
   const publish = vi
@@ -875,17 +745,17 @@ it("keeps committed batch settings across stale list responses and partial saves
     "publishSubscription",
     `
  let providersRequest=0,sessionGeneration=0,loggedIn=true,providersLoaded=true,currentTab='list',cachedProviders=[{slug:"imm",name:"imm",sourceUrl:"https://example.invalid",sourceRevision:"old",fetchMode:"relay"}];
- const pending=new Set(),USER_AGENT_OPTIONS=['ua'],document={getElementById:()=>({})},byId=()=>null,renderProviders=p=>cachedProviders=p,setRowBusy=()=>{},startUpdate=()=>1,finishUpdate=()=>"success",invalidateSecondaryViews=()=>{};
+ const pending=new Set(),USER_AGENT_OPTIONS=['ua'],document={getElementById:()=>({})},byId=()=>null,renderProviders=p=>cachedProviders=p,setRowBusy=()=>{},startUpdate=()=>1,finishUpdate=()=>"success",invalidateSecondaryViews=()=>{},showToast=()=>{};
  ${html.slice(html.indexOf("function upsertProviderLocal("), html.indexOf("// --- Edit subscription"))}
  ${workspaceScript.slice(workspaceScript.indexOf("async function runUpdate("), workspaceScript.indexOf("function saveEdit("))}
  return {loadProviders,quickUpdate,row:()=>cachedProviders[0]};
  `,
   )(api, publish);
   const stale = page.loadProviders();
-  await page.quickUpdate("imm", true);
-  release();
+  await page.quickUpdate("imm");
+  release!();
   await stale;
-  await page.quickUpdate("imm", true);
+  await page.quickUpdate("imm");
   expect(publish.mock.calls[1]![7]).toEqual({
     version: "v2",
     mode: "relay",

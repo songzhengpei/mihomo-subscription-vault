@@ -1018,11 +1018,8 @@ describe("admin LLM credential UI", () => {
       "pending.delete(",
     ])
       expect(update).toContain(action);
-    expect(html).toMatch(/runUpdate\(\s*batch \? 'batch' : 'quick',\s*slug/);
-    expect(html).toContain(
-      'id="update-all" class="btn btn-outline" onclick="updateAll()"',
-    );
-    expect(html).toContain("byId('update-all').hidden = name !== 'list'");
+    expect(html).toMatch(/runUpdate\(\s*'quick',\s*slug/);
+    expect(html).not.toContain('id="update-all"');
     expect(html).toMatch(/submitProvider\('edit',/);
     expect(html).toMatch(/submitProvider\('update',/);
     expect(html).toContain("application/octet-stream");

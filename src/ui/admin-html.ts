@@ -255,9 +255,6 @@ export function getAdminHtml(
 
     function showAuthScreen() {
       loggedIn=false;sessionGeneration++;pending.clear();
-      updatingAll=false;
-      byId('update-all').disabled=true;
-      byId('update-all-status').textContent='';
       byId('edit-save').disabled=byId('update-save').disabled=false;
       sessionRequests.abort();
       sessionRequests=new AbortController();
@@ -428,7 +425,6 @@ export function getAdminHtml(
         return;
       }
       providersLoaded = true;
-      if (!updatingAll) byId('update-all').disabled=false;
       renderProviders(res.data || []);
       if (typeof scheduleEdgePrefetch === 'function') scheduleEdgePrefetch();
     }

@@ -62,7 +62,7 @@ export const libraryHtml = `
           </div>
           <section class="lib-sync">
             <h3>从云端导出</h3>
-            <div class="backup-actions"><button class="btn btn-primary" onclick="doUnifiedExport()">${svg("download", 17)}下载订阅 ZIP</button></div>
+            <div class="backup-actions"><button class="btn btn-primary" onclick="doUnifiedExport()">${svg("download", 16)}下载订阅 ZIP</button></div>
             <div id="unified-export-status" class="status-msg" role="status" aria-live="polite"></div>
           </section>
           <section class="lib-sync">
@@ -74,7 +74,7 @@ export const libraryHtml = `
                 <span id="import-file-name">选择 ZIP 文件</span>
               </label>
             </div>
-            <div class="backup-actions"><button id="import-button" class="btn btn-primary" onclick="doUnifiedImport()" disabled>验证并导入</button></div>
+            <div class="backup-actions"><button id="import-button" class="btn btn-primary" onclick="doUnifiedImport()" disabled>${svg("upload", 16)}验证并导入</button></div>
             <div id="import-status" class="status-msg" role="status" aria-live="polite"></div>
           </section>
         </div>

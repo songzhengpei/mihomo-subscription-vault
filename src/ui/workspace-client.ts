@@ -40,7 +40,6 @@ function goTab(name, push = true) {
     .forEach((el) => el.classList.toggle('active', el.id === 'tab-' + name));
   document.title = pages[name] + ' · ' + appName;
   byId('page-title').textContent = pages[name];
-  byId('update-all').hidden = name !== 'list';
   byId('add-provider').hidden = name !== 'list';
   byId('llm-add-trigger').hidden = name !== 'llm';
   byId('llm-add-trigger').disabled = !llmStoreAvailable;
@@ -974,69 +973,18 @@ async function quickUpdateMainViaEdge(p) {
     }
   }
 }
-async function quickUpdate(slug, batch = false) {
+async function quickUpdate(slug) {
   const p = cachedProviders.find((p) => p.slug === slug);
-  if (batch && !canBatchUpdate(p)) return 'skipped';
-  if (!batch && isEdgeMainManaged(p)) return quickUpdateMainViaEdge(p);
+  if (typeof isEdgeMainManaged === 'function' && isEdgeMainManaged(p)) return quickUpdateMainViaEdge(p);
   if (!p || !p.sourceUrl) return openEditModal(slug);
   return runUpdate(
-    batch ? 'batch' : 'quick',
+    'quick',
     slug,
     p.name || slug,
     p.sourceUrl,
     p.userAgent || USER_AGENT_OPTIONS[0],
     p.fetchMode || 'auto'
   );
-}
-let updatingAll = false;
-function canBatchUpdate(p) {
-  return p?.slug !== 'main' && p?.sourceUrl?.trim() && p.fetchMode !== 'upload' && !pending.has(p.slug);
-}
-async function updateAll() {
-  if (!loggedIn || updatingAll || !providersLoaded) return;
-  // Only hold identifiers. Each job uses the current source and pending state.
-  const queue = cachedProviders.filter(canBatchUpdate).map(p => p.slug);
-  const status = byId('update-all-status');
-  if (!queue.length) {
-    status.textContent = '没有可更新的在线订阅，已跳过 main、上传型和更新中的订阅。';
-    return;
-  }
-  const generation = sessionGeneration;
-  const active = () => loggedIn && generation === sessionGeneration;
-  const counts = {success: 0, partial: 0, failure: 0, skipped: cachedProviders.length - queue.length};
-  let next = 0, done = 0;
-  const progress = () => { status.textContent = '正在更新在线订阅 · ' + done + ' / ' + queue.length; };
-  async function worker() {
-    while (active() && next < queue.length) {
-      const slug = queue[next++];
-      const result = await quickUpdate(slug, true).catch(() => 'failure');
-      if (!active()) return;
-      counts[result || 'failure']++;
-      done++;
-      progress();
-    }
-  }
-  updatingAll = true;
-  byId('update-all').disabled = true;
-  progress();
-  try {
-    await Promise.all([worker(), worker()]);
-    if (!active()) return;
-    const summary = '更新结束 · 成功 ' + counts.success + ' · 部分成功 ' + counts.partial +
-      ' · 失败 ' + counts.failure + ' · 跳过 ' + counts.skipped;
-    status.textContent = summary;
-    if (currentTab !== 'list') showToast(summary, counts.failure || counts.partial ? 'warn' : 'ok');
-    // Reconcile the cascaded main and all changed sources in one request.
-    if (counts.success || counts.partial) {
-      loadProviders({ silent: true });
-      if (currentTab === 'history') loadHistory({ silent: true });
-    }
-  } finally {
-    if (active()) {
-      updatingAll = false;
-      byId('update-all').disabled = false;
-    }
-  }
 }
 function saveEdit() {
   return submitProvider('edit', editingSlug);

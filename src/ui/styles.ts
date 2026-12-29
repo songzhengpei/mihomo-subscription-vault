@@ -184,6 +184,7 @@ input:focus, select:focus, textarea:focus {
 }
 .btn {
   font-size: 14px;
+  font-weight: 560;
   min-height: var(--control-height);
   border: 1px solid color-mix(in srgb, var(--ink) 9%, var(--line));
   padding: 7px 15px;
@@ -353,12 +354,6 @@ kbd {
 }
 .headline-actions {
   gap: 10px;
-}
-#update-all-status:not(:empty) {
-  color: var(--sub);
-  font-size: 14px;
-  margin-bottom: 12px;
-  font-variant-numeric: tabular-nums;
 }
 .icon-btn {
   width: 36px;
@@ -775,20 +770,61 @@ dt {
   margin-bottom: 16px;
 }
 .activity-tools {
-  padding: 14px var(--inset);
+  padding: 12px var(--inset);
   background: var(--surface);
   border-bottom: 1px solid var(--line);
   border-radius: var(--radius-inner) var(--radius-inner) 0 0;
+  gap: 12px;
+}
+.activity-tools .row-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.activity-tools .row-main + button:before {
+  display: none;
+}
+.activity-tools .row-tools button,
+.activity-tools .row-tools .row-main {
+  min-height: 36px;
+  height: 36px;
+  padding: 0 13px;
+  font-size: 13.5px;
+  font-weight: 560;
+  border-radius: 9px;
+}
+.activity-tools .row-tools .row-danger {
+  background: var(--menu);
+  border: 1px solid color-mix(in srgb, var(--ink) 9%, var(--line));
+  color: var(--sub);
+}
+.activity-tools .row-tools .row-danger:not(:disabled):hover {
+  background: color-mix(in srgb, var(--bad) 8%, var(--menu));
+  border-color: color-mix(in srgb, var(--bad) 26%, var(--line));
+  color: var(--bad);
 }
 .activity-controls,
 .lib-filters {
-  gap: 12px;
+  gap: 10px;
   color: var(--muted);
   white-space: nowrap;
   font-size: 14px;
 }
-.activity-controls select {
+.activity-controls select,
+.lib-filters select {
   width: auto;
+  min-height: 36px;
+  height: 36px;
+  padding: 5px 30px 5px 12px;
+  font-size: 13.5px;
+  border-radius: 9px;
+}
+#history-retry {
+  min-height: 36px;
+  height: 36px;
+  padding: 0 13px;
+  font-size: 13.5px;
+  border-radius: 9px;
 }
 #activity-list ul {
   list-style: none;
@@ -1497,7 +1533,6 @@ textarea {
     width: 14px;
     height: 14px;
   }
-  #update-all .icon { display: none; }
   .btn { padding: 7px 13px; }
   .register tbody tr:first-child,
   .lib-head + .lib-row {
@@ -1912,9 +1947,10 @@ textarea {
   flex: none;
 }
 .edge-actions-group .btn {
-  min-height: 35px;
+  min-height: 36px;
   padding: 6px 13px;
   font-size: 13.5px;
+  font-weight: 560;
   border-radius: 9px;
 }
 .edge-pill {

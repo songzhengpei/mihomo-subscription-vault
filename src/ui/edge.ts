@@ -22,7 +22,7 @@ export const edgeHtml = `
                 <p id="edge-live-meta" class="edge-submeta">正在连接家里路由器…</p>
               </div>
               <div class="edge-actions-group">
-                <button id="edge-reuse-btn" type="button" class="btn btn-outline" onclick="triggerEdgeJob('reuse')" title="沿用上次已验证节点，拉取最新规则生成待审核清单（0 探测）">更新配置</button>
+                <button id="edge-reuse-btn" type="button" class="btn btn-outline" onclick="triggerEdgeJob('reuse')" title="沿用上次已验证节点，拉取最新规则生成待审核清单（0 探测）">${svg("file-text", 15)}更新配置</button>
                 <button id="edge-probe-btn" type="button" class="btn btn-primary" onclick="triggerEdgeJob('probe')" title="在家里路由器直连测速并生成最新优选清单（全局 24h 冷却 + 15m 防误触保护）">${svg("refresh-cw", 15)}更新检测</button>
               </div>
             </div>
