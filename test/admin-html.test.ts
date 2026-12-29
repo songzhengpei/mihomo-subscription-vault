@@ -312,31 +312,46 @@ describe("admin unified import UI", () => {
     );
     expect(rowHandler).not.toMatch(/exportLink|clipboard|copyConfigLink/);
     const options = workspaceScript.slice(
-      workspaceScript.indexOf("const options = links"),
+      workspaceScript.indexOf("const provider ="),
       workspaceScript.indexOf("subMenu.innerHTML = options"),
     );
     const menu = new Function(
       "links",
       "pending",
       "slug",
+      "cachedProviders",
       options + ";return options.map(item => item[0]);",
     );
-    expect(menu(true, new Set(), "main")).toEqual([
+    expect(menu(true, new Set(), "main", [])).toEqual([
       "copy",
       "shadowrocket",
       "provider",
       "shadowrocket-qr",
       "download",
     ]);
-    expect(menu(false, new Set(), "main")).toEqual([
+    expect(menu(false, new Set(), "main", [{ slug: "main" }])).toEqual([
+      "history",
+      "delete",
+    ]);
+    expect(
+      menu(false, new Set(), "flower", [{ slug: "flower", dnsMode: "off" }]),
+    ).toEqual(["history", "delete"]);
+    expect(menu(false, new Set(), "imm", [{ slug: "imm" }])).toEqual([
       "history",
       "refresh-dns",
       "delete",
     ]);
-    expect(menu(false, new Set(["main"]), "main")).toEqual([
-      "history",
-      "refresh-dns",
-    ]);
+    expect(
+      menu(false, new Set(["imm"]), "imm", [
+        { slug: "imm", dnsMode: "required" },
+      ]),
+    ).toEqual(["history", "refresh-dns"]);
+    expect(
+      menu(false, new Set(), "imm", [{ slug: "imm", dnsMode: "off" }]),
+    ).toEqual(["history", "delete"]);
+    expect(
+      menu(false, new Set(), "jp", [{ slug: "jp", dnsMode: "required" }]),
+    ).toEqual(["history", "refresh-dns", "delete"]);
     const menuItems = workspaceScript.slice(
       workspaceScript.indexOf("subMenu.innerHTML = options"),
       workspaceScript.indexOf("subMenu.classList.toggle"),

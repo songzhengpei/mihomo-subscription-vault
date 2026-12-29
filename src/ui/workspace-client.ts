@@ -462,6 +462,14 @@ function openMenu(btn, slug, links) {
   trigger = btn;
   btn.setAttribute('aria-expanded', 'true');
   subMenu.setAttribute('aria-label', links ? '复制链接或下载配置' : '更多操作');
+  const provider =
+    typeof cachedProviders !== 'undefined'
+      ? cachedProviders.find((p) => p.slug === slug)
+      : null;
+  const showRefreshDns =
+    slug !== 'main' &&
+    (provider?.dnsMode === 'required' ||
+      (provider?.dnsMode == null && slug === 'imm'));
   const options = links
     ? [
         ['copy', 'copy', 'Clash'],
@@ -475,7 +483,9 @@ function openMenu(btn, slug, links) {
           ? [['edge-optimize', 'sliders', '节点优选']]
           : []),
         ['history', 'history', '历史版本'],
-        ['refresh-dns', 'refresh-cw', '刷新解析 IP'],
+        ...(showRefreshDns
+          ? [['refresh-dns', 'refresh-cw', '刷新解析 IP']]
+          : []),
         ...(pending.has(slug) ? [] : [['delete', 'trash-2', '移除订阅']]),
       ];
   subMenu.innerHTML = options
