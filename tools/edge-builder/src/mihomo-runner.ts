@@ -19,6 +19,7 @@ import {
   type PlannerObservations,
   type ProbeId,
   type ProbeObservation,
+  type UdpFacts,
   type YoutubeFacts,
 } from "./planner";
 import type { Policy, ProviderKey } from "./policy";
@@ -37,6 +38,7 @@ import {
   type AiPurityResult,
   type AiPurityProbeOptions,
 } from "./probes/ai-purity";
+import { probeUdp, type UdpProbeOptions } from "./probes/udp";
 import type { IpMetaEndpoints } from "./probes/ip-meta";
 import {
   CURRENT_PROBE_VERSIONS,
@@ -102,6 +104,7 @@ export interface NodeSuites {
   connectivity: boolean;
   youtube: boolean;
   ai: boolean;
+  udp?: boolean;
 }
 
 export interface NodeProbePlan {
@@ -137,12 +140,14 @@ export interface NodeProbeOutput {
   connectivity?: ProbeObservation<ConnectivityFacts>;
   youtube?: ProbeObservation<YoutubeFacts>;
   ai?: AiPurityObservations;
+  udp?: ProbeObservation<UdpFacts>;
 }
 
 export interface CachedNodeObservations {
   connectivity?: ProbeObservation<ConnectivityFacts>;
   youtube?: ProbeObservation<YoutubeFacts>;
   ai?: Partial<AiPurityObservations>;
+  udp?: ProbeObservation<UdpFacts>;
 }
 
 type MutablePlannerObservations = {
@@ -152,6 +157,7 @@ type MutablePlannerObservations = {
   google: Record<string, ProbeObservation>;
   gemini: Record<string, ProbeObservation>;
   chatgpt: Record<string, ProbeObservation>;
+  udp: Record<string, ProbeObservation<UdpFacts>>;
 };
 
 export type NodeProbeExecutor = (
@@ -165,6 +171,8 @@ export interface RunnerProbeTargets {
   googleUrl?: string;
   geminiUrl?: string;
   chatgptUrl?: string;
+  udpStunHost?: string;
+  udpStunPort?: number;
   timeoutMs?: number;
 }
 
@@ -554,9 +562,10 @@ export function buildIsolatedMihomoConfig(
     proxies,
     listeners: listeners.map((binding) => ({
       name: `eb-slot-${binding.index}`,
-      type: "http",
+      type: "mixed",
       port: binding.port,
       listen: "127.0.0.1",
+      udp: true,
       proxy: binding.alias,
     })),
     rules: ["MATCH,DIRECT"],
@@ -614,7 +623,12 @@ function emptySuites(): NodeSuites {
 }
 
 function hasSuites(suites: NodeSuites): boolean {
-  return suites.connectivity || suites.youtube || suites.ai;
+  return (
+    suites.connectivity ||
+    suites.youtube ||
+    suites.ai ||
+    Boolean(suites.udp)
+  );
 }
 
 export function requestedProbeIds(
@@ -628,6 +642,7 @@ export function requestedProbeIds(
     ids.push("ipMeta", "google", "gemini");
     if (chatgptEnabled) ids.push("chatgpt");
   }
+  if (suites.udp) ids.push("udp");
   return ids;
 }
 
@@ -762,16 +777,24 @@ export function selectImmStagePlans(
       asciiCompare(a.node.id, b.node.id),
   );
   const selectedDemand = sortedDemand.slice(0, immLimit);
-  const selected: NodeProbePlan[] = selectedDemand.map((item) => ({
-    node: item.node,
-    pool: "imm",
-    suites: {
-      connectivity: item.labels.has("edge01"),
-      youtube: item.labels.has("edge02"),
-      ai: [...item.labels].some((label) => label.startsWith("edge03:")),
-    },
-    labels: [...item.labels].sort(),
-  }));
+  const udpProbeActive = policy.udp.enabled && policy.probes.udp.enabled;
+  const selected: NodeProbePlan[] = selectedDemand.map((item) => {
+    const isEdge01 = item.labels.has("edge01");
+    const isEdge03 = [...item.labels].some((label) =>
+      label.startsWith("edge03:"),
+    );
+    return {
+      node: item.node,
+      pool: "imm",
+      suites: {
+        connectivity: isEdge01,
+        youtube: item.labels.has("edge02"),
+        ai: isEdge03,
+        ...(udpProbeActive && (isEdge01 || isEdge03) ? { udp: true } : {}),
+      },
+      labels: [...item.labels].sort(),
+    };
+  });
   const labelsByNode: Record<string, string[]> = {};
   for (const item of sortedDemand) {
     labelsByNode[item.node.id] = [...item.labels].sort();
@@ -844,6 +867,17 @@ export function createDefaultProbeNode(
         chatgpt: result.chatgpt,
       };
     }
+    if (context.suites.udp) {
+      const probeOptions: UdpProbeOptions = {
+        proxyPort: context.listenerPort,
+        nodeUdpDeclared: context.node.udp,
+        targetHost: targets?.udpStunHost,
+        targetPort: targets?.udpStunPort,
+        timeoutMs: targets?.timeoutMs,
+        signal: context.signal,
+      };
+      output.udp = await probeUdp(probeOptions);
+    }
     return output;
   };
 }
@@ -856,6 +890,7 @@ function emptyObservations(): MutablePlannerObservations {
     google: {},
     gemini: {},
     chatgpt: {},
+    udp: {},
   };
 }
 
@@ -896,6 +931,15 @@ function mergeProbeOutput(
     observations.gemini[id] = output.ai.gemini;
     observations.chatgpt[id] = output.ai.chatgpt;
     attachEgressFingerprint(observations, id);
+  }
+  if (suites.udp) {
+    if (!output.udp) {
+      throw new MihomoRunnerError(
+        "PROBE_OUTPUT_MISSING",
+        `${id} 的 probeNode 未返回 udp 观测`,
+      );
+    }
+    observations.udp[id] = output.udp;
   }
 }
 
@@ -1003,6 +1047,9 @@ function storeObservation(
     case "chatgpt":
       observations[probe][id] = observation;
       break;
+    case "udp":
+      observations.udp[id] = observation as ProbeObservation<UdpFacts>;
+      break;
   }
 }
 
@@ -1024,6 +1071,8 @@ function observationForProbe(
     case "gemini":
     case "chatgpt":
       return observations[probe][id];
+    case "udp":
+      return observations.udp[id] as unknown as ProbeObservation | undefined;
   }
 }
 
@@ -1037,6 +1086,9 @@ function cachedNodeObservations(
   }
   if (cached.youtube) {
     result.youtube = cached.youtube as ProbeObservation<YoutubeFacts>;
+  }
+  if (cached.udp) {
+    result.udp = cached.udp as ProbeObservation<UdpFacts>;
   }
   const ai: Partial<AiPurityObservations> = {};
   if (cached.ipMeta) {
@@ -1155,6 +1207,7 @@ async function prepareStagePlans(
           fresh.has("google") ||
           fresh.has("gemini") ||
           fresh.has("chatgpt"),
+        ...(fresh.has("udp") ? { udp: true } : {}),
       },
       cachedObservations: cached,
       cachedProbeIds,

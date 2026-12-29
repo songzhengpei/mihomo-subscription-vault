@@ -435,7 +435,7 @@ describe("mock-e2e / 88 Flower + 106 IMM isolated two-stage scheduling", () => {
           engine.marker.listeners.every(
             (listener) =>
               listener.listen === "127.0.0.1" &&
-              listener.type === "http" &&
+              listener.type === "mixed" &&
               listener.proxy.startsWith("eb-"),
           ),
         ).toBe(true);

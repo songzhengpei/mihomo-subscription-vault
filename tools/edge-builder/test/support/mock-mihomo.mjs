@@ -59,7 +59,7 @@ try {
       listener.listen !== "127.0.0.1" ||
       !Number.isInteger(listener.port) ||
       listener.port < 1 ||
-      listener.type !== "http" ||
+      (listener.type !== "http" && listener.type !== "mixed") ||
       !proxyNames.has(listener.proxy)
     ) {
       throw new Error(

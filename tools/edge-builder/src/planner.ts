@@ -32,6 +32,7 @@ export const PROBE_IDS = [
   "google",
   "gemini",
   "chatgpt",
+  "udp",
 ] as const;
 export type ProbeId = (typeof PROBE_IDS)[number];
 
@@ -83,6 +84,12 @@ export interface IpMetaFacts {
   reason?: string;
 }
 
+export interface UdpFacts {
+  latencyMs?: number;
+  protocol?: "stun";
+  reason?: string;
+}
+
 export interface PlannerObservations {
   connectivity?: Readonly<Record<string, ProbeObservation<ConnectivityFacts>>>;
   youtube?: Readonly<Record<string, ProbeObservation<YoutubeFacts>>>;
@@ -90,6 +97,7 @@ export interface PlannerObservations {
   google?: Readonly<Record<string, ProbeObservation>>;
   gemini?: Readonly<Record<string, ProbeObservation>>;
   chatgpt?: Readonly<Record<string, ProbeObservation>>;
+  udp?: Readonly<Record<string, ProbeObservation<UdpFacts>>>;
 }
 
 // ---------------------------------------------------------------------------
@@ -399,13 +407,14 @@ export interface PlannerInput {
 // Small utilities
 // ---------------------------------------------------------------------------
 
-const PROBE_EDGE_SCOPE: Record<ProbeId, EdgeId> = {
+const PROBE_EDGE_SCOPE: Record<ProbeId, EdgeId | null> = {
   connectivity: "edge01",
   youtube: "edge02",
   ipMeta: "edge03",
   google: "edge03",
   gemini: "edge03",
   chatgpt: "edge03",
+  udp: null,
 };
 
 function finiteNonNegative(value: unknown): value is number {
@@ -567,6 +576,7 @@ export function buildPlan(input: PlannerInput): Plan {
   let sel03: Edge03Selection;
   let e03: FreshEdge03;
 
+  let udpProbeTripped = false;
   if (reuseLastVerified) {
     addAlert(
       "info",
@@ -665,7 +675,20 @@ export function buildPlan(input: PlannerInput): Plan {
       const stat = probeStats[probe];
       if (!stat.tripped) continue;
       if (probe === "chatgpt" && !policy.probes.chatgpt.enabled) continue;
+      if (probe === "udp") {
+        if (!policy.udp.enabled || !policy.probes.udp.enabled) continue;
+        udpProbeTripped = true;
+        const ratio = (stat.unknownRatio * 100).toFixed(1);
+        const limit = (unknownRatioLimit * 100).toFixed(1);
+        addAlert(
+          "warning",
+          "UDP_PROBE_CIRCUIT_BREAKER",
+          `探针 udp 的 UNKNOWN 比例为 ${ratio}%（${stat.unknown}/${stat.attempted}），超过阈值 ${limit}%；UDP 代理退回按节点配置 udp 声明筛选，不冻结 TCP 策略组。`,
+        );
+        continue;
+      }
       const edge = PROBE_EDGE_SCOPE[probe];
+      if (!edge) continue;
       frozenSet.add(edge);
       const ratio = (stat.unknownRatio * 100).toFixed(1);
       const limit = (unknownRatioLimit * 100).toFixed(1);
@@ -1028,9 +1051,25 @@ export function buildPlan(input: PlannerInput): Plan {
     );
   }
 
-  const udpPlan = policy.udp.enabled
-    ? buildUdpPlan(policy, sel01, sel03)
-    : undefined;
+  const udpResolution = policy.udp.enabled
+    ? resolveUdpSelections(
+        policy,
+        sel01,
+        sel03,
+        nodeIndex,
+        observations.udp,
+        udpProbeTripped,
+      )
+    : null;
+  if (udpResolution) {
+    for (const alert of udpResolution.alerts) {
+      addAlert(alert.severity, alert.code, alert.message, alert.edge);
+    }
+    if (udpResolution.reorderedEdge01Imm) {
+      sel01 = { ...sel01, immFallback: udpResolution.reorderedEdge01Imm };
+    }
+  }
+  const udpPlan = udpResolution?.plan;
   const edges: PlanEdges = {
     edge01: e01Plan,
     edge02: e02Plan,
@@ -1044,6 +1083,7 @@ export function buildPlan(input: PlannerInput): Plan {
     nodeIndex,
     attachEdge01FallbackToEdge02,
     attachEdge01FallbackToEdge03,
+    udpResolution,
   );
   assertUniqueGroupNames(groups);
 
@@ -2541,14 +2581,18 @@ function edge03CountryGroupName(
   tier: number,
   country: string,
 ): string {
-  const prefix = edge03Prefix(policy);
   const label = formatCountryLabel(
     country,
     policy.naming.edge03.countryLabelStyle,
   );
   if (policy.naming.edge03.includeTierNumber) {
+    const prefix = edge03Prefix(policy);
     return `${prefix} · T${tier} · ${label}`;
   }
+  if (policy.naming.edge03.includeAutoInCountryName) {
+    return `${policy.naming.edge03.auto} · ${label}`;
+  }
+  const prefix = edge03Prefix(policy);
   return `${prefix} · ${label}`;
 }
 
@@ -2616,35 +2660,145 @@ export function udpCountryGroupName(policy: Policy, country: string): string {
   return `${prefix} · ${label}`;
 }
 
-function buildUdpPlan(
+interface ResolvedUdpTier {
+  tier: number;
+  country: string;
+  groupName: string;
+  immIds: NodeId[];
+}
+
+interface UdpResolution {
+  plan: UdpPlan;
+  tiers: ResolvedUdpTier[];
+  hasEdge01ImmFallback: boolean;
+  /** When Edge 01 IMM contains a mix of UDP-verified and non-UDP nodes, place UDP-verified ones first. */
+  reorderedEdge01Imm: NodeId[] | null;
+  alerts: PlanAlert[];
+}
+
+function isUdpEligibleNode(
+  id: NodeId,
+  nodeIndex: ReadonlyMap<NodeId, NormalizedNode>,
+  udpObservations: Readonly<Record<string, ProbeObservation<UdpFacts>>> | undefined,
+  udpProbeTripped: boolean,
+): boolean {
+  const node = nodeIndex.get(id);
+  if (!node) return false;
+  // Layer 1 (offline): explicit udp: false in provider config is never UDP-eligible.
+  if (node.udp === false) return false;
+  // Layer 2 (live STUN probe): when not tripped and an observation exists, require PASS.
+  if (!udpProbeTripped && udpObservations) {
+    const obs = udpObservations[id];
+    if (obs && obs.state !== "SKIPPED") {
+      return obs.state === "PASS";
+    }
+  }
+  return true;
+}
+
+function resolveUdpSelections(
   policy: Policy,
   edge01Selection: Edge01Selection,
   edge03Selection: Edge03Selection,
-): UdpPlan {
-  const tiers: UdpCountryPlan[] = [];
+  nodeIndex: ReadonlyMap<NodeId, NormalizedNode>,
+  udpObservations: Readonly<Record<string, ProbeObservation<UdpFacts>>> | undefined,
+  udpProbeTripped: boolean,
+): UdpResolution {
+  const alerts: PlanAlert[] = [];
+  const resolvedTiers: ResolvedUdpTier[] = [];
   for (const tier of edge03Selection.tiers) {
     if (tier.immFallback.length === 0) continue;
-    tiers.push({
+    const eligible = tier.immFallback.filter((id) =>
+      isUdpEligibleNode(id, nodeIndex, udpObservations, udpProbeTripped),
+    );
+    if (eligible.length === 0) {
+      alerts.push({
+        code: "UDP_COUNTRY_NO_ELIGIBLE_NODES",
+        severity: "warning",
+        message: `UDP 代理国家组 ${tier.country} 的 ${tier.immFallback.length} 个 IMM 候选均未通过 UDP 校验（配置未开 udp 或 STUN 探测未通过），已跳过该国家组。`,
+      });
+      continue;
+    }
+    if (eligible.length < tier.immFallback.length) {
+      alerts.push({
+        code: "UDP_COUNTRY_PARTIAL_FILTERED",
+        severity: "info",
+        message: `UDP 代理国家组 ${tier.country} 已剔除 ${tier.immFallback.length - eligible.length} 个未通过 UDP 校验的 IMM 节点，保留 ${eligible.length} 个。`,
+      });
+    }
+    resolvedTiers.push({
       tier: tier.tier,
       country: tier.country,
       groupName: udpCountryGroupName(policy, tier.country),
-      count: tier.immFallback.length,
+      immIds: eligible,
     });
   }
-  const immIds = uniqueIds(
-    ...edge03Selection.tiers.map((tier) => tier.immFallback),
-    ...(policy.udp.fallbackToEdge01Imm ? [edge01Selection.immFallback] : []),
+
+  const e01ImmEligible = edge01Selection.immFallback.filter((id) =>
+    isUdpEligibleNode(id, nodeIndex, udpObservations, udpProbeTripped),
   );
-  return {
+  const e01ImmExcluded = edge01Selection.immFallback.filter(
+    (id) => !e01ImmEligible.includes(id),
+  );
+  let reorderedEdge01Imm: NodeId[] | null = null;
+  if (
+    policy.udp.fallbackToEdge01Imm &&
+    e01ImmEligible.length > 0 &&
+    e01ImmExcluded.length > 0
+  ) {
+    reorderedEdge01Imm = [...e01ImmEligible, ...e01ImmExcluded];
+    alerts.push({
+      code: "UDP_E01_IMM_PARTIAL_FAIL",
+      severity: "warning",
+      message: `${policy.naming.edge01.immFallback} 中有 ${e01ImmExcluded.length} 个节点未通过 UDP 校验，已将通过 UDP 校验的 ${e01ImmEligible.length} 个节点自动前置。`,
+      edge: "edge01",
+    });
+  } else if (
+    policy.udp.fallbackToEdge01Imm &&
+    edge01Selection.immFallback.length > 0 &&
+    e01ImmEligible.length === 0
+  ) {
+    alerts.push({
+      code: "UDP_E01_IMM_ALL_INELIGIBLE",
+      severity: "warning",
+      message: `${policy.naming.edge01.immFallback} 中所有节点均未通过 UDP 校验，UDP 代理不再挂载该兜底组。`,
+      edge: "edge01",
+    });
+  }
+
+  const hasEdge01ImmFallback =
+    policy.udp.fallbackToEdge01Imm && e01ImmEligible.length > 0;
+  const effectiveIds = uniqueIds(
+    ...resolvedTiers.map((tier) => tier.immIds),
+    ...(hasEdge01ImmFallback ? [e01ImmEligible] : []),
+  );
+  if (effectiveIds.length === 0) {
+    alerts.push({
+      code: "UDP_NO_VERIFIED_NODES",
+      severity: "warning",
+      message: `UDP 代理未筛选出已验证支持 UDP 的节点，外层组将仅保留 Provider/直连选项。`,
+    });
+  }
+  const plan: UdpPlan = {
     groupNames: {
       outer: policy.udp.outerGroup,
       auto: policy.udp.auto,
     },
-    effectiveNodes: immIds.length,
-    tiers,
-    fallbackToEdge01Imm:
-      policy.udp.fallbackToEdge01Imm &&
-      edge01Selection.immFallback.length > 0,
+    effectiveNodes: effectiveIds.length,
+    tiers: resolvedTiers.map((tier) => ({
+      tier: tier.tier,
+      country: tier.country,
+      groupName: tier.groupName,
+      count: tier.immIds.length,
+    })),
+    fallbackToEdge01Imm: hasEdge01ImmFallback,
+  };
+  return {
+    plan,
+    tiers: resolvedTiers,
+    hasEdge01ImmFallback,
+    reorderedEdge01Imm,
+    alerts,
   };
 }
 
@@ -2655,6 +2809,7 @@ function buildManagedGroups(
   nodeIndex: ReadonlyMap<NodeId, NormalizedNode>,
   attachEdge01FallbackToEdge02: boolean,
   attachEdge01FallbackToEdge03: boolean,
+  udpResolution: UdpResolution | null,
 ): ManagedGroupSpec[] {
   return [
     ...buildEdge01Groups(
@@ -2662,6 +2817,8 @@ function buildManagedGroups(
       selections.edge01,
       preservedEdge01Groups,
       nodeIndex,
+      udpResolution?.reorderedEdge01Imm !== null &&
+        udpResolution?.reorderedEdge01Imm !== undefined,
     ),
     ...buildEdge02Groups(
       policy,
@@ -2675,8 +2832,8 @@ function buildManagedGroups(
       nodeIndex,
       attachEdge01FallbackToEdge03,
     ),
-    ...(policy.udp.enabled
-      ? buildUdpGroups(policy, selections.edge01, selections.edge03, nodeIndex)
+    ...(policy.udp.enabled && udpResolution
+      ? buildUdpGroups(policy, udpResolution, nodeIndex)
       : []),
   ];
 }
@@ -2686,6 +2843,7 @@ function buildEdge01Groups(
   selection: Edge01Selection,
   preservedGroups: readonly string[],
   nodeIndex: ReadonlyMap<NodeId, NormalizedNode>,
+  preserveImmOrder = false,
 ): ManagedGroupSpec[] {
   const names = policy.naming.edge01;
   const preserved = preservedGroups.filter(
@@ -2719,7 +2877,9 @@ function buildEdge01Groups(
           type: "fallback",
           hidden: true,
           use: [providerName(policy, "imm")],
-          filter: filterForIds(selection.immFallback, "imm", nodeIndex),
+          filter: preserveImmOrder
+            ? orderedFilterForIds(selection.immFallback, "imm", nodeIndex)
+            : filterForIds(selection.immFallback, "imm", nodeIndex),
         }),
       );
     }
@@ -2780,7 +2940,9 @@ function buildEdge01Groups(
         type: "fallback",
         hidden: true,
         use: [providerName(policy, "imm")],
-        filter: filterForIds(selection.immFallback, "imm", nodeIndex),
+        filter: preserveImmOrder
+          ? orderedFilterForIds(selection.immFallback, "imm", nodeIndex)
+          : filterForIds(selection.immFallback, "imm", nodeIndex),
       }),
     );
   }
@@ -3050,28 +3212,25 @@ function buildEdge03Groups(
 
 function buildUdpGroups(
   policy: Policy,
-  edge01Selection: Edge01Selection,
-  edge03Selection: Edge03Selection,
+  resolution: UdpResolution,
   nodeIndex: ReadonlyMap<NodeId, NormalizedNode>,
 ): ManagedGroupSpec[] {
   const countryGroups: ManagedGroupSpec[] = [];
   const countryNames: string[] = [];
-  for (const tier of edge03Selection.tiers) {
-    if (tier.immFallback.length === 0) continue;
-    const name = udpCountryGroupName(policy, tier.country);
-    countryNames.push(name);
+  for (const tier of resolution.tiers) {
+    if (tier.immIds.length === 0) continue;
+    countryNames.push(tier.groupName);
     countryGroups.push(
       withHealth(policy, {
-        name,
+        name: tier.groupName,
         type: "fallback",
         hidden: true,
         use: [providerName(policy, "imm")],
-        filter: filterForIds(tier.immFallback, "imm", nodeIndex),
+        filter: filterForIds(tier.immIds, "imm", nodeIndex),
       }),
     );
   }
-  const hasEdge01Imm =
-    policy.udp.fallbackToEdge01Imm && edge01Selection.immFallback.length > 0;
+  const hasEdge01Imm = resolution.hasEdge01ImmFallback;
   const autoChildren = [
     ...countryNames,
     ...(hasEdge01Imm ? [policy.naming.edge01.immFallback] : []),

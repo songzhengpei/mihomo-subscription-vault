@@ -309,6 +309,7 @@ export const DEFAULT_PROBE_TTL_MS: Readonly<Record<CachedProbeType, number>> = {
   google: 60 * 60_000,
   gemini: 60 * 60_000,
   chatgpt: 60 * 60_000,
+  udp: 60 * 60_000,
 };
 
 /** Bump an individual probe's version when its parsing/threshold semantics change. */
@@ -320,6 +321,7 @@ export const CURRENT_PROBE_VERSIONS: Readonly<Record<CachedProbeType, number>> =
     google: 1,
     gemini: 2,
     chatgpt: 1,
+    udp: 1,
   };
 
 /** Only definitive PASS / FAIL observations are persisted; UNKNOWN is never cached. */

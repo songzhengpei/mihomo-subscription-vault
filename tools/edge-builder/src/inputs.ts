@@ -33,6 +33,12 @@ export interface NormalizedNode {
   originalServer: string;
   port: number;
   protocol: string;
+  /**
+   * Effective UDP support declared by the provider node config (`udp: true/false`,
+   * or implicit true for native UDP protocols like hysteria2/tuic/wireguard).
+   * Optional for legacy synthetic unit-test fixtures; real provider YAML always populates it.
+   */
+  udp?: boolean;
   ingressId: string;
   configFingerprint: string;
   /** Zero-based position in the provider snapshot (provider order is kept). */
@@ -155,6 +161,22 @@ function validPort(value: unknown): number | null {
   return null;
 }
 
+const NATIVE_UDP_PROTOCOLS = new Set([
+  "hysteria",
+  "hysteria2",
+  "tuic",
+  "wireguard",
+]);
+
+/** Infers effective Mihomo UDP support from a raw provider proxy object. */
+export function inferNodeUdpCapability(
+  raw: Readonly<Record<string, unknown>>,
+  protocol: string,
+): boolean {
+  if (typeof raw.udp === "boolean") return raw.udp;
+  return NATIVE_UDP_PROTOCOLS.has(protocol.trim().toLowerCase());
+}
+
 /**
  * Normalizes raw provider proxies (already converted from YAML) without
  * mutating them. Display names must be unique within one provider.
@@ -213,6 +235,7 @@ export function normalizeProviderNodes(
         originalServer: server,
         port,
         protocol: type,
+        udp: inferNodeUdpCapability(item, type),
         ingressId: ingressMap.get(server) ?? UNKNOWN_INGRESS,
         configFingerprint,
         sourceOrder: index,

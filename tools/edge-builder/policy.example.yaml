@@ -52,6 +52,8 @@ naming:
     auto: "🌐 E03 · AI"
     # Set includeTierNumber: false to omit T1/T2/T3 (`E03 · 日本` instead of `E03 · T1 · JP`).
     includeTierNumber: false
+    # When true (and includeTierNumber is false), name countries `<auto> · <country>` (e.g. `🌐 E03 · 纯净 · 日本`).
+    includeAutoInCountryName: false
     # Country label format for E03 tier groups: "code" (JP/SG/US) or "zh" (日本/新加坡/美国).
     countryLabelStyle: zh
     flowerLowMultiplierSuffix: "低倍率"

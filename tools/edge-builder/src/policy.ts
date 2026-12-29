@@ -114,6 +114,8 @@ export interface Policy {
       includeTierNumber: boolean;
       /** Prefix dynamic E03 country/layer groups with the icon from `auto` (default false). */
       includeIcon: boolean;
+      /** When true (and includeTierNumber is false), name countries `<auto> · <country>` (e.g. `🌐 E03 · 纯净 · 日本`). */
+      includeAutoInCountryName: boolean;
       /** How to display dynamic ISO country codes in E03 tier names (`code` = JP, `zh` = 日本). */
       countryLabelStyle: "code" | "zh";
       /** E03 tier detail groups are named `E03 · T{n} · <suffix>` or `E03 · <country> · <suffix>`. */
@@ -138,6 +140,8 @@ export interface Policy {
     chatgpt: { enabled: boolean };
     /** Reserved, deliberately not implemented; validation requires false. */
     claude: { enabled: false };
+    /** Lightweight STUN UDP forwarding probe for IMM UDP candidates (default true when udp.enabled). */
+    udp: { enabled: boolean };
     /** Anti-risk-control guardrails for Flower probing. */
     flower: ProviderProbeGuardPolicy;
     /** Anti-risk-control guardrails for ImmTelecom probing. */
@@ -254,6 +258,7 @@ export function createDefaultPolicy(): Policy {
         auto: "⚡ E03 · 自动AI",
         includeTierNumber: true,
         includeIcon: false,
+        includeAutoInCountryName: false,
         countryLabelStyle: "code",
         flowerLowMultiplierSuffix: "Flower 低倍率",
         flowerRegularSuffix: "Flower 常规",
@@ -271,6 +276,7 @@ export function createDefaultPolicy(): Policy {
     probes: {
       chatgpt: { enabled: true },
       claude: { enabled: false },
+      udp: { enabled: true },
       flower: {
         enabled: DEFAULT_FLOWER_PROBE_ENABLED,
         cooldownHours: DEFAULT_FLOWER_COOLDOWN_HOURS,
@@ -681,6 +687,7 @@ export function parsePolicy(input: unknown): Policy {
           "auto",
           "includeTierNumber",
           "includeIcon",
+          "includeAutoInCountryName",
           "countryLabelStyle",
           "flowerLowMultiplierSuffix",
           "flowerRegularSuffix",
@@ -701,6 +708,12 @@ export function parsePolicy(input: unknown): Policy {
         e3.includeIcon = booleanValue(
           obj.includeIcon,
           "policy.naming.edge03.includeIcon",
+        );
+      }
+      if (obj.includeAutoInCountryName !== undefined) {
+        e3.includeAutoInCountryName = booleanValue(
+          obj.includeAutoInCountryName,
+          "policy.naming.edge03.includeAutoInCountryName",
         );
       }
       if (obj.countryLabelStyle !== undefined) {
@@ -864,11 +877,12 @@ export function parsePolicy(input: unknown): Policy {
   if (probesRaw) {
     checkKeys(
       probesRaw,
-      ["chatgpt", "claude", "flower", "imm"],
+      ["chatgpt", "claude", "udp", "flower", "imm"],
       "policy.probes",
     );
     const chatRaw = section(probesRaw, "chatgpt", "policy.probes");
     const claudeRaw = section(probesRaw, "claude", "policy.probes");
+    const udpProbeRaw = section(probesRaw, "udp", "policy.probes");
     const flowerRaw = section(probesRaw, "flower", "policy.probes");
     const immRaw = section(probesRaw, "imm", "policy.probes");
     const chatgpt = { ...defaults.probes.chatgpt };
@@ -878,6 +892,14 @@ export function parsePolicy(input: unknown): Policy {
         chatRaw.enabled === undefined
           ? defaults.probes.chatgpt.enabled
           : booleanValue(chatRaw.enabled, "policy.probes.chatgpt.enabled");
+    }
+    const udpProbe = { ...defaults.probes.udp };
+    if (udpProbeRaw) {
+      checkKeys(udpProbeRaw, ["enabled"], "policy.probes.udp");
+      udpProbe.enabled =
+        udpProbeRaw.enabled === undefined
+          ? defaults.probes.udp.enabled
+          : booleanValue(udpProbeRaw.enabled, "policy.probes.udp.enabled");
     }
     let claudeEnabled: boolean = defaults.probes.claude.enabled;
     if (claudeRaw) {
@@ -973,7 +995,7 @@ export function parsePolicy(input: unknown): Policy {
       "policy.probes.imm",
       4,
     );
-    probes = { chatgpt, claude: { enabled: false }, flower, imm };
+    probes = { chatgpt, claude: { enabled: false }, udp: udpProbe, flower, imm };
   }
 
   // -------------------------------------------------------------------------
