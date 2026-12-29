@@ -67,7 +67,9 @@ function goTab(name, push = true) {
     );
     target?.focus({ preventScroll: true });
     target?.scrollIntoView({ block: 'nearest' });
-  } else window.scrollTo(0, 0);
+  } else if (window.scrollY > 0) {
+    window.scrollTo(0, 0);
+  }
   if (name !== 'history') backToRow = null;
 }
 document
@@ -175,6 +177,7 @@ const smallScreen = window.matchMedia('(max-width: 760px), (pointer: coarse)');
 const viewport = window.visualViewport;
 let sheetFrame = 0;
 let revealField = false;
+const staticSheets = new Set(['edge-modal', 'shadowrocket-qr', 'dns-recovery', 'meta-modal', 'llm-view-modal', 'backup-picker-modal']);
 function sizeSheet(reveal = false) {
   revealField ||= reveal;
   if (sheetFrame) return;
@@ -183,11 +186,13 @@ function sizeSheet(reveal = false) {
     const adjust = revealField;
     revealField = false;
     const panel = document.querySelector('.modal-overlay.show');
-    if (!panel || !smallScreen.matches) return;
+    if (!panel || !smallScreen.matches || staticSheets.has(panel.id)) return;
     const top = Math.max(0, viewport?.offsetTop ?? 0);
     const bottom = viewport ? Math.max(0, panel.clientHeight - top - viewport.height) : 0;
-    panel.style.setProperty('--sheet-top', top + 'px');
-    panel.style.setProperty('--sheet-bottom', bottom + 'px');
+    const nextTop = top + 'px';
+    const nextBottom = bottom + 'px';
+    if (panel.style.getPropertyValue?.('--sheet-top') !== nextTop) panel.style.setProperty('--sheet-top', nextTop);
+    if (panel.style.getPropertyValue?.('--sheet-bottom') !== nextBottom) panel.style.setProperty('--sheet-bottom', nextBottom);
     const field = document.activeElement;
     if (!adjust || !panel.contains(field) || !field.matches('input,textarea,select')) return;
     const sheet = panel.querySelector('.sheet-body') || panel.querySelector('.modal');
@@ -228,8 +233,9 @@ document.querySelectorAll('.modal-overlay').forEach((panel) => {
       const body = node.querySelector('.sheet-body');
       if (body) body.scrollTop = 0;
       const deferKeyboard =
-        smallScreen.matches &&
-        ['add-subscription-section', 'edit-modal', 'llm-add-panel', 'llm-modal'].includes(panel.id);
+        panel.id === 'edge-modal' ||
+        (smallScreen.matches &&
+          ['add-subscription-section', 'edit-modal', 'llm-add-panel', 'llm-modal'].includes(panel.id));
       (deferKeyboard ? node : target)?.focus({ preventScroll: true });
       if (panel.id === 'manual-copy') byId('copy-text').select();
       sizeSheet(true);
@@ -493,13 +499,15 @@ function openMenu(btn, slug, links) {
     h = subMenu.offsetHeight,
     w = subMenu.offsetWidth;
   triggerY = r.top;
-  const left = links && innerWidth <= 760 ? r.left : r.right - w;
-  subMenu.style.left = Math.max(12, Math.min(innerWidth - w - 12, left)) + 'px';
-  subMenu.style.top =
+  const rawLeft = links && innerWidth <= 760 ? r.left : r.right - w;
+  const x = Math.round(Math.max(12, Math.min(innerWidth - w - 12, rawLeft)));
+  const y = Math.round(
     Math.max(
       8,
       Math.min(innerHeight - h - 8, r.bottom + h + 8 > innerHeight - 8 ? r.top - h - 7 : r.bottom + 7)
-    ) + 'px';
+    )
+  );
+  subMenu.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0)';
   subMenu.dataset.slug = slug;
   // Opening the chooser must not preselect a client.
   subMenu.focus({ preventScroll: true });
@@ -1055,7 +1063,9 @@ function swapTheme() {
   try { localStorage.setItem('msv-theme', root.dataset.theme); } catch {}
 }
 let searching = false;
+let lastFindKey = '';
 async function openFind() {
+  lastFindKey = '';
   byId('find-value').value = '';
   byId('find-modal').classList.add('show');
   const generation = sessionGeneration;
@@ -1068,6 +1078,9 @@ async function openFind() {
 }
 function findItems() {
   const q = byId('find-value').value.trim().toLowerCase();
+  const findKey = q + '|' + cachedProviders.length + '|' + llmKeys.length + '|' + (searching ? 1 : 0) + '|' + (providersLoaded ? 1 : 0) + '|' + (llmLoaded ? 1 : 0);
+  if (findKey === lastFindKey) return;
+  lastFindKey = findKey;
   const html = [];
   for (const [kind, list] of [
     ['list', cachedProviders],

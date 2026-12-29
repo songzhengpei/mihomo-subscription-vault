@@ -925,6 +925,15 @@ function installPreview(zip, startOnLogin, appName, defaultWebDAVPath) {
             "请先导出本页的演示 ZIP，再选择该文件模拟导入。不会读取实际文件内容。",
           );
     }
+    if (path === "/api/history" && method === "GET") {
+      return ok({
+        active: providers.map((p) => ({
+          slug: p.slug,
+          versions: clone(versions.get(p.slug) || []),
+        })),
+        removed: [],
+      });
+    }
     if (path === "/api/edge/status" && method === "GET") {
       return reply({
         ok: true,
@@ -959,6 +968,7 @@ function installPreview(zip, startOnLogin, appName, defaultWebDAVPath) {
           wasPublished: !r.isPublished && i === 2,
           issueCount: r.validationIssues.length,
         })),
+        latestRun: edgeRuns[0] ? clone(edgeRuns[0]) : null,
       });
     }
     if (path === "/api/edge/jobs" && method === "POST") {

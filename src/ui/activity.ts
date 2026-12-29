@@ -36,6 +36,7 @@ export const activityScript = String.raw`
     let activityLoading = false;
     let activityClearing = false;
     let activityFailed = false;
+    let activityRenderedKey = '';
     const activityLabels = {
       success: { title: '已完成', inline: '更新完成', icon: 'circle-check' },
       partial: { title: '部分成功', inline: '部分成功', icon: 'circle-alert' },
@@ -125,9 +126,10 @@ export const activityScript = String.raw`
     async function loadActivity() {
       if (!loggedIn || activityClearing) return;
       const request = ++activityRequest;
-      activityLoading = true;
+      const hasExisting = savedActivity.size > 0 || updateEntries.length > 0;
+      activityLoading = !hasExisting;
       activityFailed = false;
-      renderActivity();
+      if (activityLoading) renderActivity();
       const res = await api('/api/activity').catch(() => null);
       if (!loggedIn || request !== activityRequest) return;
       activityLoading = false;
@@ -334,7 +336,43 @@ export const activityScript = String.raw`
       const list = byId('activity-list');
       const clear = byId('activity-clear');
       clear.disabled = activityClearing || !entries.some(row => row.state !== 'running');
-      list.innerHTML = visible.length ? '<ul>' + visible.map(activityRow).join('') + '</ul>' : emptyActivity(entries.length > 0);
+      const key =
+        filter +
+        '|' +
+        (activityLoading ? 1 : 0) +
+        '|' +
+        (activityFailed ? 1 : 0) +
+        '|' +
+        entries.length +
+        '|' +
+        cachedProviders.map((p) => p.slug + '=' + (p.name || '')).join(';') +
+        '|' +
+        visible
+          .map(
+            (r) =>
+              (r.id || r.slug) +
+              ':' +
+              r.state +
+              ':' +
+              (r.channel || '') +
+              ':' +
+              r.started +
+              ':' +
+              (r.done ?? '') +
+              ':' +
+              (r.nodes ?? '') +
+              ':' +
+              (r.unchanged ? 1 : 0) +
+              ':' +
+              (r.unsaved ? 1 : 0) +
+              ':' +
+              (r.reason || '')
+          )
+          .join(',');
+      if (key !== activityRenderedKey) {
+        activityRenderedKey = key;
+        list.innerHTML = visible.length ? '<ul>' + visible.map(activityRow).join('') + '</ul>' : emptyActivity(entries.length > 0);
+      }
       renderActivityNotice();
     }
 
@@ -366,6 +404,7 @@ export const activityScript = String.raw`
     function resetActivity() {
       ++activityRequest;
       activityLoading = activityClearing = activityFailed = false;
+      activityRenderedKey = '';
       savedActivity.clear();
       clearInterval(updateTimer);
       updateTimer = null;

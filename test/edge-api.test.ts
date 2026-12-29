@@ -218,6 +218,8 @@ describe("admin HTML edge modal integration", () => {
     expect(ids).not.toContain("edge-run-summary");
     expect(ids).toContain("edge-reuse-btn");
     expect(ids).toContain("edge-probe-btn");
+    expect(html).not.toContain("backdrop-filter");
+    expect(html).not.toContain("interpolate-size");
     for (const match of markup.matchAll(
       /\s(?:for|aria-controls|aria-labelledby|aria-describedby)="([^"]+)"/g,
     )) {

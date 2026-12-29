@@ -684,6 +684,34 @@ export async function handleApi(
     }
   }
 
+  if (path === "/api/history" && request.method === "GET") {
+    if (!verifyAdminAuth(request, env))
+      return errorResponse("UNAUTHORIZED", "管理员身份验证失败", 401);
+    const bucket = env.SUBSCRIPTION_BUCKET;
+    const slugs = (await storage.listSlugs(bucket)).filter(validateSlug);
+    const active: Array<{
+      slug: string;
+      versions: Awaited<ReturnType<typeof storage.listVersions>>;
+    }> = [];
+    const removed: Array<{
+      slug: string;
+      versions: Awaited<ReturnType<typeof storage.listVersions>>;
+    }> = [];
+    await storage.mapWithConcurrency(slugs, 6, async (slug) => {
+      const [latest, versions] = await Promise.all([
+        bucket.head(`providers/${slug}/latest.json`),
+        storage.listVersions(bucket, slug),
+      ]);
+      if (!versions.length) return;
+      if (latest) {
+        active.push({ slug, versions });
+      } else if (!versions.some((v) => v.isCurrent)) {
+        removed.push({ slug, versions });
+      }
+    });
+    return json({ ok: true, data: { active, removed } });
+  }
+
   if (path === "/api/history/removed" && request.method === "GET") {
     if (!verifyAdminAuth(request, env))
       return errorResponse("UNAUTHORIZED", "管理员身份验证失败", 401);

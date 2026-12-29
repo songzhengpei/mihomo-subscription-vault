@@ -17,6 +17,9 @@ export const baseStyles =
 * {
   box-sizing: border-box;
 }
+html {
+  scrollbar-gutter: stable;
+}
 body {
   margin: 0;
   background: var(--paper);
@@ -264,9 +267,7 @@ nav,
   position: sticky;
   top: 0;
   z-index: 60;
-  background: color-mix(in srgb, var(--menu) 92%, transparent);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: var(--menu);
   padding-inline: var(--gutter);
   height: 72px;
   border-bottom: 1px solid color-mix(in srgb, var(--ink) 6%, var(--line));
@@ -447,6 +448,12 @@ kbd {
 .tone-5 { color: #8a8e9c; }
 .tone-6 { color: #9272cf; }
 .tone-7 { color: #ce6a72; }
+#providers-list,
+#llm-keys-list,
+#history-list,
+#activity-list {
+  contain: layout style;
+}
 #providers-list .empty,
 #llm-keys-list:not(:empty),
 #history-list:not(:empty),
@@ -652,7 +659,8 @@ tr[draggable='true']:hover .grip {
 }
 .sub-menu {
   position: fixed;
-  inset: auto;
+  left: 0;
+  top: 0;
   z-index: 120;
   background: var(--menu);
   color: var(--ink);
@@ -663,6 +671,7 @@ tr[draggable='true']:hover .grip {
     0 2px 5px #24190208,
     0 12px 40px #24190214;
   overflow: auto;
+  contain: layout style paint;
   max-width: calc(100vw - 20px);
   max-height: calc(100dvh - 26px);
   width: max-content;
@@ -1036,9 +1045,7 @@ dt {
 }
 .modal-overlay,
 dialog::backdrop {
-  background: rgba(20, 19, 15, 0.42);
-  backdrop-filter: blur(3px);
-  -webkit-backdrop-filter: blur(3px);
+  background: rgba(18, 17, 13, 0.44);
 }
 dialog:modal {
   overscroll-behavior: contain;
@@ -1056,10 +1063,9 @@ dialog::backdrop {
   align-items: center;
   justify-content: center;
   padding: 18px;
+  overscroll-behavior: contain;
 }
 .modal-overlay.show { display: flex; }
-body:has(.modal-overlay.show),
-body:has(dialog[open]) { overflow: hidden; }
 .modal,
 dialog {
   --sheet-pad: 24px;
@@ -1068,6 +1074,7 @@ dialog {
   border: 1px solid color-mix(in srgb, var(--ink) 8%, var(--line));
   border-radius: var(--radius-sheet);
   padding: 0;
+  contain: layout style;
   overscroll-behavior: contain;
   max-height: calc(100dvh - 48px);
   width: min(100%, 540px);
@@ -1728,14 +1735,11 @@ textarea {
     font-size: 13.5px;
     flex: 1;
   }
-  html:has(.modal-overlay.show) {
-    overflow: hidden;
-    overscroll-behavior: none;
-  }
   .modal-overlay {
     padding: calc(var(--sheet-top, 0px) + max(8px, env(safe-area-inset-top))) 0 var(--sheet-bottom, 0px);
     align-items: flex-end;
     overflow: hidden;
+    overscroll-behavior: contain;
   }
   .modal, dialog {
     --sheet-pad: clamp(16px, 5vw, 28px);
@@ -1842,6 +1846,7 @@ textarea {
 
 /* Edge Node Optimization modal (opened from main subscription More menu) */
 .edge-dialog {
+  height: min(740px, calc(100dvh - 48px));
   max-height: min(88dvh, 840px);
 }
 .edge-sheet-head {
@@ -1865,17 +1870,18 @@ textarea {
   margin-inline: 0;
 }
 .edge-sheet-body {
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
+  display: block;
+  flex: 1 1 auto;
   background: var(--paper);
 }
 .edge-overview {
+  margin-bottom: 16px;
   border-radius: 14px;
   border: 1px solid color-mix(in srgb, var(--ink) 7%, var(--line));
   background: var(--menu);
   box-shadow: 0 1px 2px #24190205, 0 6px 18px -12px #2419020a;
   overflow: hidden;
+  contain: layout style;
 }
 .edge-overview-head {
   display: flex;
@@ -2101,13 +2107,24 @@ textarea {
   flex-direction: column;
   gap: 10px;
 }
+.edge-skeleton-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.edge-skeleton-card {
+  height: 92px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--menu);
+}
 .edge-route {
+  flex: none;
   border-radius: 14px;
   border: 1px solid color-mix(in srgb, var(--ink) 7%, var(--line));
   background: var(--menu);
   box-shadow: 0 1px 2px #24190205;
-  overflow: clip;
-  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+  contain: layout style;
 }
 @media (hover: hover) {
   .edge-route:hover {
@@ -2116,7 +2133,6 @@ textarea {
 }
 .edge-route[open] {
   border-color: color-mix(in srgb, var(--accent-line) 36%, var(--line));
-  box-shadow: 0 4px 16px -10px #24190214;
 }
 .edge-route-summary {
   list-style: none;
@@ -2194,7 +2210,7 @@ textarea {
   align-items: center;
   justify-content: center;
   color: var(--muted);
-  transition: transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition: transform 0.16s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 .edge-route[open] .edge-chevron {
   transform: rotate(180deg);
@@ -2205,19 +2221,6 @@ textarea {
   color: var(--sub);
   line-height: 1.5;
   padding-left: 45px;
-}
-.edge-route::details-content {
-  interpolate-size: allow-keywords;
-  overflow: clip;
-  contain: layout;
-}
-.edge-route:not([open])::details-content {
-  block-size: 0;
-}
-@media (prefers-reduced-motion: no-preference) {
-  .edge-route::details-content {
-    transition: block-size 0.24s cubic-bezier(0.2, 0.8, 0.2, 1), content-visibility 0.24s allow-discrete, display 0.24s allow-discrete;
-  }
 }
 .edge-route-body {
   padding: 0 16px 15px;
@@ -2311,11 +2314,17 @@ textarea {
 }
 @media (max-width: 760px) {
   .edge-dialog {
+    height: min(86dvh, 720px);
     max-height: 92dvh;
   }
   .edge-sheet-body {
-    gap: 14px;
     padding-inline: 14px;
+  }
+  .edge-overview {
+    margin-bottom: 14px;
+  }
+  .edge-skeleton-card {
+    height: 86px;
   }
   .edge-overview-head {
     flex-direction: column;

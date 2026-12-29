@@ -1126,6 +1126,11 @@ export async function startConsoleServer(
           readProbeGuardStatus(),
         ]);
         const runs = await listRecentRuns(receipt);
+        const latestRun = runs[0]
+          ? await loadRunSummary(runs[0].runId, receipt, lastVerified).catch(
+              () => null,
+            )
+          : null;
         const liveCounts = lastVerified
           ? {
               edge01: flattenEdgeIds(lastVerified.selections, "edge01").length,
@@ -1157,6 +1162,7 @@ export async function startConsoleServer(
               }
             : null,
           runs,
+          latestRun,
         });
         return;
       }

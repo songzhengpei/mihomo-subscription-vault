@@ -430,6 +430,7 @@ export function getAdminHtml(
       providersLoaded = true;
       if (!updatingAll) byId('update-all').disabled=false;
       renderProviders(res.data || []);
+      if (typeof scheduleEdgePrefetch === 'function') scheduleEdgePrefetch();
     }
 
     // --- Edit subscription ---
@@ -610,38 +611,68 @@ export function getAdminHtml(
         el.innerHTML = '<div class="empty">加载中...</div>';
       }
 
-      // Collect history entries — single slug or all providers
+      // Collect history entries — single slug or single aggregated request for all providers
       let entries = []; // { slug, version, name }
-      const slugs = slug ? [slug] : cachedProviders.map(p => p.slug);
-
-      const [results, archive] = await Promise.all([
-        Promise.all(slugs.map(async s => ({
-          slug: s,
-          response: await api('/api/providers/' + encodeURIComponent(s) + '/history'),
-        }))),
-        slug ? null : api('/api/history/removed'),
-      ]);
-      if(request!==historyRequest||!loggedIn)return;
-      if(archive?.ok) {
-        for(const item of archive.data) {
-          for(const version of item.versions)
-            entries.push({slug:item.slug, version, name:'已移除 · '+item.slug, removed:true});
+      let failedCount = 0;
+      let archiveFailed = false;
+      if (!slug) {
+        const agg = await api('/api/history');
+        if (request !== historyRequest || !loggedIn) return;
+        if (agg?.ok && agg.data && Array.isArray(agg.data.active) && Array.isArray(agg.data.removed)) {
+          for (const item of agg.data.removed) {
+            for (const version of item.versions || []) {
+              entries.push({ slug: item.slug, version, name: '已移除 · ' + item.slug, removed: true });
+            }
+          }
+          for (const item of agg.data.active) {
+            const name = cachedProviders.find(p => p.slug === item.slug)?.name || item.slug;
+            for (const version of item.versions || []) {
+              entries.push({ slug: item.slug, version, name });
+            }
+          }
+        } else {
+          const slugs = cachedProviders.map(p => p.slug);
+          const [results, archive] = await Promise.all([
+            Promise.all(slugs.map(async s => ({
+              slug: s,
+              response: await api('/api/providers/' + encodeURIComponent(s) + '/history'),
+            }))),
+            api('/api/history/removed'),
+          ]);
+          if (request !== historyRequest || !loggedIn) return;
+          archiveFailed = archive?.ok === false;
+          if (archive?.ok) {
+            for (const item of archive.data) {
+              for (const version of item.versions)
+                entries.push({ slug: item.slug, version, name: '已移除 · ' + item.slug, removed: true });
+            }
+          }
+          for (const result of results) {
+            if (!result.response.ok || !result.response.data) {
+              failedCount++;
+              continue;
+            }
+            const name = cachedProviders.find(p => p.slug === result.slug)?.name || result.slug;
+            for (const version of result.response.data) {
+              entries.push({ slug: result.slug, version, name });
+            }
+          }
         }
-      }
-      for (const result of results) {
-        if (!result.response.ok || !result.response.data) continue;
-        const name = cachedProviders.find(p => p.slug === result.slug)?.name || result.slug;
-        for (const version of result.response.data) {
-          entries.push({ slug: result.slug, version, name });
+      } else {
+        const res = await api('/api/providers/' + encodeURIComponent(slug) + '/history');
+        if (request !== historyRequest || !loggedIn) return;
+        if (!res.ok || !res.data) failedCount = 1;
+        else {
+          const name = cachedProviders.find(p => p.slug === slug)?.name || slug;
+          for (const version of res.data) entries.push({ slug, version, name });
         }
       }
 
       cachedHistoryEntries = entries;
-      const failed=results.filter(result=>!result.response.ok);
-      if(failed.length || archive?.ok===false){
+      if (failedCount || archiveFailed) {
         historyLoaded=false;
         byId('history-retry').hidden=false;
-        showStatus(status,false,archive?.ok===false?'已移除订阅读取失败':failed.length+' 个订阅的历史版本读取失败');
+        showStatus(status,false,archiveFailed?'已移除订阅读取失败':failedCount+' 个订阅的历史版本读取失败');
         if(!entries.length){el.textContent='';return;}
       }
       renderHistory(entries, slug);

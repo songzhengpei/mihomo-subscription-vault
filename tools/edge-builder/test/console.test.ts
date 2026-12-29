@@ -614,12 +614,15 @@ describe("console-server API & authentication", () => {
       });
       const body = (await res.json()) as {
         runs: Array<{ runId: string; isPublished: boolean; wasPublished?: boolean }>;
+        latestRun: { runId: string; edges: Array<{ edge: string }> } | null;
       };
       expect(body.runs.map((r) => [r.runId, r.isPublished, Boolean(r.wasPublished)])).toEqual([
         ["20261225T010000Z-cand2", false, false],
         ["20261223T010000Z-pub3", true, false],
         ["20261221T010000Z-pub2", false, true],
       ]);
+      expect(body.latestRun?.runId).toBe("20261225T010000Z-cand2");
+      expect(body.latestRun?.edges).toHaveLength(3);
     } finally {
       await handle.close();
     }
