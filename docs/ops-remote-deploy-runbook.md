@@ -24,6 +24,11 @@ Cloudflare Worker（统一订阅中心，/admin「节点优选」标签页 + /ap
    └─ edge-console               (127.0.0.1:8789, GID 65534 走直连策略)
 ```
 
+### 重要边界说明
+
+- **托管范围**：Edge 托管分组变更只改 `main` 主配置中的 `Edge 01 / 02 / 03` 托管组，**不影响 Shadowrocket（小火箭）派生输出**。
+- **底板唯一真相源**：`private/main.source.yaml`（宝塔托管底板）为唯一底板原稿，**严禁**从 Worker 下载已展开的 `profile.yaml` 反写底板。
+
 ### 为什么必须把 `edge-console` 放在 `127.0.0.1:8789`？
 
 - **踩坑点 1（端口冲突）**：`mihomo-subscription-relay` 与 `edge-console` 在 iStoreOS 上都使用 `network_mode: host`，其中 `mihomo-subscription-relay` 已经占用 `127.0.0.1:8788`。如果 `edge-console` 也默认用 `8788`，容器会启动失败或相互抢占。
@@ -135,7 +140,75 @@ Cloudflare Worker（统一订阅中心，/admin「节点优选」标签页 + /ap
 
 ---
 
-## 5. 新环境 5 分钟重建与日常维护检查清单
+## 5. 变更 → 部署决策矩阵与日常增量发布命令
+
+开始部署前先用 **3 秒自检** 判断当前环境拥有哪些直连能力：
+
+```bash
+# 1. 检查能否触发 GitHub Actions 上线 Cloudflare Worker
+gh auth status
+
+# 2. 检查是否已打通家庭 iStoreOS 持久化 SSH（走 cloudflared access ssh）
+ssh -o ConnectTimeout=10 istoreos 'echo istoreos_ok'
+
+# 3. （仅本地环境可选）检查本地是否配置了 wrangler
+npx wrangler whoami 2>/dev/null || true
+```
+
+### 5.1 变更 → 部署决策矩阵
+
+修改代码后，按改动路径对照下表执行发布，未涉及的组件不要触碰：
+
+| 本次改动路径 | Cloudflare Worker（线上订阅中心） | iStoreOS `edge-console`（`:8789`） | iStoreOS `upstream-relay`（`:8788`） | 额外动作 / 禁忌 |
+| --- | :---: | :---: | :---: | --- |
+| `src/`（API、渲染、`/admin` 前端 UI、`wrangler.*`） | **需要上线** | 不需要 | **绝对不要动** | 推 `main` 后触发 `deploy-production.yml` |
+| `tools/edge-builder/src/` 或 `deploy/edge-builder/` | 不需要（除非同时改了 `src/`） | **需要重建** | **绝对不要动** | 同步代码到路由器重建容器 + **只读** `/api/status` 验活 |
+| `scripts/upstream-relay.mjs` 或 `deploy/*relay*` | 不需要 | 不需要 | **需要更新** | 仅此场景才更新中继，完成后验 `/health` |
+| 路由器 `private/policy.yaml`（分组命名、`interval`、阈值） | 不需要 | 不需要重建（实时读取） | **绝对不要动** | 如需同步线上 `main`，只走零探测 `--reuse-verified`（或 `main` 行「更新」），**严禁 `--probe`** |
+| `docs/`、`AGENTS.md`、纯 `test/` 改动 | 不需要 | 不需要 | **绝对不要动** | 离线验证通过后直接推 Git |
+
+### 5.2 上线 Cloudflare Worker（云端 / 本地通用）
+
+```bash
+git push origin main
+gh workflow run deploy-production.yml --ref main
+gh run list --workflow=deploy-production.yml --limit 1
+# 拿到 run_id 后观察至完成：
+gh run watch <run_id> --exit-status
+```
+
+### 5.3 增量更新家庭 iStoreOS `edge-console`（`:8789`）
+
+若隧道偶发抖动超时，带重试即可；注意全程不碰 `:8788` 中继且不触发 `--probe`：
+
+```bash
+# 1. 同步 tools/edge-builder/src 到路由器（不覆盖 private/ 与 state/）
+tar -cf - tools/edge-builder/src tools/edge-builder/policy.example.yaml \
+  | ssh -o ConnectTimeout=25 -o ServerAliveInterval=15 istoreos 'tar -xf - -C /mnt/mydisk/edge-builder'
+
+# 2. 重建并重启 edge-console 容器（注意：不碰 :8788 中继）
+ssh -o ConnectTimeout=25 -o ServerAliveInterval=15 istoreos '
+  set -e
+  cd /mnt/mydisk/edge-builder/deploy/edge-builder
+  docker compose build edge-console
+  docker compose up -d --force-recreate edge-console
+  sleep 3
+  PASS=$(grep -E "^EDGE_CONSOLE_PASSCODE=" .env | cut -d= -f2-)
+  curl -fsS -H "Authorization: Bearer $PASS" http://127.0.0.1:8789/api/status | head -c 400
+'
+```
+
+> 注意：容器内 `/app/private` 为只读挂载（`:ro`）；如需修改 `private/policy.yaml`，必须在宿主机路径 `/mnt/mydisk/edge-builder/private/policy.yaml` 修改并保持属主 `1000:65534`、权限 `640`。
+
+### 5.4 更新家庭 iStoreOS `upstream-relay`（`:8788`，仅改动中继代码时）
+
+详细步骤与直连检查见 [`docs/private-upstream-relay.md`](private-upstream-relay.md)，并在提交前执行离线回归 `sh test/relay-watch.sh deploy/relay-watch.sh`（已包含在 `npm run verify`）。
+
+若当前环境既无 `gh` 权限也无 `ssh istoreos`，完成本地 `npm run verify` 并提交分支后，直接告知用户需要执行的对应发布命令即可，切勿猜测端口或凭据。
+
+---
+
+## 6. 新环境 5 分钟重建与日常维护检查清单
 
 - [ ] **iStoreOS 端**：
   - [ ] 确认 `mihomo-subscription-relay`（`127.0.0.1:8788`）与 `mihomo-subscription-relay-tunnel` 均处于 `Up` / 健康状态

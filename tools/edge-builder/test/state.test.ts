@@ -9,21 +9,25 @@ import {
   CURRENT_PROBE_VERSIONS,
   DEFAULT_PROBE_TTL_MS,
   PROBE_CACHE_FILE,
+  PROBE_COOLDOWN_FILE,
   RUN_LOCK_FILE,
   RunLockError,
   StateError,
   acquireRunLock,
   createProbeCacheKey,
   createRunId,
+  evaluateCooldownRemainingMs,
   inspectRunLock,
   listRunIds,
   loadProbeCache,
   readCachedProbe,
   readLastVerified,
   readProbeCacheEntry,
+  readProbeCooldown,
   readRunArtifact,
   readRunArtifactText,
   readRunManifest,
+  recordProbeActivity,
   verifyRunArtifacts,
   writeLastVerified,
   writeProbeCacheEntry,
@@ -331,6 +335,91 @@ describe("state / probe cache TTL, identity and privacy", () => {
     expect(await readCachedProbe(dir, identity, { now: 20_001 })).toMatchObject(
       { state: "FAIL" },
     );
+  });
+
+  it("enforces anti-risk-control DEFAULT_PROBE_TTL_MS >= 60m across every probe type", () => {
+    const MIN_TTL_MS = 60 * 60_000;
+    const expectedProbes = [
+      "connectivity",
+      "youtube",
+      "ipMeta",
+      "google",
+      "gemini",
+      "chatgpt",
+      "udp",
+    ] as const;
+    expect(Object.keys(DEFAULT_PROBE_TTL_MS).sort()).toEqual(
+      [...expectedProbes].sort(),
+    );
+    for (const [probeType, ttlMs] of Object.entries(DEFAULT_PROBE_TTL_MS)) {
+      expect(ttlMs, `${probeType} default TTL must be >= 60m`).toBeGreaterThanOrEqual(
+        MIN_TTL_MS,
+      );
+    }
+    expect(DEFAULT_PROBE_TTL_MS.youtube).toBeGreaterThanOrEqual(2 * MIN_TTL_MS);
+    expect(DEFAULT_PROBE_TTL_MS.ipMeta).toBeGreaterThanOrEqual(6 * MIN_TTL_MS);
+  });
+
+  it("persists and evaluates 24h cooldown ledger in probe-cooldown.json independently per provider", async () => {
+    const dir = await newStateDir();
+    expect(await readProbeCooldown(dir)).toEqual({ schemaVersion: 1 });
+
+    const t0 = Date.UTC(2026, 11, 30, 8, 0, 0);
+    const COOLDOWN_24H_MS = 24 * 60 * 60_000;
+
+    // Recording Flower updates only Flower; zero IMM count must not stamp IMM.
+    const afterFlower = await recordProbeActivity(dir, {
+      flowerProbedCount: 12,
+      immProbedCount: 0,
+      now: t0,
+    });
+    expect(afterFlower).toEqual({
+      schemaVersion: 1,
+      lastFlowerProbeAt: new Date(t0).toISOString(),
+      lastFlowerProbedCount: 12,
+    });
+    expect(await readProbeCooldown(dir)).toEqual(afterFlower);
+    expect(
+      evaluateCooldownRemainingMs(
+        afterFlower.lastFlowerProbeAt,
+        COOLDOWN_24H_MS,
+        t0 + 60 * 60_000,
+      ),
+    ).toBe(23 * 60 * 60_000);
+    expect(
+      evaluateCooldownRemainingMs(
+        afterFlower.lastFlowerProbeAt,
+        COOLDOWN_24H_MS,
+        t0 + COOLDOWN_24H_MS,
+      ),
+    ).toBe(0);
+
+    // Recording IMM later preserves Flower's earlier timestamp.
+    const t1 = t0 + 3 * 60 * 60_000;
+    const afterImm = await recordProbeActivity(dir, {
+      immProbedCount: 6,
+      now: t1,
+    });
+    expect(afterImm).toEqual({
+      schemaVersion: 1,
+      lastFlowerProbeAt: new Date(t0).toISOString(),
+      lastFlowerProbedCount: 12,
+      lastImmProbeAt: new Date(t1).toISOString(),
+      lastImmProbedCount: 6,
+    });
+    expect(await readProbeCooldown(dir)).toEqual(afterImm);
+
+    // Zero-count update is a no-op and preserves persisted timestamps.
+    const noOp = await recordProbeActivity(dir, {
+      flowerProbedCount: 0,
+      immProbedCount: 0,
+      now: t1 + 60_000,
+    });
+    expect(noOp).toEqual(afterImm);
+
+    // Corrupt cooldown ledger degrades cleanly to empty schemaVersion 1.
+    await writeFile(join(dir, PROBE_COOLDOWN_FILE), "{corrupt");
+    expect(await readProbeCooldown(dir)).toEqual({ schemaVersion: 1 });
   });
 
   it("fails closed with StateError on corrupt cache JSON/structure", async () => {

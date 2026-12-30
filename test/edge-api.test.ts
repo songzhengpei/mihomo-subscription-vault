@@ -174,6 +174,24 @@ describe("handleEdgeApi", () => {
     );
     expect(badAction?.status).toBe(400);
 
+    for (const bypassAction of [
+      "--force-probe",
+      "force-probe",
+      "--force-imm",
+      "force-imm",
+    ]) {
+      const res = await handleEdgeApi(
+        authedRequest("/api/edge/jobs", {
+          method: "POST",
+          body: JSON.stringify({ action: bypassAction }),
+        }),
+        env,
+        "/api/edge/jobs",
+      );
+      expect(res?.status).toBe(400);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+
     const badRun = await handleEdgeApi(
       authedRequest("/api/edge/runs/..%2Fsecret"),
       env,
@@ -238,5 +256,41 @@ describe("admin HTML edge modal integration", () => {
     expect(html).not.toContain("Authorization");
     expect(html).not.toContain("sessionStorage");
     expect(html).not.toContain("multipart/form-data");
+    expect(html).not.toContain("--force-probe");
+    expect(html).not.toContain("--force-imm");
+    expect(html).not.toContain("forceProbe");
+    expect(html).not.toContain("forceImm");
+  });
+
+  it("strips extra body fields on /api/edge/jobs so --force-probe/--force-imm can never be smuggled to edge-console", async () => {
+    const bodies: string[] = [];
+    const env = makeEnv({
+      EDGE_CONSOLE_TOKEN: "edge-internal-token-9999",
+      EDGE_CONSOLE: {
+        fetch: vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+          if (typeof init?.body === "string") bodies.push(init.body);
+          return new Response(JSON.stringify({ ok: true }), {
+            status: 202,
+            headers: { "Content-Type": "application/json" },
+          });
+        }),
+      } as unknown as Fetcher,
+    });
+
+    const res = await handleEdgeApi(
+      authedRequest("/api/edge/jobs", {
+        method: "POST",
+        body: JSON.stringify({
+          action: "probe",
+          forceProbe: true,
+          forceImm: true,
+          flags: ["--force-probe", "--force-imm"],
+        }),
+      }),
+      env,
+      "/api/edge/jobs",
+    );
+    expect(res?.status).toBe(202);
+    expect(bodies).toEqual([JSON.stringify({ action: "probe" })]);
   });
 });
