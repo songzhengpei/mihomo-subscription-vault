@@ -8,11 +8,13 @@ import { policyFromYaml } from "../src/policy";
 import {
   listRunIds,
   pruneOldRuns,
+  recordProbeActivity,
   writeLastVerified,
   writePublishReceipt,
   writeRunArtifacts,
 } from "../src/state";
 import { startConsoleServer } from "../src/console-server";
+import { renderConsoleHtml } from "../src/console-ui";
 import type { NormalizedNode } from "../src/inputs";
 
 const tempDirs: string[] = [];
@@ -623,6 +625,118 @@ describe("console-server API & authentication", () => {
       ]);
       expect(body.latestRun?.runId).toBe("20261225T010000Z-cand2");
       expect(body.latestRun?.edges).toHaveLength(3);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("blocks probe with 429 PROBE_COOLDOWN_ACTIVE during 24h persistent cooldown even after 15m window, and never exposes --force-probe/--force-imm over HTTP or UI", async () => {
+    const stateDir = await makeTempDir("eb-console-guard-");
+    const t0 = Date.UTC(2026, 11, 30, 8, 0, 0);
+    await recordProbeActivity(stateDir, {
+      flowerProbedCount: 8,
+      immProbedCount: 4,
+      now: t0,
+    });
+
+    const invoked: string[][] = [];
+    // 2 hours after last probe: 15m anti-misclick window has expired, but both
+    // Flower and IMM remain inside their 24h persistent cooldown ledger.
+    const handle = await startConsoleServer({
+      stateDir,
+      host: "127.0.0.1",
+      port: 0,
+      passcode: "secret-pass-42",
+      now: () => new Date(t0 + 2 * 60 * 60_000),
+      runCommand: async (args) => {
+        invoked.push([...args]);
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({ command: "inspect", ok: true, issues: [] }),
+          stderr: "",
+        };
+      },
+    });
+
+    try {
+      const authHeaders = {
+        Authorization: "Bearer secret-pass-42",
+        "Content-Type": "application/json",
+      };
+
+      // Status reflects expired 15m global cooldown but active 22h persistent ledger.
+      const statusRes = await fetch(`${handle.url}/api/status`, {
+        headers: authHeaders,
+      });
+      expect(statusRes.status).toBe(200);
+      const statusBody = (await statusRes.json()) as {
+        probeGuard: {
+          globalCooldownRemainingMs: number;
+          flowerCooldownRemainingMs: number;
+          immCooldownRemainingMs: number;
+        };
+      };
+      expect(statusBody.probeGuard.globalCooldownRemainingMs).toBe(0);
+      expect(statusBody.probeGuard.flowerCooldownRemainingMs).toBe(
+        22 * 60 * 60_000,
+      );
+      expect(statusBody.probeGuard.immCooldownRemainingMs).toBe(
+        22 * 60 * 60_000,
+      );
+
+      // Probe is rejected with 429 even if caller attempts to smuggle force flags.
+      const blocked = await fetch(`${handle.url}/api/jobs`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          action: "probe",
+          forceProbe: true,
+          forceImm: true,
+          args: ["--force-probe", "--force-imm"],
+        }),
+      });
+      expect(blocked.status).toBe(429);
+      const blockedBody = (await blocked.json()) as {
+        ok: boolean;
+        error: { code: string };
+      };
+      expect(blockedBody.ok).toBe(false);
+      expect(blockedBody.error.code).toBe("PROBE_COOLDOWN_ACTIVE");
+      expect(invoked).toEqual([]);
+
+      // CLI-only emergency flags are rejected as invalid actions.
+      for (const badAction of [
+        "--force-probe",
+        "force-probe",
+        "--force-imm",
+        "force-imm",
+      ]) {
+        const res = await fetch(`${handle.url}/api/jobs`, {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({ action: badAction }),
+        });
+        expect(res.status).toBe(400);
+      }
+      expect(invoked).toEqual([]);
+
+      // Zero-probe reuse & inspect remain unblocked during 24h cooldown.
+      const reuseRes = await fetch(`${handle.url}/api/jobs`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ action: "reuse" }),
+      });
+      expect(reuseRes.status).toBe(202);
+      await new Promise((r) => setTimeout(r, 30));
+      expect(invoked).toContainEqual(["run", "--reuse-verified"]);
+
+      // Standalone console HTML never exposes CLI-only force bypass flags.
+      const consoleHtml = renderConsoleHtml({
+        authRequired: true,
+        demoMode: false,
+      });
+      expect(consoleHtml).not.toContain("--force-probe");
+      expect(consoleHtml).not.toContain("--force-imm");
     } finally {
       await handle.close();
     }

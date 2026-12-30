@@ -6,38 +6,31 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: "24"
           cache: npm
 
       - run: npm ci
 
-      - name: Type check
-        run: npm run typecheck
-
-      - name: Format check
-        run: npm run format:check
-
-      - name: Test
-        run: npm test
-
-      - name: Build offline admin preview
-        run: node scripts/preview-ui.mjs --html-only
-
-      - name: Exercise relay recovery with mocked networking and Docker
-        run: sh test/relay-watch.sh deploy/relay-watch.sh
-
-      - name: Wrangler dry-run
-        run: npx wrangler deploy --dry-run --outdir=.wrangler/dist
+      - name: Run unified offline verification
+        run: npm run verify
 
       - name: Check whitespace in submitted and generated changes
         env:

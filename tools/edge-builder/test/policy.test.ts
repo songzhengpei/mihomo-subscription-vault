@@ -49,6 +49,11 @@ describe("policy / defaults, example template and strict validation", () => {
     expect(policy.edge03.maxTiers).toBe(2);
     expect(policy.probes.chatgpt.enabled).toBe(true);
     expect(policy.probes.claude.enabled).toBe(false);
+    expect(policy.immMaxNodesPerRun).toBeLessThanOrEqual(20);
+    expect(policy.probes.flower.concurrency).toBeLessThanOrEqual(3);
+    expect(policy.probes.flower.cooldownHours).toBeGreaterThanOrEqual(24);
+    expect(policy.probes.imm.concurrency).toBeLessThanOrEqual(2);
+    expect(policy.probes.imm.cooldownHours).toBeGreaterThanOrEqual(24);
     expect(text).toContain("claude:");
     expect(policy.ingresses.imm.map((rule) => rule.id)).toEqual([
       "imm-entry-a",
