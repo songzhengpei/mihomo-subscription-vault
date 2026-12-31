@@ -740,6 +740,81 @@ ${alias ? `hosts:\n  ${host}: ${alias}\n` : ""}`;
     expect(await (await mainProfile()).text()).toBe(before);
   });
 
+  it("inserts generated IMM nameserver-policy entries before rule-set/geosite keys idempotently", async () => {
+    const mainWithRuleSets = `# 手搓配置注释
+airportPrivateDNS: &airportPrivateDNS [https://old-doh.example.net/dns-query#DIRECT]
+proxy-providers:
+  Flower:
+    url: https://flower.example.net/sub
+  ImmTelecom:
+    url: ${providerUrl}
+    path: ./proxy_providers/provider2.yaml
+dns:
+  listen: 0.0.0.0:1053
+  proxy-server-nameserver-policy:
+    '+.old.example.net': *airportPrivateDNS
+    'geosite:geolocation-!cn': [https://proxy-doh.example.net/dns-query]
+  nameserver-policy:
+    '+.custom.example.net': [https://custom-doh.example.net/dns-query]
+    '+.old.example.net': *airportPrivateDNS
+    'rule-set:private': system
+    'rule-set:cn': [https://cn-doh.example.net/dns-query]
+    'rule-set:geolocation-!cn': [https://proxy-doh.example.net/dns-query]
+  fake-ip-filter:
+    - '+.flower.example.net'
+hosts:
+  ${oldHost}: ${oldAlias}
+rules:
+  - MATCH,DIRECT
+`;
+    await saveMainProfile(mainWithRuleSets);
+    stubImm(immUpstream(newHost, newAlias));
+    expect((await updateImm()).data?.mainConfigSync).toEqual({
+      status: "updated",
+    });
+
+    const firstYaml = await (await mainProfile()).text();
+    const parsed = load(firstYaml) as {
+      dns: {
+        "nameserver-policy": Record<string, unknown>;
+        "proxy-server-nameserver-policy": Record<string, unknown>;
+      };
+    };
+    const generalKeys = Object.keys(parsed.dns["nameserver-policy"]);
+    expect(generalKeys).toEqual([
+      "+.custom.example.net",
+      newAlias,
+      newHost,
+      "rule-set:private",
+      "rule-set:cn",
+      "rule-set:geolocation-!cn",
+    ]);
+    expect(generalKeys.indexOf(newHost)).toBeLessThan(
+      generalKeys.indexOf("rule-set:geolocation-!cn"),
+    );
+    expect(generalKeys.indexOf(newAlias)).toBeLessThan(
+      generalKeys.indexOf("rule-set:geolocation-!cn"),
+    );
+
+    const proxyPolicyKeys = Object.keys(
+      parsed.dns["proxy-server-nameserver-policy"],
+    );
+    expect(proxyPolicyKeys).toEqual([
+      newAlias,
+      newHost,
+      "geosite:geolocation-!cn",
+    ]);
+
+    // Second sync against the same base profile is unchanged.
+    expect(await syncImmMainConfig(env)).toEqual({ status: "unchanged" });
+
+    // Re-syncing even if the rendered profile is fed back in stays idempotent.
+    await saveMainProfile(firstYaml, "re-imported");
+    expect(await syncImmMainConfig(env)).toEqual({ status: "updated" });
+    const secondYaml = await (await mainProfile()).text();
+    expect(secondYaml).toBe(firstYaml);
+  });
+
   it("checks two domains in parallel and prefers a successful endpoint without reordering the YAML", async () => {
     await saveMainProfile(main);
     let active = 0,

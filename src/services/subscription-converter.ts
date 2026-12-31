@@ -165,16 +165,50 @@ function commonTransport(node: ProxyNode, params: URLSearchParams): void {
   }
   const fingerprint = stringParam(params, "fp", "client-fingerprint");
   if (fingerprint) node["client-fingerprint"] = fingerprint;
+  const udp = boolParam(params, "udp");
+  if (udp !== undefined) node.udp = udp;
+}
+
+function splitEscaped(value: string, delimiter: string): string[] {
+  const parts: string[] = [];
+  let current = "";
+  let escaped = false;
+  for (const char of value) {
+    if (escaped) {
+      current += char;
+      escaped = false;
+      continue;
+    }
+    if (char === "\\") {
+      current += char;
+      escaped = true;
+      continue;
+    }
+    if (char === delimiter) {
+      parts.push(current);
+      current = "";
+      continue;
+    }
+    current += char;
+  }
+  parts.push(current);
+  return parts;
+}
+
+function unescapePluginToken(value: string): string {
+  return value.replace(/\\(.)/g, "$1");
 }
 
 function parsePluginOptions(value: string): Record<string, unknown> {
   return Object.fromEntries(
-    value
-      .split(";")
+    splitEscaped(value, ";")
       .filter(Boolean)
       .map((part) => {
-        const [key, ...rest] = part.split("=");
-        return [key!, rest.length ? rest.join("=") : true];
+        const [rawKey, ...rest] = splitEscaped(part, "=");
+        return [
+          unescapePluginToken(rawKey!),
+          rest.length ? unescapePluginToken(rest.join("=")) : true,
+        ];
       }),
   );
 }
@@ -189,7 +223,7 @@ function normalizeSsdPlugin(
   const originalPlugin = plugin.trim();
   const pluginAlias = originalPlugin.toLowerCase();
   const normalizedPlugin =
-    pluginAlias === "simple-obfs"
+    pluginAlias === "simple-obfs" || pluginAlias === "obfs-local"
       ? "obfs"
       : pluginAlias === "v2ray"
         ? "v2ray-plugin"
@@ -248,11 +282,17 @@ function parseSs(raw: string): ProxyNode {
   };
   const plugin = url.searchParams.get("plugin");
   if (plugin) {
-    const [pluginName, ...options] = plugin.split(";");
-    node.plugin = pluginName;
-    if (options.length)
-      node["plugin-opts"] = parsePluginOptions(options.join(";"));
+    const [pluginName, ...options] = splitEscaped(plugin, ";");
+    const normalizedPlugin = normalizeSsdPlugin(
+      unescapePluginToken(pluginName!),
+      options.join(";"),
+    );
+    node.plugin = normalizedPlugin.plugin;
+    if (normalizedPlugin.options)
+      node["plugin-opts"] = normalizedPlugin.options;
   }
+  const udp = boolParam(url.searchParams, "udp");
+  if (udp !== undefined) node.udp = udp;
   return node;
 }
 
@@ -278,6 +318,7 @@ function parseSsr(raw: string): ProxyNode {
     const value = params.get(name);
     return value ? decodeBase64(value) || undefined : undefined;
   };
+  const udp = boolParam(params, "udp");
   return {
     name: decodeOptional("remarks") || `ssr-${server}:${port}`,
     type: "ssr",
@@ -293,6 +334,7 @@ function parseSsr(raw: string): ProxyNode {
     ...(decodeOptional("obfsparam")
       ? { "obfs-param": decodeOptional("obfsparam") }
       : {}),
+    ...(udp !== undefined ? { udp } : {}),
   };
 }
 
@@ -336,6 +378,16 @@ function parseVmessJson(decoded: string): ProxyNode {
     node["grpc-opts"] = {
       "grpc-service-name": typeof doc.path === "string" ? doc.path : "",
     };
+  if (typeof doc.udp === "boolean") {
+    node.udp = doc.udp;
+  } else if (typeof doc.udp === "number") {
+    if (doc.udp === 1) node.udp = true;
+    else if (doc.udp === 0) node.udp = false;
+  } else if (typeof doc.udp === "string") {
+    const udpValue = doc.udp.toLowerCase();
+    if (udpValue === "1" || udpValue === "true") node.udp = true;
+    else if (udpValue === "0" || udpValue === "false") node.udp = false;
+  }
   return node;
 }
 
@@ -497,6 +549,10 @@ function parseUrlNode(raw: string): ProxyNode {
   } else {
     throw new Error(`不支持的 URI 协议: ${scheme}`);
   }
+  if (node.udp === undefined) {
+    const udp = boolParam(url.searchParams, "udp");
+    if (udp !== undefined) node.udp = udp;
+  }
   return node;
 }
 
@@ -569,10 +625,16 @@ function parseSip008(value: unknown): ProxyNode[] | null {
       cipher,
       password,
     };
-    if (typeof item.plugin === "string" && item.plugin)
-      node.plugin = item.plugin;
-    if (typeof item.plugin_opts === "string" && item.plugin_opts)
+    if (typeof item.plugin === "string" && item.plugin) {
+      const normalized = normalizeSsdPlugin(
+        item.plugin,
+        typeof item.plugin_opts === "string" ? item.plugin_opts : "",
+      );
+      node.plugin = normalized.plugin;
+      if (normalized.options) node["plugin-opts"] = normalized.options;
+    } else if (typeof item.plugin_opts === "string" && item.plugin_opts) {
       node["plugin-opts"] = parsePluginOptions(item.plugin_opts);
+    }
     return node;
   });
   if (proxies.length === 0) throw new Error("SIP008 订阅中没有服务器");

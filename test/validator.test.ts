@@ -4,6 +4,7 @@ import {
   validateMainConfigYaml,
   generateProfileYaml,
 } from "../src/services/validator.ts";
+import { serializeShadowrocket } from "../src/services/shadowrocket-serializer.ts";
 
 describe("validator", () => {
   const b64 = (value: string) => Buffer.from(value).toString("base64");
@@ -484,25 +485,137 @@ dns:
       });
     });
 
-    it("normalizes simple-obfs SSD fields for Mihomo", () => {
-      const result = parseAndValidateProvider(
-        `ssd://${b64(
-          JSON.stringify({
-            port: 443,
-            encryption: "aes-128-gcm",
-            password: "secret",
-            plugin: "simple-obfs",
-            plugin_options: "obfs=tls;obfs-host=cdn.example.com",
-            servers: [{ server: "obfs.example.com" }],
-          }),
-        )}`,
-      );
+    it("normalizes simple-obfs and obfs-local SSD fields for Mihomo", () => {
+      for (const plugin of ["simple-obfs", "obfs-local"]) {
+        const result = parseAndValidateProvider(
+          `ssd://${b64(
+            JSON.stringify({
+              port: 443,
+              encryption: "aes-128-gcm",
+              password: "secret",
+              plugin,
+              plugin_options: "obfs=tls;obfs-host=cdn.example.com",
+              servers: [{ server: "obfs.example.com" }],
+            }),
+          )}`,
+        );
+        expect(result.valid, result.error).toBe(true);
+        expect(result.proxies?.[0]).toMatchObject({
+          plugin: "obfs",
+          "plugin-opts": {
+            mode: "tls",
+            host: "cdn.example.com",
+          },
+        });
+      }
+    });
+
+    it("preserves udp query flags across URI protocols and roundtrips VLESS udp", () => {
+      const links = [
+        "vless://11111111-1111-1111-1111-111111111111@vless.example.com:443?security=tls&sni=vless.example.com&udp=1#VLESS-UDP-ON",
+        "vless://11111111-1111-1111-1111-111111111111@vless.example.com:443?security=tls&sni=vless.example.com&udp=0#VLESS-UDP-OFF",
+        `ss://${b64("aes-128-gcm:secret")}@ss.example.com:443/?udp=1#SS-UDP`,
+        `ssr://${b64(`ssr.example.com:443:origin:aes-128-gcm:plain:${b64("secret")}/?remarks=${b64("SSR-UDP")}&udp=1`)}`,
+        "vmess://auto:11111111-1111-1111-1111-111111111111@vmess.example.com:443?remarks=VMess-URL-UDP&udp=1",
+        `vmess://${b64(JSON.stringify({ v: "2", ps: "VMess-JSON-UDP", add: "vmess.example.com", port: "443", id: "11111111-1111-1111-1111-111111111111", aid: "0", net: "tcp", udp: "1" }))}`,
+        "socks5://user:secret@socks.example.com:1080?udp=1#SOCKS-UDP",
+        "trojan://secret@trojan.example.com:443?sni=trojan.example.com#Trojan-No-UDP",
+      ].join("\n");
+      const result = parseAndValidateProvider(links);
       expect(result.valid, result.error).toBe(true);
-      expect(result.proxies?.[0]).toMatchObject({
+      expect(result.proxies?.map((node) => node.udp)).toEqual([
+        true,
+        false,
+        true,
+        true,
+        true,
+        true,
+        true,
+        undefined,
+      ]);
+
+      const exported = serializeShadowrocket([
+        {
+          name: "VLESS-Roundtrip",
+          type: "vless",
+          server: "vless.example.com",
+          port: 443,
+          uuid: "11111111-1111-1111-1111-111111111111",
+          tls: true,
+          servername: "vless.example.com",
+          udp: true,
+        },
+        {
+          name: "VLESS-Roundtrip-Off",
+          type: "vless",
+          server: "vless.example.com",
+          port: 443,
+          uuid: "11111111-1111-1111-1111-111111111111",
+          tls: true,
+          servername: "vless.example.com",
+          udp: false,
+        },
+      ]);
+      expect(exported.uris).toHaveLength(2);
+      const reimported = parseAndValidateProvider(exported.uris.join("\n"));
+      expect(reimported.valid, reimported.error).toBe(true);
+      expect(reimported.proxies?.[0]?.udp).toBe(true);
+      expect(reimported.proxies?.[1]?.udp).toBe(false);
+    });
+
+    it("normalizes SIP002 SS obfs-local plugin options and roundtrips exported SS obfs nodes", () => {
+      const direct = parseAndValidateProvider(
+        `ss://${b64("aes-128-gcm:secret")}@ss.example.com:443/?plugin=${encodeURIComponent("obfs-local;obfs=http;obfs-host=cdn.example.com")}#SS-Obfs`,
+      );
+      expect(direct.valid, direct.error).toBe(true);
+      expect(direct.proxies?.[0]).toMatchObject({
+        name: "SS-Obfs",
+        type: "ss",
+        server: "ss.example.com",
+        port: 443,
+        cipher: "aes-128-gcm",
+        password: "secret",
+        plugin: "obfs",
+        "plugin-opts": {
+          mode: "http",
+          host: "cdn.example.com",
+        },
+      });
+      expect(direct.proxies?.[0]?.["plugin-opts"]).not.toHaveProperty("obfs");
+      expect(direct.proxies?.[0]?.["plugin-opts"]).not.toHaveProperty(
+        "obfs-host",
+      );
+
+      const exported = serializeShadowrocket([
+        {
+          name: "SS-Obfs-Roundtrip",
+          type: "ss",
+          server: "ss.example.com",
+          port: 443,
+          cipher: "aes-128-gcm",
+          password: "secret",
+          plugin: "obfs",
+          "plugin-opts": {
+            mode: "tls",
+            host: "cdn.example.org:443",
+          },
+        },
+      ]);
+      expect(exported.uris).toHaveLength(1);
+      expect(exported.uris[0]).toContain("plugin=obfs-local");
+      const reimported = parseAndValidateProvider(exported.uris[0]!);
+      expect(reimported.valid, reimported.error).toBe(true);
+      expect(reimported.proxies?.[0]).toMatchObject({
+        name: "SS-Obfs-Roundtrip",
+        type: "ss",
+        server: "ss.example.com",
+        port: 443,
+        cipher: "aes-128-gcm",
+        password: "secret",
         plugin: "obfs",
         "plugin-opts": {
           mode: "tls",
-          host: "cdn.example.com",
+          host: "cdn.example.org:443",
         },
       });
     });

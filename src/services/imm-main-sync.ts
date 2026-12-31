@@ -8,7 +8,15 @@ import {
   hostname,
   resolveDnsTargets,
 } from "./airport-dns.ts";
-import { isAlias, isMap, isScalar, isSeq, parseDocument, Scalar } from "yaml";
+import {
+  isAlias,
+  isMap,
+  isScalar,
+  isSeq,
+  Pair,
+  parseDocument,
+  Scalar,
+} from "yaml";
 import type { YAMLMap, YAMLSeq } from "yaml";
 import type { Env, ProxyNode } from "../types.ts";
 import { verifyDownloadAuth } from "../security/auth.ts";
@@ -184,7 +192,14 @@ function clearGenerated(map: YAMLMap, migrateLegacy = false) {
   return comments;
 }
 
-function setGenerated(
+function isPolicyRuleKey(key: unknown): boolean {
+  if (typeof key !== "string") return false;
+  return key
+    .split(",")
+    .some((part) => /^(?:rule-set|geosite):/i.test(part.trim()));
+}
+
+function createGeneratedPair(
   map: YAMLMap,
   key: string,
   value: Scalar | YAMLSeq,
@@ -195,7 +210,7 @@ function setGenerated(
   value.comment = generated;
   const node = new Scalar(key);
   if (comment) node.commentBefore = comment;
-  map.set(node, value);
+  return new Pair(node, value);
 }
 
 function artifactKey(digest: string) {
@@ -346,8 +361,26 @@ export async function syncImmMainConfig(
     removeImmServerOverrides(provider, hosts);
     for (const map of [policy, generalPolicy]) {
       const notes = clearGenerated(map, true);
+      const generatedPairs: Pair[] = [];
       for (const [host, endpoints] of imm.policy) {
-        setGenerated(map, host, doc.createNode(endpoints), notes.shift());
+        generatedPairs.push(
+          createGeneratedPair(
+            map,
+            host,
+            doc.createNode(endpoints),
+            notes.shift(),
+          ),
+        );
+      }
+      if (generatedPairs.length) {
+        const insertAt = map.items.findIndex(
+          (pair) => isScalar(pair.key) && isPolicyRuleKey(pair.key.value),
+        );
+        if (insertAt >= 0) {
+          map.items.splice(insertAt, 0, ...generatedPairs);
+        } else {
+          map.items.push(...generatedPairs);
+        }
       }
       if (notes.length)
         map.comment = [map.comment, ...notes].filter(Boolean).join("\n");
